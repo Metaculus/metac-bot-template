@@ -782,6 +782,15 @@ if __name__ == "__main__":
         # the recommended target for smoke-testing your bot.
         # https://www.metaculus.com/tournament/bot-testing-area/
         template_bot.skip_previously_forecasted_questions = False
+        if template_bot.get_llm("default", "llm").model == "openrouter/openai/gpt-4o":
+            template_bot.set_llm(
+                "default",
+                GeneralLlm(
+                    model="openrouter/openai/gpt-4o-mini",
+                    temperature=0.3,
+                    max_tokens=2048,
+                ),
+            )
         forecast_reports = asyncio.run(
             template_bot.forecast_on_tournament(
                 "bot-testing-area", return_exceptions=True
