@@ -137,7 +137,7 @@ class FallTemplateBot2026(ForecastBot):
             and researcher.model == "openrouter/openai/gpt-4o-search-preview"
         ):
             defaults["researcher"] = GeneralLlm(
-                model="openrouter/perplexity/sonar", temperature=0.1
+                model="openrouter/perplexity/sonar", temperature=0.1, max_tokens=4096
             )
         return defaults
 
