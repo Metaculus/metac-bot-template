@@ -128,6 +128,19 @@ class FallTemplateBot2026(ForecastBot):
 
     ##################################### RESEARCH #####################################
 
+    @classmethod
+    def _llm_config_defaults(cls) -> dict[str, str | GeneralLlm | None]:
+        defaults = super()._llm_config_defaults()
+        researcher = defaults["researcher"]
+        if (
+            isinstance(researcher, GeneralLlm)
+            and researcher.model == "openrouter/openai/gpt-4o-search-preview"
+        ):
+            defaults["researcher"] = GeneralLlm(
+                model="openrouter/perplexity/sonar", temperature=0.1
+            )
+        return defaults
+
     async def run_research(self, question: MetaculusQuestion) -> str:
         async with self._concurrency_limiter:
             research = ""
