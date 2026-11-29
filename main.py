@@ -784,12 +784,12 @@ if __name__ == "__main__":
         template_bot.skip_previously_forecasted_questions = False
         if template_bot.get_llm("default", "llm").model == "openrouter/openai/gpt-4o":
             template_bot.set_llm(
-                "default",
                 GeneralLlm(
                     model="openrouter/openai/gpt-4o-mini",
                     temperature=0.3,
                     max_tokens=2048,
                 ),
+                purpose="default",
             )
         forecast_reports = asyncio.run(
             template_bot.forecast_on_tournament(
