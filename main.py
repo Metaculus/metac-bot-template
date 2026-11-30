@@ -753,7 +753,14 @@ if __name__ == "__main__":
         "--minibench-round",
         help="MiniBench tournament slug (defaults to the current round)",
     )
+    parser.add_argument(
+        "--opus-high",
+        action="store_true",
+        help="Try Claude Opus 5 High on up to three test questions without publishing",
+    )
     args = parser.parse_args()
+    if args.opus_high and args.mode != "test_questions":
+        parser.error("--opus-high requires --mode test_questions")
     if args.minibench_round is not None and args.mode != "minibench":
         parser.error("--minibench-round requires --mode minibench")
     if args.minibench_round is not None and not re.fullmatch(
@@ -763,7 +770,7 @@ if __name__ == "__main__":
     run_mode: Literal["tournament", "minibench", "metaculus_cup", "test_questions"] = args.mode
 
     check_environment(strict=True)
-    publish_to_metaculus = True
+    publish_to_metaculus = not args.opus_high
     print_startup_banner(run_mode, will_publish=publish_to_metaculus)
 
     # Configure the bot. The `llms=` block below is commented out to use
@@ -771,7 +778,7 @@ if __name__ == "__main__":
     # uncomment and edit to pin specific models.
     template_bot = FallTemplateBot2026(
         research_reports_per_question=1,
-        predictions_per_research_report=5,
+        predictions_per_research_report=1 if args.opus_high else 5,
         use_research_summary_to_forecast=False,
         publish_reports_to_metaculus=publish_to_metaculus,
         folder_to_save_reports_to=None,
@@ -843,20 +850,35 @@ if __name__ == "__main__":
         # the recommended target for smoke-testing your bot.
         # https://www.metaculus.com/tournament/bot-testing-area/
         template_bot.skip_previously_forecasted_questions = False
-        if template_bot.get_llm("default", "llm").model == "openrouter/openai/gpt-4o":
+        if args.opus_high:
             template_bot.set_llm(
                 GeneralLlm(
-                    model="openrouter/openai/gpt-4o-mini",
-                    temperature=0.3,
-                    max_tokens=2048,
-                ),
-                purpose="default",
+                    model="openrouter/anthropic/claude-opus-5",
+                    reasoning_effort="high",
+                    max_tokens=4096,
+                    timeout=120,
+                    allowed_tries=1,
+                )
             )
-        forecast_reports = asyncio.run(
-            template_bot.forecast_on_tournament(
-                "bot-testing-area", return_exceptions=True
+            questions = client.get_all_open_questions_from_tournament("bot-testing-area")
+            forecast_reports = asyncio.run(
+                template_bot.forecast_questions(questions[:3], return_exceptions=True)
             )
-        )
+        else:
+            if template_bot.get_llm("default", "llm").model == "openrouter/openai/gpt-4o":
+                template_bot.set_llm(
+                    GeneralLlm(
+                        model="openrouter/openai/gpt-4o-mini",
+                        temperature=0.3,
+                        max_tokens=2048,
+                    ),
+                    purpose="default",
+                )
+            forecast_reports = asyncio.run(
+                template_bot.forecast_on_tournament(
+                    "bot-testing-area", return_exceptions=True
+                )
+            )
 
     template_bot.log_report_summary(forecast_reports)
     print_run_summary_banner(
