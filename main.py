@@ -564,15 +564,15 @@ class FallTemplateBot2026(ForecastBot):
                 for percentile in date_percentile_list
             ]
             if all(
-                earlier.value < later.value
+                earlier.value <= later.value
                 for earlier, later in zip(percentile_list, percentile_list[1:])
             ):
                 break
             if attempt == 0:
                 prompt += (
-                    "\nYour previous answer had dates that were out of order or equal. "
+                    "\nYour previous answer had dates that went backward. "
                     "Check the dates before answering and ensure each successive "
-                    "percentile is strictly later than the previous one. "
+                    "percentile is on or after the previous one. "
                     "If the latest date is constrained, revise the earlier dates "
                     "to fit before it."
                 )
