@@ -128,6 +128,19 @@ class FallTemplateBot2026(ForecastBot):
 
     ##################################### RESEARCH #####################################
 
+    @classmethod
+    def _llm_config_defaults(cls) -> dict[str, str | GeneralLlm | None]:
+        defaults = super()._llm_config_defaults()
+        researcher = defaults["researcher"]
+        if (
+            isinstance(researcher, GeneralLlm)
+            and researcher.model == "openrouter/openai/gpt-4o-search-preview"
+        ):
+            defaults["researcher"] = GeneralLlm(
+                model="openrouter/perplexity/sonar", temperature=0.1, max_tokens=4096
+            )
+        return defaults
+
     async def run_research(self, question: MetaculusQuestion) -> str:
         async with self._concurrency_limiter:
             research = ""
@@ -769,6 +782,15 @@ if __name__ == "__main__":
         # the recommended target for smoke-testing your bot.
         # https://www.metaculus.com/tournament/bot-testing-area/
         template_bot.skip_previously_forecasted_questions = False
+        if template_bot.get_llm("default", "llm").model == "openrouter/openai/gpt-4o":
+            template_bot.set_llm(
+                GeneralLlm(
+                    model="openrouter/openai/gpt-4o-mini",
+                    temperature=0.3,
+                    max_tokens=2048,
+                ),
+                purpose="default",
+            )
         forecast_reports = asyncio.run(
             template_bot.forecast_on_tournament(
                 "bot-testing-area", return_exceptions=True
