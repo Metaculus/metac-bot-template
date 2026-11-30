@@ -749,7 +749,17 @@ if __name__ == "__main__":
         default="tournament",
         help="What to forecast on (default: tournament)",
     )
+    parser.add_argument(
+        "--minibench-round",
+        help="MiniBench tournament slug (defaults to the current round)",
+    )
     args = parser.parse_args()
+    if args.minibench_round is not None and args.mode != "minibench":
+        parser.error("--minibench-round requires --mode minibench")
+    if args.minibench_round is not None and not re.fullmatch(
+        r"minibench-\d{4}-\d{2}-\d{2}", args.minibench_round
+    ):
+        parser.error("--minibench-round must be a slug such as minibench-2026-11-16")
     run_mode: Literal["tournament", "minibench", "metaculus_cup", "test_questions"] = args.mode
 
     check_environment(strict=True)
@@ -807,9 +817,14 @@ if __name__ == "__main__":
         )
         forecast_reports = seasonal_tournament_reports + minibench_reports
     elif run_mode == "minibench":
+        minibench_round = args.minibench_round or client.CURRENT_MINIBENCH_ID
+        if args.minibench_round is not None:
+            TOURNAMENT_URLS["minibench"] = (
+                f"https://www.metaculus.com/tournament/{minibench_round}/"
+            )
         forecast_reports = asyncio.run(
             template_bot.forecast_on_tournament(
-                client.CURRENT_MINIBENCH_ID, return_exceptions=True
+                minibench_round, return_exceptions=True
             )
         )
     elif run_mode == "metaculus_cup":
