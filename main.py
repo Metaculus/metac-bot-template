@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import logging
+import re
 from datetime import datetime, timezone
 from typing import Literal
 
@@ -408,6 +409,28 @@ class FallTemplateBot2026(ForecastBot):
         )
         return await self._numeric_prompt_to_forecast(question, prompt)
 
+    @staticmethod
+    def _parse_final_numeric_percentiles(reasoning: str) -> list[Percentile] | None:
+        levels = (10, 20, 40, 60, 80, 90)
+        lines = reasoning.rstrip().rstrip('"').rstrip().splitlines()[-len(levels):]
+        if len(lines) != len(levels):
+            return None
+
+        percentiles = []
+        for level, line in zip(levels, lines):
+            match = re.fullmatch(
+                rf"Percentile {level}:\s*([+-]?\d+(?:\.\d+)?)"
+                r"(?:\s*\((?:lowest|highest) number value\))?",
+                line.strip(),
+                flags=re.IGNORECASE,
+            )
+            if match is None:
+                return None
+            percentiles.append(
+                Percentile(percentile=level / 100, value=float(match[1]))
+            )
+        return percentiles
+
     async def _numeric_prompt_to_forecast(
         self,
         question: NumericQuestion,
@@ -430,13 +453,15 @@ class FallTemplateBot2026(ForecastBot):
             - Turn any values that are in scientific notation into regular numbers.
             """
         )
-        percentile_list: list[Percentile] = await structure_output(
-            reasoning,
-            list[Percentile],
-            model=self.get_llm("parser", "llm"),
-            additional_instructions=parsing_instructions,
-            num_validation_samples=self._structure_output_validation_samples,
-        )
+        percentile_list = self._parse_final_numeric_percentiles(reasoning)
+        if percentile_list is None:
+            percentile_list = await structure_output(
+                reasoning,
+                list[Percentile],
+                model=self.get_llm("parser", "llm"),
+                additional_instructions=parsing_instructions,
+                num_validation_samples=self._structure_output_validation_samples,
+            )
         prediction = NumericDistribution.from_question(percentile_list, question)
         logger.info(
             f"Forecasted URL {question.page_url} with prediction: {prediction.declared_percentiles}."
