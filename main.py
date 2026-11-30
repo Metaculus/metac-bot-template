@@ -534,34 +534,48 @@ class FallTemplateBot2026(ForecastBot):
         question: DateQuestion,
         prompt: str,
     ) -> ReasonedPrediction[NumericDistribution]:
-        reasoning = await self.get_llm("default", "llm").invoke(prompt)
-        logger.info(f"Reasoning for URL {question.page_url}: {reasoning}")
-        parsing_instructions = clean_indents(
-            f"""
-            The text given to you is trying to give a forecast distribution for a date question.
-            - This text is trying to answer the question: "{question.question_text}".
-            {self._create_single_distribution_parsing_message(question)}
-            {self._create_resolved_question_parsing_message()}
-            - As an example, someone else guessed that the answer will be between {question.lower_bound} and {question.upper_bound}, so the numbers parsed from an answer like this would be verbatim "{question.lower_bound}" and "{question.upper_bound}".
-            - The output is given as dates/times please format it into a valid datetime parsable string. Assume midnight UTC if no hour is given.
-            - If percentiles are not explicitly given (e.g. only a single value is given) please don't return a parsed output, but rather indicate that the answer is not explicitly given in the text.
-            """
-        )
-        date_percentile_list: list[DatePercentile] = await structure_output(
-            reasoning,
-            list[DatePercentile],
-            model=self.get_llm("parser", "llm"),
-            additional_instructions=parsing_instructions,
-            num_validation_samples=self._structure_output_validation_samples,
-        )
-
-        percentile_list = [
-            Percentile(
-                percentile=percentile.percentile,
-                value=percentile.value.timestamp(),
+        for attempt in range(2):
+            reasoning = await self.get_llm("default", "llm").invoke(prompt)
+            logger.info(f"Reasoning for URL {question.page_url}: {reasoning}")
+            parsing_instructions = clean_indents(
+                f"""
+                The text given to you is trying to give a forecast distribution for a date question.
+                - This text is trying to answer the question: "{question.question_text}".
+                {self._create_single_distribution_parsing_message(question)}
+                {self._create_resolved_question_parsing_message()}
+                - As an example, someone else guessed that the answer will be between {question.lower_bound} and {question.upper_bound}, so the numbers parsed from an answer like this would be verbatim "{question.lower_bound}" and "{question.upper_bound}".
+                - The output is given as dates/times please format it into a valid datetime parsable string. Assume midnight UTC if no hour is given.
+                - If percentiles are not explicitly given (e.g. only a single value is given) please don't return a parsed output, but rather indicate that the answer is not explicitly given in the text.
+                """
             )
-            for percentile in date_percentile_list
-        ]
+            date_percentile_list: list[DatePercentile] = await structure_output(
+                reasoning,
+                list[DatePercentile],
+                model=self.get_llm("parser", "llm"),
+                additional_instructions=parsing_instructions,
+                num_validation_samples=self._structure_output_validation_samples,
+            )
+
+            percentile_list = [
+                Percentile(
+                    percentile=percentile.percentile,
+                    value=percentile.value.timestamp(),
+                )
+                for percentile in date_percentile_list
+            ]
+            if all(
+                earlier.value < later.value
+                for earlier, later in zip(percentile_list, percentile_list[1:])
+            ):
+                break
+            if attempt == 0:
+                prompt += (
+                    "\nYour previous answer had dates that were out of order or equal. "
+                    "Check the dates before answering and ensure each successive "
+                    "percentile is strictly later than the previous one. "
+                    "If the latest date is constrained, revise the earlier dates "
+                    "to fit before it."
+                )
         prediction = NumericDistribution.from_question(percentile_list, question)
         logger.info(
             f"Forecasted URL {question.page_url} with prediction: {prediction.declared_percentiles}."
