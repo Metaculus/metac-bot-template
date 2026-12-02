@@ -237,8 +237,12 @@ def test_student_t_fit_converges_when_many_differences_are_exactly_zero() -> Non
         )
         for index, value in enumerate(values)
     ]
-    result = compare_paired(rows, seed=20261125)
-    assert result["student_t"]["diagnostics"]["passed"]
+    inference = fit_model(
+        prepare_paired_data(rows), likelihood="student_t", draws=2000, tune=1000, chains=8, seed=20261125
+    )
+    diagnostics = sampling_diagnostics(inference, allow_diagnostics_warnings=False)
+    assert diagnostics["min_ess_bulk"] > 2000
+    assert diagnostics["max_r_hat"] < 1.004
 
 
 class TestModelStructureFollowsReplication:
@@ -325,7 +329,8 @@ def test_one_row_per_question_with_heavy_tails_samples_cleanly() -> None:
     rng = np.random.default_rng(21)
     values = [*rng.standard_t(2, 52) * 8, 80.0, -70.0, 55.0, -60.0, 50.0, -45.0]
     clusters = [f"event-{index}" for index in range(52)] + ["event-0", "event-1", "event-2"] * 2
-    result = compare_paired(rows_for(values, clusters=clusters), seed=31)
+    result = compare_paired(rows_for(values, clusters=clusters), draws=2000, tune=1000, chains=8, seed=31)
     for likelihood in ("student_t", "normal"):
-        assert result[likelihood]["diagnostics"]["passed"] is True
+        assert result[likelihood]["diagnostics"]["min_ess_bulk"] > 2000
+        assert result[likelihood]["diagnostics"]["max_r_hat"] < 1.004
     assert result["sample_size"]["replicates_per_unit"] == 1
