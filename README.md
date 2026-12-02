@@ -54,6 +54,8 @@ The runner checks out your branch and uses the repo's existing secrets — those
 ## API Keys
 Instructions for getting your METACULUS_TOKEN, OPENROUTER_API_KEY, or optional search provider API keys (AskNews, Exa, Perplexity, etc) are listed on the "Getting Started" section of the [resources](https://www.metaculus.com/notebooks/38928/ai-benchmark-resources/#want-to-join-the-ai-forecasting-benchmark) page.
 
+**Free search option:** [Keenable](https://docs.keenable.ai) offers web search and page reading through a plain API or an MCP server (`https://api.keenable.ai/mcp`). It works without a key, but keyless calls share a limit of 1,000 per hour per IP address, so a bot that runs on a schedule should use a free key (100,000 requests/month). The template doesn't call it out of the box.
+
 ## Changing the Github automation
 To run a different script under the same workflows, edit the `uv run python main.py` line in the appropriate file under `.github/workflows/` and replace `main.py` with your script. The workflows that exist:
 - `test_bot.yaml` — manual-trigger smoke test against the bot-testing-area tournament.
