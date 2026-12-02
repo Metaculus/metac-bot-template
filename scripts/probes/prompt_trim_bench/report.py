@@ -17,7 +17,8 @@ from forecasting_tools.data_models.questions import OutOfBoundsResolution
 
 from metaculus_bot.performance_analysis.paired_comparison import PairedScoreRow, compare_paired
 from metaculus_bot.scoring_common import baseline_to_peer_factor, brier_score, resolution_to_bucket_index
-from scripts.probes.bench_common.records import STATUS_SCORED, resolution_label
+from scripts.probes.bench_common.paid_call import EMPTY_REPLY_ERROR
+from scripts.probes.bench_common.records import STATUS_API_ERROR, STATUS_SCORED, resolution_label
 from scripts.probes.cross_pollination_bench.aggregate import score_forecast
 from scripts.probes.cross_pollination_bench.manifest import (
     Manifest,
@@ -38,14 +39,23 @@ def first_rows(rows: Sequence[BenchCallRow], models: Sequence[str]) -> dict[str,
     selected: dict[str, dict[int, dict[int, BenchCallRow]]] = {model: defaultdict(dict) for model in models}
     if len(set(models)) != len(models):
         raise ValueError("models must be unique")
-    for row in rows:
-        if row.model not in selected or row.stage != STAGE_FIRST:
+    for saved_row in rows:
+        if saved_row.model not in selected or saved_row.stage != STAGE_FIRST:
             continue
-        by_question = selected[row.model]
+        by_question = selected[saved_row.model]
+        row = _without_empty_reply_score(saved_row)
         if row.draw in by_question[row.question_id]:
             raise ValueError(f"duplicate {row.model} first row for question {row.question_id}, draw {row.draw}")
         by_question[row.question_id][row.draw] = row
     return {model: {qid: dict(draws) for qid, draws in by_question.items()} for model, by_question in selected.items()}
+
+
+def _without_empty_reply_score(row: BenchCallRow) -> BenchCallRow:
+    """A row saved before the empty-reply guard may hold a forecast the salvage parser made up from no text."""
+    if row.status != STATUS_SCORED or row.reply_text is None or row.reply_text.strip():
+        return row
+    logger.warning("Question %s %s draw %s was scored from an empty reply", row.question_id, row.model, row.draw)
+    return replace(row, status=STATUS_API_ERROR, score=None, forecast=None, rung=None, error=EMPTY_REPLY_ERROR)
 
 
 def _validate_scored_rows(rows_by_question: dict[int, dict[int, BenchCallRow]], arm: str) -> None:

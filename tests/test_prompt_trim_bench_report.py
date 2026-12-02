@@ -6,7 +6,8 @@ from pathlib import Path
 import pytest
 
 from metaculus_bot.scoring_common import baseline_to_peer_factor
-from scripts.probes.bench_common.records import STATUS_SCORED
+from scripts.probes.bench_common.paid_call import EMPTY_REPLY_ERROR
+from scripts.probes.bench_common.records import STATUS_API_ERROR, STATUS_SCORED
 from scripts.probes.cross_pollination_bench.aggregate import score_forecast
 from scripts.probes.cross_pollination_bench.manifest import Manifest, bench_resolution, build_manifest, rebuild_question
 from scripts.probes.cross_pollination_bench.rows import BenchCallRow
@@ -36,7 +37,7 @@ def row(qid: int, qtype: str, draw: int, forecast: float | list[float], score: f
         prompt_sha256="prompt",
         forecast=forecast,
         score=score,
-        rung="block",
+        rung=kwargs.pop("rung", "block"),
         **kwargs,
     )
 
@@ -91,6 +92,16 @@ class TestPromptTrimReport:
         assert first_rows([selected, ignored, update], ["deepseek"]) == {"deepseek": {1: {1: selected}}}
         with pytest.raises(ValueError, match="duplicate"):
             first_rows([selected, selected], ["deepseek"])
+
+    def test_a_row_scored_from_an_empty_reply_counts_as_a_failed_call(self) -> None:
+        empty = row(1, "binary", 1, 0.6, reply_text="", rung="llm")
+        selected = first_rows([empty], ["deepseek"])["deepseek"][1][1]
+        assert (selected.status, selected.score, selected.forecast, selected.error) == (
+            STATUS_API_ERROR,
+            None,
+            None,
+            EMPTY_REPLY_ERROR,
+        )
 
     def test_per_model_block_matches_single_model_results(self, manifest: Manifest) -> None:
         current = [row(101, "binary", 1, 0.2, model=model) for model in ("deepseek", "glm")]
