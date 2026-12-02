@@ -1,10 +1,10 @@
 ---
 id: TASK-45
 title: Short update round with partial cross-pollination
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-24 22:48'
-updated_date: '2026-11-26 01:22'
+updated_date: '2026-12-02 03:35'
 labels:
   - ensemble
   - cost
@@ -26,4 +26,6 @@ Idea from the 2026-11-24 fall triage: after the independent fan-out, give each m
 
 2026-11-25: design approved by the operator, including the statistics (hierarchical PyMC model of paired differences as primary, normal-likelihood refit and a Bayesian bootstrap by event as checks, effect prior Normal(0, 5 points)). Reviewed by Claude Fable 5.2 and GPT-6.2 Astra. Implementation plan: scratch_docs_and_planning/cross_pollination_bench_plan_2026-11-25.md (ten tasks; tasks 1 to 7 are enough for the paid smoke test). Build and runs happen in a later session; nothing is built or spent yet. Smoke test about USD 0.30 (48 calls), main run about USD 8 (58 questions, 1,392 calls), each needing its own operator approval.
 2026-11-25: Tasks 1 to 7 implemented in `scripts.probes.cross_pollination_bench`; implementation follows `scratch_docs_and_planning/cross_pollination_bench_plan_2026-11-25.md`. Paid smoke and main runs remain separately gated.
+
+2026-12-01: the main run finished on 2026-11-26 (58 questions, 1,392 calls, $5.13; run directory scratch/probes/cross_pollination_bench_20261126T044017Z/, report SUMMARY.md). The decision rule returned stop: peers' full answers against a second look -0.06 peer points per question, 90% [-2.46, 2.13], P(gain above 2) 0.058. Rejected; see the decision 'Peer-update round (cross-pollination) after the independent forecasts'. The DeepSeek first draws in this run are reused as the current-prompt arm of the prompt-trim bench.
 <!-- SECTION:NOTES:END -->
