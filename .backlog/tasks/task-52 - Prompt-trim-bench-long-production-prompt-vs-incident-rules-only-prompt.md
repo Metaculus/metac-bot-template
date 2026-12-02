@@ -1,0 +1,25 @@
+---
+id: TASK-52
+title: 'Prompt trim bench: long production prompt vs incident-rules-only prompt'
+status: To Do
+assignee: []
+created_date: '2026-12-02 04:22'
+labels:
+  - prompt
+  - analysis
+dependencies: []
+priority: medium
+ordinal: 52000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Does the long production forecaster prompt beat a trimmed one that keeps only the incident-backed rules (status quo, window rule, soft clock, history discharged, remaining exposure and hazard, count-in-period, null-result reading, metric echo, market clause, own-knowledge labelling, MC calibration line, numeric forecastability and units) and drops the persona, the phased template and the generic checklist (also cut: Boolean decomposition and clause pricing, anchor on your math, count-process rule)? Bench: scripts/probes/prompt_trim_bench (make prompt_trim_bench), which reuses the cross-pollination run's two DeepSeek first draws as the current-prompt arm.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-02: first run, DeepSeek V4.1 Flash 1017 at medium effort, the 58 cross-pollination questions, one trimmed call each ($0.40; run dir scratch/probes/prompt_trim_bench_20261202T035925Z/, SUMMARY.md). Trimmed minus mean of the two current draws, peer points per question: Student-t -1.3 [90% -4.8, +2.0], P(trimmed better) 0.26; Bayesian bootstrap by event -3.2 [-7.7, +0.6], P 0.08; the fits disagree because four questions carry the mean (MC 46136 -84, MC 46141 -64, numeric 46143 -50, MC 46138 -32). By type, raw paired mean: binary +4.0 (n=28), discrete -1.1, MC -19.5, numeric -9.6 (n=10 each). Binary Brier 0.150 trimmed vs 0.166 current, ECE 0.04 vs 0.10 (noisy). On binary, numeric and discrete the trimmed forecasts move about as far from current draw 1 as current draw 2 does (binary 4.0 vs 4.3 points), on MC somewhat more (7.0 vs 5.5). Trimmed used 26% fewer completion tokens, 8% fewer prompt tokens, 19% less time. After-release subset (27): Student-t -1.0, bootstrap +0.3. No decision rule was set. Candidate next increments: GLM and Haiku trimmed arms on the same 58 (their current draws exist in the same cross-pollination run), and a look at whether the cut tail and scenario items matter on MC and numeric.
+<!-- SECTION:NOTES:END -->
