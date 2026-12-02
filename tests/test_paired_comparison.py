@@ -16,6 +16,7 @@ from metaculus_bot.performance_analysis.paired_comparison import (
     fit_model,
     leave_one_cluster_out,
     prepare_paired_data,
+    resolve_group_weights,
     sample_prior,
     sample_size_statement,
     summarize_fit,
@@ -172,8 +173,13 @@ def test_member_offsets_are_estimated_when_rows_carry_members() -> None:
 
 def test_bootstrap_resamples_events_not_questions() -> None:
     values = [0.0, 0.0, 10.0, 10.0, 0.0, 0.0]
-    shared_events = rows_for(values, clusters=["a", "a", "b", "b", "c", "c"])
-    separate_events = rows_for(values)
+    shared_events = [
+        PairedScoreRow(f"unit-{index}", cluster, "binary", 0, value)
+        for index, (cluster, value) in enumerate(zip(("a", "a", "b", "b", "c", "c"), values, strict=True))
+    ]
+    separate_events = [
+        PairedScoreRow(f"unit-{index}", f"event-{index}", "binary", 0, value) for index, value in enumerate(values)
+    ]
     shared = bayesian_bootstrap(shared_events, draws=5_000, seed=42)
     shared_again = bayesian_bootstrap(shared_events, draws=5_000, seed=42)
     separate = bayesian_bootstrap(separate_events, draws=5_000, seed=42)
@@ -334,3 +340,99 @@ def test_one_row_per_question_with_heavy_tails_samples_cleanly() -> None:
         assert result[likelihood]["diagnostics"]["min_ess_bulk"] > 2000
         assert result[likelihood]["diagnostics"]["max_r_hat"] < 1.004
     assert result["sample_size"]["replicates_per_unit"] == 1
+
+
+def test_stratified_bootstrap_uses_sample_type_mix_and_custom_weights() -> None:
+    rows = [
+        *(PairedScoreRow(f"b{index}", f"eb{index}", "binary", 0, 10.0) for index in range(8)),
+        PairedScoreRow("n0", "en0", "numeric", 0, 100.0),
+        PairedScoreRow("n1", "en1", "numeric", 0, 100.0),
+    ]
+    sample = bayesian_bootstrap(rows, draws=20_000, seed=42)
+    custom = bayesian_bootstrap(rows, draws=100, seed=42, group_weights={"binary": 0.25, "numeric": 0.75})
+    assert sample["effect"]["mean"] == pytest.approx(28.0, abs=0.6)
+    assert custom["effect"]["mean"] == pytest.approx(77.5, abs=0.1)
+
+
+def test_weights_require_every_present_group_and_positive_values() -> None:
+    rows = [PairedScoreRow("b", "eb", "binary", 0, 1.0), PairedScoreRow("n", "en", "numeric", 0, 2.0)]
+    with pytest.raises(ValueError, match="numeric"):
+        bayesian_bootstrap(rows, draws=10, seed=1, group_weights={"binary": 1.0})
+    with pytest.raises(ValueError, match="positive"):
+        bayesian_bootstrap(rows, draws=10, seed=1, group_weights={"binary": 1.0, "numeric": 0.0})
+    assert resolve_group_weights(prepare_paired_data(rows), {"binary": 2.0, "numeric": 1.0, "unused": 20.0}) == {
+        "binary": pytest.approx(2 / 3),
+        "numeric": pytest.approx(1 / 3),
+    }
+
+
+def test_compare_records_resolved_default_weights(monkeypatch: pytest.MonkeyPatch) -> None:
+    generator = np.random.default_rng(34)
+    inference = az.from_dict(
+        {
+            "posterior": {"effect": generator.normal(0, 1, (4, 1000)), "sigma": generator.lognormal(0, 0.1, (4, 1000))},
+            "sample_stats": {"diverging": np.zeros((4, 1000), dtype=bool)},
+        }
+    )
+    monkeypatch.setattr(
+        "metaculus_bot.performance_analysis.paired_comparison.fit_model", lambda *args, **kwargs: inference
+    )
+    rows = [PairedScoreRow("a", "event-a", "binary", 0, 1.0), PairedScoreRow("b", "event-b", "binary", 0, 2.0)]
+    result = compare_paired(rows, draws=10, tune=10, chains=1)
+    assert result["group_weights"] == {"binary": 1.0}
+
+
+def test_summarize_fit_reports_weighted_marginal_and_intercept() -> None:
+    rows = [PairedScoreRow("b", "eb", "binary", 0, 1.0), PairedScoreRow("n", "en", "numeric", 0, 2.0)]
+    data = prepare_paired_data(rows)
+    inference = az.from_dict(
+        {
+            "posterior": {
+                "effect": np.array([[1.0, 2.0, 3.0, 4.0]]),
+                "group": np.array([[[2.0, 10.0], [4.0, 20.0], [6.0, 30.0], [8.0, 40.0]]]),
+            },
+            "sample_stats": {"diverging": np.zeros((1, 4), dtype=bool)},
+        },
+        coords={"group_level": list(data.groups)},
+        dims={"group": ["group_level"]},
+    )
+    result = summarize_fit(
+        data,
+        inference,
+        likelihood="normal",
+        group_weights={"binary": 0.25, "numeric": 0.75},
+        allow_diagnostics_warnings=True,
+    )
+    assert result["intercept"]["mean"] == pytest.approx(2.5)
+    assert result["effect"]["mean"] == pytest.approx(22.5)
+    assert result["groups"]["binary"]["mean"] == pytest.approx(7.5)
+    assert result["members"] == {}
+    assert "intercept" in result
+
+
+@pytest.mark.slow
+def test_type_marginal_normal_fit_matches_sample_mix_and_stratified_bootstrap() -> None:
+    generator = np.random.default_rng(219)
+    rows = [
+        PairedScoreRow(f"binary-{index}", f"event-b-{index}", "binary", 0, float(value))
+        for index, value in enumerate(10 + generator.normal(0, 2, 48))
+    ] + [
+        PairedScoreRow(f"numeric-{index}", f"event-n-{index}", "numeric", 0, float(value))
+        for index, value in enumerate(40 + generator.normal(0, 2, 12))
+    ]
+    data = prepare_paired_data(rows)
+    inference = fit_model(data, likelihood="normal", draws=300, tune=300, chains=2, seed=220)
+    sample_mix = {"binary": 0.8, "numeric": 0.2}
+    fit = summarize_fit(data, inference, likelihood="normal", group_weights=sample_mix, allow_diagnostics_warnings=True)
+    bootstrap = bayesian_bootstrap(rows, draws=10_000, seed=220, group_weights=sample_mix)
+    plain_sample_mean = float(np.mean([row.difference for row in rows]))
+    assert fit["effect"]["mean"] == pytest.approx(plain_sample_mean, abs=2.0)
+    assert np.std(fit["effect"]["draws"]) == pytest.approx(np.std(bootstrap["effect"]["draws"]), rel=0.6)
+    custom = summarize_fit(
+        data,
+        inference,
+        likelihood="normal",
+        group_weights={"binary": 0.25, "numeric": 0.75},
+        allow_diagnostics_warnings=True,
+    )
+    assert custom["effect"]["mean"] == pytest.approx(32.5, abs=3.0)

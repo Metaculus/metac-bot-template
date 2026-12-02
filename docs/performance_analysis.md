@@ -799,7 +799,11 @@ plumbing on deliberately tiny fits.
 `metaculus_bot.performance_analysis.paired_comparison` provides reusable Bayesian analysis for paired score
 differences. Each row identifies a unit, its event cluster, a group, a replicate, and the score difference. The
 module fits hierarchical Student-t and normal models with partially pooled group, event, and unit offsets; optional
-member labels add member offsets. It also reports an event-level Bayesian bootstrap, leave-one-event-out shifts,
+member labels add member offsets. The headline effect is the type-mix-weighted marginal. By default, each type receives
+its share of distinct questions; callers can provide a positive weight for every type present in the data. The
+intercept remains separately inspectable, while type effects remain conditional means. The event-level Bayesian
+bootstrap uses the same type mix, resampling events and calculating a weighted mean within each type before combining
+types. The module also reports leave-one-event-out shifts,
 influential units, and a sample-size estimate from between-unit and within-unit variance. The module is an offline
 analysis library and is not imported by the live bot's `performance_analysis` package initializer.
 

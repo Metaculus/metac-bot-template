@@ -26,7 +26,7 @@ from scripts.probes.cross_pollination_bench.manifest import (
     rebuild_question,
 )
 from scripts.probes.cross_pollination_bench.movement import forecast_distance
-from scripts.probes.cross_pollination_bench.report import _interval, _render_effect_table
+from scripts.probes.cross_pollination_bench.report import _interval
 from scripts.probes.cross_pollination_bench.rows import STAGE_FIRST, BenchCallRow
 
 logger = logging.getLogger(__name__)
@@ -371,6 +371,7 @@ def _question_result(
     question = rebuild_question(entry)
     item: dict[str, Any] = {
         "question_id": entry.question_id,
+        "cluster_id": entry.event_key,
         "qtype": entry.qtype,
         "title": entry.title,
         "resolution": resolution_label(bench_resolution(entry, question)),
@@ -549,7 +550,7 @@ def _build_model_results(
         _calibration_summary(pooled_current, seed=seed),
         _calibration_summary(pooled_trimmed, seed=seed),
     )
-    return {
+    result = {
         "status": {"current": _arm_status(current_rows_selected), "trimmed": _arm_status(trimmed_rows_selected)},
         "cost": {"current": _cost_summary(current_rows_selected), "trimmed": _cost_summary(trimmed_rows_selected)},
         "per_question": per_question,
@@ -578,6 +579,123 @@ def _build_model_results(
         },
         "movement": _movement_summary(entries, current, trimmed),
     }
+    result["tails"] = _tail_metrics(per_question, paired, seed=seed)
+    return result
+
+
+def _tail_metrics(
+    per_question: Sequence[dict[str, Any]],
+    paired_rows: Sequence[dict[str, Any]],
+    *,
+    seed: int,
+    resamples: int = BOOTSTRAP_RESAMPLES,
+) -> dict[str, Any]:
+    """Summarize extreme peer scores and paired draw swings with event-level Bayesian intervals."""
+    forecasts, swings = _tail_observations(per_question, paired_rows)
+    catastrophic = {arm: _tail_rates(values) for arm, values in forecasts.items()}
+    large_swing = {name: _tail_rates(values) for name, values in swings.items()}
+    cluster_names = tuple(
+        sorted({cluster for observations in (*forecasts.values(), *swings.values()) for cluster, _ in observations})
+    )
+    rng = np.random.default_rng(seed)
+    bootstrap_weights = (
+        rng.dirichlet(np.ones(len(cluster_names)), size=resamples) if cluster_names else np.empty((resamples, 0))
+    )
+    cluster_index = {cluster: index for index, cluster in enumerate(cluster_names)}
+
+    catastrophic["trimmed_minus_current"] = _tail_rate_differences(
+        forecasts["trimmed"],
+        forecasts["current"],
+        catastrophic["trimmed"],
+        catastrophic["current"],
+        threshold_weights=bootstrap_weights,
+        cluster_index=cluster_index,
+        resamples=resamples,
+    )
+    large_swing["difference_from_reference"] = _tail_rate_differences(
+        swings["trimmed_minus_current_draw_1"],
+        swings["current_draw_2_minus_draw_1"],
+        large_swing["trimmed_minus_current_draw_1"],
+        large_swing["current_draw_2_minus_draw_1"],
+        threshold_weights=bootstrap_weights,
+        cluster_index=cluster_index,
+        resamples=resamples,
+    )
+    return {"catastrophic_forecast_rate": catastrophic, "large_swing_rate": large_swing}
+
+
+def _tail_observations(
+    per_question: Sequence[dict[str, Any]], paired_rows: Sequence[dict[str, Any]]
+) -> tuple[dict[str, list[tuple[str, float]]], dict[str, list[tuple[str, float]]]]:
+    clusters = {str(row["unit_id"]): str(row["cluster_id"]) for row in paired_rows}
+    forecasts: dict[str, list[tuple[str, float]]] = {"current": [], "trimmed": []}
+    swings: dict[str, list[tuple[str, float]]] = {"trimmed_minus_current_draw_1": [], "current_draw_2_minus_draw_1": []}
+    for question in per_question:
+        question_id = str(question["question_id"])
+        cluster = str(question.get("cluster_id", clusters.get(question_id, "")))
+        if not cluster:
+            continue
+        current_scores = question["current_draw_scores"]
+        forecasts["current"].extend((cluster, float(value)) for value in current_scores.values())
+        trimmed = question["trimmed"]
+        if trimmed is not None:
+            forecasts["trimmed"].append((cluster, float(trimmed)))
+            if 1 in current_scores:
+                swings["trimmed_minus_current_draw_1"].append((cluster, float(trimmed) - current_scores[1]))
+        if 1 in current_scores and 2 in current_scores:
+            swings["current_draw_2_minus_draw_1"].append((cluster, current_scores[2] - current_scores[1]))
+    return forecasts, swings
+
+
+def _tail_rates(observations: Sequence[tuple[str, float]]) -> dict[str, Any]:
+    result = {}
+    for threshold in (30, 50):
+        for direction in ("below", "above"):
+            key = f"{direction}_-{threshold}" if direction == "below" else f"above_{threshold}"
+            selected = (
+                [value for _, value in observations if value < -threshold]
+                if direction == "below"
+                else [value for _, value in observations if value > threshold]
+            )
+            result[key] = {
+                "count": len(selected),
+                "n": len(observations),
+                "rate": len(selected) / len(observations) if observations else None,
+            }
+    return result
+
+
+def _tail_rate_differences(
+    left: Sequence[tuple[str, float]],
+    right: Sequence[tuple[str, float]],
+    left_rates: dict[str, Any],
+    right_rates: dict[str, Any],
+    *,
+    threshold_weights: np.ndarray,
+    cluster_index: dict[str, int],
+    resamples: int,
+) -> dict[str, Any]:
+    def estimates(observations: Sequence[tuple[str, float]], threshold: int, direction: str) -> np.ndarray:
+        if not observations:
+            return np.full(resamples, np.nan)
+        weights = np.asarray([threshold_weights[:, cluster_index[cluster]] for cluster, _ in observations]).T
+        flags = np.asarray(
+            [value < -threshold if direction == "below" else value > threshold for _, value in observations]
+        )
+        return (weights @ flags) / weights.sum(axis=1)
+
+    result = {}
+    for threshold in (30, 50):
+        for direction in ("below", "above"):
+            key = f"{direction}_-{threshold}" if direction == "below" else f"above_{threshold}"
+            left_rate, right_rate = left_rates[key]["rate"], right_rates[key]["rate"]
+            if left_rate is None or right_rate is None:
+                result[key] = {"rate_difference": None, "interval_90": None}
+                continue
+            delta_draws = estimates(left, threshold, direction) - estimates(right, threshold, direction)
+            lower, upper = np.quantile(delta_draws[np.isfinite(delta_draws)], [0.05, 0.95])
+            result[key] = {"rate_difference": left_rate - right_rate, "interval_90": [float(lower), float(upper)]}
+    return result
 
 
 def _mean_forecast(forecasts: Sequence[float | list[float]], qid: int) -> float | list[float]:
@@ -806,12 +924,18 @@ def build_results(
             )
     comparison = [_comparison_row(model, by_model[model]) for model in models]
     comparison.append(_comparison_row("ensemble_mean", ensemble))
+    pooled_questions = [item for block in by_model.values() for item in block["per_question"]]
+    pooled_paired_rows = [row for block in by_model.values() for row in block["paired_rows"]]
     return {
         "models": list(models),
         "by_model": by_model,
         "ensemble": ensemble,
         "member_paired_rows": member_paired_rows,
         "comparison": comparison,
+        "tails": {
+            "pooled": _tail_metrics(pooled_questions, pooled_paired_rows, seed=seed),
+            "by_model": {model: by_model[model]["tails"] for model in models},
+        },
     }
 
 
@@ -824,6 +948,7 @@ def run_analysis(
     chains: int,
     seed: int,
     allow_diagnostics_warnings: bool,
+    group_weights: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     fit_options = {
         "draws": draws,
@@ -832,6 +957,7 @@ def run_analysis(
         "seed": seed,
         "allow_diagnostics_warnings": allow_diagnostics_warnings,
         "thresholds": (2.0,),
+        "group_weights": group_weights,
     }
 
     def paired_records(rows: Sequence[dict[str, Any]]) -> list[PairedScoreRow]:
@@ -845,7 +971,12 @@ def run_analysis(
         for model, block in results["by_model"].items()
     }
     ensemble_fit = compare_paired(paired_records(results["ensemble"]["paired_rows"]), **fit_options)
-    result: dict[str, Any] = {"pooled_by_model": pooled_fit, "per_model": per_model, "ensemble": ensemble_fit}
+    result: dict[str, Any] = {
+        "type_weights_requested": group_weights,
+        "pooled_by_model": pooled_fit,
+        "per_model": per_model,
+        "ensemble": ensemble_fit,
+    }
     after_ids = {str(entry.question_id) for entry in manifest.questions if entry.after_release}
     after = [row for row in member_rows if row.unit_id in after_ids]
     if len({row.unit_id for row in after}) >= 10:
@@ -937,6 +1068,10 @@ def render_markdown(results: dict[str, Any], analysis: dict[str, Any] | None = N
         lines.append("")
     if analysis is not None:
         lines.extend(_render_analysis(analysis))
+    if results.get("tails"):
+        lines.extend(
+            _render_tails({"Pooled across models": results["tails"]["pooled"], **results["tails"]["by_model"]})
+        )
     for model in results["models"]:
         lines.extend(_render_result_block(f"{model}", results["by_model"][model]))
     lines.extend(_render_result_block("ensemble_mean", results["ensemble"]))
@@ -1014,29 +1149,34 @@ def _render_result_block(title: str, results: dict[str, Any]) -> list[str]:
 
 def _render_analysis(analysis: dict[str, Any]) -> list[str]:
     pooled = analysis["pooled_by_model"]
-    lines = ["## Hierarchical analysis", "", "### Pooled across models", ""]
-    lines.extend(_render_effect_table(f"{pooled['n_units']} questions, {pooled['n_clusters']} events", pooled))
-    member_rows = [
-        [name, summary["mean"], _interval(summary)] for name, summary in pooled["student_t"]["members"].items()
+    weights = pooled.get("group_weights", {})
+    lines = [
+        "## Hierarchical analysis",
+        "",
+        f"Type weights used: {_display(weights)}.",
+        "",
+        "### Pooled across models",
+        "",
     ]
     lines.extend(
-        ["", "Model effects (partial pooling):", "", *_markdown_table(["Model", "Mean", "90% interval"], member_rows)]
+        _render_prompt_trim_effect_table(f"{pooled['n_units']} questions, {pooled['n_clusters']} events", pooled)
     )
-    group_rows = [
-        [name, summary["mean"], _interval(summary)] for name, summary in pooled["student_t"]["groups"].items()
-    ]
+    member_rows = [[name, summary["mean"], _interval(summary)] for name, summary in pooled["normal"]["members"].items()]
     lines.extend(
-        ["", "Type effects (Student-t model):", "", *_markdown_table(["Type", "Mean", "90% interval"], group_rows)]
+        ["", "Model effects (normal fit):", "", *_markdown_table(["Model", "Mean", "90% interval"], member_rows)]
     )
+    group_rows = [[name, summary["mean"], _interval(summary)] for name, summary in pooled["normal"]["groups"].items()]
+    lines.extend(["", "Type effects (normal fit):", "", *_markdown_table(["Type", "Mean", "90% interval"], group_rows)])
     compact_rows = []
     fits_by_name = [
         *((f"Model: {name}", fit) for name, fit in analysis["per_model"].items()),
         ("Ensemble", analysis["ensemble"]),
     ]
     for name, fits in fits_by_name:
-        for likelihood in ("student_t", "normal"):
+        for likelihood in ("normal", "bootstrap", "student_t"):
             effect = fits[likelihood]["effect"]
-            compact_rows.append([name, likelihood, effect["mean"], _interval(effect), effect["p_above_zero"]])
+            label = "Student-t (robust location, not the mean)" if likelihood == "student_t" else likelihood
+            compact_rows.append([name, label, effect["mean"], _interval(effect), effect["p_above_zero"]])
     lines.extend(
         [
             "",
@@ -1052,7 +1192,9 @@ def _render_analysis(analysis: dict[str, Any]) -> list[str]:
                     "",
                     f"### {name}",
                     "",
-                    *_render_effect_table(f"{fits['n_units']} questions, {fits['n_clusters']} events", fits),
+                    *_render_prompt_trim_effect_table(
+                        f"{fits['n_units']} questions, {fits['n_clusters']} events", fits
+                    ),
                 ]
             )
     for name, fits in fits_by_name:
@@ -1078,6 +1220,54 @@ def _render_analysis(analysis: dict[str, Any]) -> list[str]:
             + "."
         )
     return lines
+
+
+def _render_prompt_trim_effect_table(name: str, fits: dict[str, Any]) -> list[str]:
+    labels = ("Normal fit", "Bayesian bootstrap", "Student-t (robust location, not the mean)")
+    effects = (fits["normal"]["effect"], fits["bootstrap"]["effect"], fits["student_t"]["effect"])
+    rows = [
+        [label, effect["mean"], _interval(effect), effect["p_above_zero"]]
+        for label, effect in zip(labels, effects, strict=True)
+    ]
+    return [f"### {name}", "", *_markdown_table(["Fit", "Mean", "90% interval", "P(effect > 0)"], rows), ""]
+
+
+def _render_tails(tails: dict[str, Any]) -> list[str]:
+    rows = []
+    for scope, summary in tails.items():
+        catastrophic = summary["catastrophic_forecast_rate"]
+        swing = summary["large_swing_rate"]
+        for arm in ("current", "trimmed"):
+            for metric, value in catastrophic[arm].items():
+                if metric != "trimmed_minus_current":
+                    rows.append([scope, f"{arm} forecasts {metric}", value["count"], value["n"], value["rate"], None])
+        for comparison in ("trimmed_minus_current_draw_1", "current_draw_2_minus_draw_1"):
+            for metric, value in swing[comparison].items():
+                if metric != "difference_from_reference":
+                    rows.append([scope, f"{comparison} {metric}", value["count"], value["n"], value["rate"], None])
+        for metric, value in catastrophic["trimmed_minus_current"].items():
+            rows.append(
+                [
+                    scope,
+                    f"trimmed minus current forecasts {metric}",
+                    "",
+                    "",
+                    value["rate_difference"],
+                    value["interval_90"],
+                ]
+            )
+        for metric, value in swing["difference_from_reference"].items():
+            rows.append(
+                [scope, f"swing rate minus reference {metric}", "", "", value["rate_difference"], value["interval_90"]]
+            )
+    return [
+        "## Tail behaviour",
+        "",
+        "Rates count individual scored forecasts or paired questions beyond 30 or 50 peer points. Intervals use an event-level Bayesian bootstrap.",
+        "",
+        *_markdown_table(["Scope", "Measure", "Count", "N", "Rate or difference", "90% interval"], rows),
+        "",
+    ]
 
 
 def write_outputs(run_dir: Path, results: dict[str, Any], analysis: dict[str, Any] | None = None) -> None:

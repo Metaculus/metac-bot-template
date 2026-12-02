@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from statistics import NormalDist
 from typing import Any, Literal, cast
@@ -104,6 +104,28 @@ def prepare_paired_data(rows: Sequence[PairedScoreRow]) -> PairedData:
         differences=np.asarray([row.difference for row in rows], dtype=float),
         replicated_within_member=len(seen) > len({(unit, member) for unit, _, member in seen}),
     )
+
+
+def resolve_group_weights(data: PairedData, group_weights: Mapping[str, float] | None = None) -> dict[str, float]:
+    """Resolve a type mix over groups present in the data, defaulting to distinct-unit shares."""
+    if group_weights is None:
+        unit_groups: dict[str, str] = {}
+        # PairedData indexes rows, so recover one group per distinct unit.
+        for unit_index, group_index in zip(data.unit_index, data.group_index, strict=True):
+            unit_groups[data.units[int(unit_index)]] = data.groups[int(group_index)]
+        counts = {group: sum(value == group for value in unit_groups.values()) for group in data.groups}
+        total = len(unit_groups)
+        return {group: count / total for group, count in counts.items()}
+    missing = sorted(set(data.groups) - group_weights.keys())
+    if missing:
+        raise ValueError(f"group_weights missing groups present in data: {', '.join(missing)}")
+    used = {group: float(group_weights[group]) for group in data.groups}
+    if any(not math.isfinite(weight) or weight <= 0 for weight in used.values()):
+        raise ValueError("all group_weights for groups present in data must be positive finite values")
+    scale = max(used.values())
+    scaled = {group: weight / scale for group, weight in used.items()}
+    total = sum(scaled.values())
+    return {group: weight / total for group, weight in scaled.items()}
 
 
 def build_model(data: PairedData, *, likelihood: Likelihood, effect_prior_sd: float = EFFECT_PRIOR_SD) -> pm.Model:
@@ -218,16 +240,29 @@ def summarize_fit(
     inference: Any,
     *,
     likelihood: Likelihood,
+    group_weights: Mapping[str, float] | None = None,
     thresholds: Sequence[float] = (2.0,),
     allow_diagnostics_warnings: bool = False,
 ) -> dict[str, Any]:
     diagnostics = sampling_diagnostics(inference, allow_diagnostics_warnings=allow_diagnostics_warnings)
     posterior = inference.posterior
-    effect_values = posterior["effect"].values
-    result: dict[str, Any] = {"likelihood": likelihood, "effect": _effect_summary(effect_values, thresholds)}
+    intercept_values = posterior["effect"].values
+    resolved_weights = resolve_group_weights(data, group_weights)
+    effect_values = intercept_values
+    if "group" in posterior:
+        effect_values = intercept_values + sum(
+            weight * posterior["group"].sel(group_level=name).values for name, weight in resolved_weights.items()
+        )
+    result: dict[str, Any] = {
+        "likelihood": likelihood,
+        "effect": _effect_summary(effect_values, thresholds),
+        "intercept": interval_summary(intercept_values),
+    }
     result["groups"] = {
         name: interval_summary(
-            effect_values + posterior["group"].sel(group_level=name).values if "group" in posterior else effect_values
+            intercept_values + posterior["group"].sel(group_level=name).values
+            if "group" in posterior
+            else intercept_values
         )
         for name in data.groups
     }
@@ -257,26 +292,40 @@ def _mean_square(posterior: Any, name: str) -> float:
 
 
 def bayesian_bootstrap(
-    rows: Sequence[PairedScoreRow], *, draws: int = 20_000, seed: int, thresholds: Sequence[float] = (2.0,)
+    rows: Sequence[PairedScoreRow],
+    *,
+    draws: int = 20_000,
+    seed: int,
+    thresholds: Sequence[float] = (2.0,),
+    group_weights: Mapping[str, float] | None = None,
 ) -> dict[str, Any]:
+    """Resample event weights, then combine each type's weighted mean using the resolved type mix."""
     data = prepare_paired_data(rows)
+    resolved_weights = resolve_group_weights(data, group_weights)
     if data.member_index is None:
-        grouped: dict[tuple[str, str], list[float]] = {}
+        grouped: dict[tuple[str, str, str], list[float]] = {}
         for row in rows:
-            grouped.setdefault((row.unit_id, row.cluster_id), []).append(row.difference)
-        units = [(cluster, float(np.mean(values))) for (_, cluster), values in grouped.items()]
+            grouped.setdefault((row.unit_id, row.cluster_id, row.group), []).append(row.difference)
+        units = [(cluster, group, float(np.mean(values))) for (_, cluster, group), values in grouped.items()]
     else:
-        grouped_member: dict[tuple[str, str, str], list[float]] = {}
+        grouped_member: dict[tuple[str, str, str, str], list[float]] = {}
         for row in rows:
-            grouped_member.setdefault((row.unit_id, row.cluster_id, row.member or ""), []).append(row.difference)
-        units = [(cluster, float(np.mean(values))) for (_, cluster, _), values in grouped_member.items()]
-    cluster_names = tuple(sorted({cluster for cluster, _ in units}))
-    cluster_indices = np.asarray([cluster_names.index(cluster) for cluster, _ in units], dtype=np.intp)
-    unit_means = np.asarray([value for _, value in units])
+            grouped_member.setdefault((row.unit_id, row.cluster_id, row.group, row.member or ""), []).append(
+                row.difference
+            )
+        units = [(cluster, group, float(np.mean(values))) for (_, cluster, group, _), values in grouped_member.items()]
+    cluster_names = tuple(sorted({cluster for cluster, _, _ in units}))
+    cluster_indices = np.asarray([cluster_names.index(cluster) for cluster, _, _ in units], dtype=np.intp)
+    unit_groups = np.asarray([group for _, group, _ in units])
+    unit_means = np.asarray([value for _, _, value in units])
     rng = np.random.default_rng(seed)
     weights = rng.dirichlet(np.ones(len(cluster_names)), size=draws)
     unit_weights = np.take(weights, cluster_indices, axis=1)
-    draw_values = (unit_weights @ unit_means) / unit_weights.sum(axis=1)
+    draw_values = np.zeros(draws)
+    for group, weight in resolved_weights.items():
+        selected = unit_groups == group
+        group_weights_per_draw = unit_weights[:, selected]
+        draw_values += weight * ((group_weights_per_draw @ unit_means[selected]) / group_weights_per_draw.sum(axis=1))
     return {"effect": _effect_summary(draw_values, thresholds)}
 
 
@@ -367,13 +416,16 @@ def compare_paired(
     chains: int = DEFAULT_CHAINS,
     seed: int = 20261125,
     thresholds: Sequence[float] = (2.0,),
+    group_weights: Mapping[str, float] | None = None,
     allow_diagnostics_warnings: bool = False,
 ) -> dict[str, Any]:
     data = prepare_paired_data(rows)
+    resolved_weights = resolve_group_weights(data, group_weights)
     student_t = summarize_fit(
         data,
         fit_model(data, likelihood="student_t", draws=draws, tune=tune, chains=chains, seed=seed),
         likelihood="student_t",
+        group_weights=resolved_weights,
         thresholds=thresholds,
         allow_diagnostics_warnings=allow_diagnostics_warnings,
     )
@@ -381,6 +433,7 @@ def compare_paired(
         data,
         fit_model(data, likelihood="normal", draws=draws, tune=tune, chains=chains, seed=seed + 1),
         likelihood="normal",
+        group_weights=resolved_weights,
         thresholds=thresholds,
         allow_diagnostics_warnings=allow_diagnostics_warnings,
     )
@@ -392,7 +445,10 @@ def compare_paired(
         "n_clusters": len(data.clusters),
         "student_t": student_t,
         "normal": normal,
-        "bootstrap": bayesian_bootstrap(rows, draws=20_000, seed=seed, thresholds=thresholds),
+        "bootstrap": bayesian_bootstrap(
+            rows, draws=20_000, seed=seed, thresholds=thresholds, group_weights=resolved_weights
+        ),
+        "group_weights": resolved_weights,
         "leave_one_cluster_out": leave_one_cluster_out(rows),
         "fits_disagree": mean_difference > FIT_DISAGREEMENT_POINTS or opposite_probability,
         "influential_units": influential_units(rows),

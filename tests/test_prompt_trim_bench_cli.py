@@ -280,3 +280,26 @@ class TestSecondModel:
         assert cli.main([*arguments, "--models", "haiku", "--questions", "101"]) == 0
         assert keys_built == ["split"]
         assert fake_models["haiku"].counter == 1
+
+
+def test_type_weights_flag_parses_supported_positive_weights() -> None:
+    args = cli.parse_args(
+        [
+            "--report",
+            "--run-dir",
+            "trimmed",
+            "--cross-pollination-run-dir",
+            "current",
+            "--type-weights",
+            "binary=2",
+            "numeric=1",
+        ]
+    )
+    assert args.type_weights == {"binary": 2.0, "numeric": 1.0}
+
+
+def test_type_weights_flag_rejects_unknown_and_nonpositive_weights() -> None:
+    with pytest.raises(ValueError, match="invalid --type-weights"):
+        cli.parse_args(
+            ["--report", "--run-dir", "trimmed", "--cross-pollination-run-dir", "current", "--type-weights", "other=1"]
+        )

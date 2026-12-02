@@ -11,6 +11,7 @@ import argparse
 import asyncio
 import json
 import logging
+import math
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import replace
@@ -80,7 +81,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--mcmc-tune", type=positive_int, default=DEFAULT_TUNE)
     parser.add_argument("--mcmc-chains", type=positive_int, default=DEFAULT_CHAINS)
     parser.add_argument("--mcmc-seed", type=int, default=20261201)
+    parser.add_argument("--type-weights", nargs="+", metavar="TYPE=WEIGHT")
     args = parser.parse_args(argv)
+    args.type_weights = _parse_type_weights(args.type_weights)
     if args.dry_run and args.i_accept_spend:
         parser.error("--dry-run and --i-accept-spend are mutually exclusive")
     if args.batch and (not args.report or args.report_dir is None):
@@ -100,6 +103,27 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     if args.current_arm and args.report:
         parser.error("--current-arm cannot be combined with --report")
     return args
+
+
+def _parse_type_weights(values: Sequence[str] | None) -> dict[str, float] | None:
+    if values is None:
+        return None
+    allowed = {"binary", "numeric", "multiple_choice", "discrete"}
+    weights: dict[str, float] = {}
+    for value in values:
+        qtype, separator, weight_text = value.partition("=")
+        try:
+            weight = float(weight_text)
+        except ValueError:
+            weight = float("nan")
+        if not separator or qtype not in allowed or not math.isfinite(weight) or weight <= 0:
+            raise ValueError(
+                f"invalid --type-weights {value!r}; use TYPE=WEIGHT with a supported type and positive weight"
+            )
+        if qtype in weights:
+            raise ValueError(f"duplicate --type-weights type {qtype!r}")
+        weights[qtype] = weight
+    return weights
 
 
 def _report_mode(args: argparse.Namespace) -> int:
@@ -146,6 +170,7 @@ def _report_mode(args: argparse.Namespace) -> int:
         chains=args.mcmc_chains,
         seed=args.mcmc_seed,
         allow_diagnostics_warnings=False,
+        group_weights=args.type_weights,
     )
     report.write_outputs(output_dir, results, analysis)
     print(f"Report: {output_dir / 'SUMMARY.md'}")
@@ -168,7 +193,7 @@ def model_metadata(model: BenchModel) -> dict[str, Any]:
 def verify_current_arm(
     production: Sequence[QuestionContext], cross_pollination_rows: Sequence[BenchCallRow], labels: Sequence[str]
 ) -> None:
-    """Every question needs both saved first draws per model, each sent with today's production prompt."""
+    """Every question needs both first draws per model scored, each sent with today's production prompt."""
     saved = {(row.question_id, row.model, row.draw): row for row in cross_pollination_rows if row.stage == STAGE_FIRST}
     for context in production:
         question_id = context.entry.question_id

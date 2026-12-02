@@ -219,10 +219,12 @@ class TestPromptTrimReport:
     ) -> None:
         calls: list[int] = []
         call_rows = []
+        call_options = []
 
         def compare(rows, **kwargs):
             calls.append(len(rows))
             call_rows.append(rows)
+            call_options.append(kwargs)
             return {"n": len(rows), **kwargs}
 
         monkeypatch.setattr("scripts.probes.prompt_trim_bench.report.compare_paired", compare)
@@ -248,9 +250,40 @@ class TestPromptTrimReport:
             chains=1,
             seed=1,
             allow_diagnostics_warnings=True,
+            group_weights={"binary": 2.0},
         )
         assert calls == [len(paired), len(paired), len(paired)]
         assert analysis["pooled_by_model"]["thresholds"] == (2.0,)
         assert set(analysis["per_model"]) == {"deepseek"}
         assert {row.member for row in call_rows[0]} == {"deepseek"}
         assert all(row.member is None for row in call_rows[1] + call_rows[2])
+        assert all(options["group_weights"] == {"binary": 2.0} for options in call_options)
+
+
+def test_tail_metrics_count_extreme_scores_and_cluster_bootstrap() -> None:
+    from scripts.probes.prompt_trim_bench.report import _tail_metrics
+
+    questions = [
+        {"question_id": 1, "qtype": "binary", "current_draw_scores": {1: -60.0, 2: 0.0}, "trimmed": -100.0},
+        {"question_id": 2, "qtype": "numeric", "current_draw_scores": {1: 0.0, 2: 50.0}, "trimmed": 50.0},
+    ]
+    paired = [
+        {"unit_id": "1", "cluster_id": "event-a"},
+        {"unit_id": "2", "cluster_id": "event-b"},
+    ]
+    tails = _tail_metrics(questions, paired, seed=10, resamples=100)
+    assert tails["catastrophic_forecast_rate"]["current"]["below_-30"]["count"] == 1
+    assert tails["catastrophic_forecast_rate"]["trimmed"]["above_30"]["count"] == 1
+    assert tails["large_swing_rate"]["trimmed_minus_current_draw_1"]["below_-30"]["count"] == 1
+    assert tails["large_swing_rate"]["current_draw_2_minus_draw_1"]["above_30"]["count"] == 2
+    assert tails["large_swing_rate"]["difference_from_reference"]["below_-30"]["rate_difference"] == pytest.approx(0.5)
+
+
+def test_report_summary_includes_tail_section() -> None:
+    from scripts.probes.prompt_trim_bench.report import _tail_metrics
+
+    tails = _tail_metrics([], [], seed=1)
+    markdown = render_markdown(
+        {"models": [], "by_model": {}, "ensemble": {}, "comparison": [], "tails": {"pooled": tails, "by_model": {}}}
+    )
+    assert "## Tail behaviour" in markdown
