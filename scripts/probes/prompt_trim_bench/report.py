@@ -715,8 +715,14 @@ def _render_analysis(analysis: dict[str, Any]) -> list[str]:
         lines.extend(
             [
                 "",
-                f"Fits disagree: {fits['fits_disagree']}. Sampling diagnostics (Student-t): "
-                f"{_display(fits['student_t']['diagnostics'])}.",
+                f"Fits disagree: {fits['fits_disagree']}. Sampling diagnostics: "
+                + "; ".join(
+                    f"{likelihood} divergences {fits[likelihood]['diagnostics']['divergences']}, "
+                    f"max r-hat {fits[likelihood]['diagnostics']['max_r_hat']:.3f}, "
+                    f"min bulk ESS {fits[likelihood]['diagnostics']['min_ess_bulk']:.0f}"
+                    for likelihood in ("student_t", "normal")
+                )
+                + ".",
                 "",
             ]
         )
