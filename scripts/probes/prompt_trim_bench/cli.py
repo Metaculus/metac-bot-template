@@ -89,10 +89,11 @@ def _report_mode(args: argparse.Namespace) -> int:
         manifest=manifest,
         current_rows=load_rows(args.cross_pollination_run_dir / "calls.jsonl"),
         trimmed_rows=load_rows(args.run_dir / "calls.jsonl"),
+        models=args.models,
         seed=args.mcmc_seed,
     )
     analysis = report.run_analysis(
-        results["paired_rows"],
+        results,
         manifest=manifest,
         draws=args.mcmc_draws,
         tune=args.mcmc_tune,

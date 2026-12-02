@@ -138,12 +138,12 @@ def test_report_mode_scores_both_arms_offline(
         for draw in (1, 2):
             for row in scored_current:
                 handle.write(json.dumps(row | {"draw": draw}) + "\n")
-    monkeypatch.setattr(report, "run_analysis", lambda paired_rows, **options: {})
+    monkeypatch.setattr(report, "run_analysis", lambda results, **options: None)
     fake_model.counter = 0
     assert cli.main([*base, "--report"]) == 0
     assert fake_model.counter == 0
     results = json.loads((out_dir / "results.json").read_text())
-    assert len(results["paired_rows"]) == len(question_ids)
+    assert len(results["by_model"]["deepseek"]["paired_rows"]) == len(question_ids)
     assert (out_dir / "SUMMARY.md").exists()
 
 
