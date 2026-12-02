@@ -221,10 +221,17 @@ def _check_prompt_trim_models(run_dir: Path, models: Sequence[BenchModel]) -> No
     path = run_dir / "run.json"
     if not path.exists():
         return
-    saved = json.loads(path.read_text(encoding="utf-8")).get("prompt_trim_models")
-    expected = {model.label: model_metadata(model) for model in models}
-    if saved is not None and saved != expected:
-        raise ValueError("cannot resume: prompt-trim model configuration changed since the existing run.json")
+    saved = json.loads(path.read_text(encoding="utf-8")).get("prompt_trim_models") or {}
+    for model in models:
+        if model.label in saved and saved[model.label] != model_metadata(model):
+            raise ValueError("cannot resume: prompt-trim model configuration changed since the existing run.json")
+
+
+def _saved_prompt_trim_models(run_dir: Path) -> dict[str, dict[str, Any]]:
+    path = run_dir / "run.json"
+    if not path.exists():
+        return {}
+    return json.loads(path.read_text(encoding="utf-8")).get("prompt_trim_models") or {}
 
 
 def _keys(models: Sequence[BenchModel]) -> BenchKeys:
@@ -263,7 +270,9 @@ async def _run(
         )
         await drain_litellm_callbacks()
     rows = load_rows(calls_path)
-    model_metadata_by_label = {model.label: model_metadata(model) for model in models}
+    model_metadata_by_label = _saved_prompt_trim_models(run_dir) | {
+        model.label: model_metadata(model) for model in models
+    }
     run_meta = {
         "models": (
             cross_pollination_model_metadata(BENCH_MODELS)

@@ -220,6 +220,37 @@ class TestSecondModel:
         with pytest.raises(ValueError, match="haiku draw 1"):
             cli.main([*base, "--models", "haiku"])
 
+    def test_current_arm_adds_a_model_to_a_saved_run_and_keeps_earlier_models(
+        self, tmp_path: Path, fake_models: dict[str, FakeBenchModel]
+    ) -> None:
+        cross_dir, question_ids = _cross_pollination_dir(tmp_path)
+        (cross_dir / "calls.jsonl").unlink()
+        base = ["--cross-pollination-run-dir", str(cross_dir), "--current-arm", "--i-accept-spend"]
+        assert cli.main([*base, "--models", "deepseek"]) == 0
+        assert cli.main([*base, "--models", "glm"]) == 0
+        rows = load_rows(cross_dir / "calls.jsonl")
+        assert sorted({(row.model, row.draw) for row in rows}) == [
+            ("deepseek", 1),
+            ("deepseek", 2),
+            ("glm", 1),
+            ("glm", 2),
+        ]
+        assert fake_models["glm"].counter == 2 * len(question_ids)
+        assert sorted(json.loads((cross_dir / "run.json").read_text())["prompt_trim_models"]) == ["deepseek", "glm"]
+
+    def test_current_arm_refuses_a_changed_configuration_for_a_saved_model(
+        self, tmp_path: Path, fake_models: dict[str, FakeBenchModel]
+    ) -> None:
+        cross_dir, _ = _cross_pollination_dir(tmp_path)
+        (cross_dir / "calls.jsonl").unlink()
+        base = ["--cross-pollination-run-dir", str(cross_dir), "--current-arm", "--i-accept-spend"]
+        assert cli.main([*base, "--models", "deepseek"]) == 0
+        run_meta = json.loads((cross_dir / "run.json").read_text())
+        run_meta["prompt_trim_models"]["deepseek"]["slug"] = "other/model"
+        (cross_dir / "run.json").write_text(json.dumps(run_meta))
+        with pytest.raises(ValueError, match="prompt-trim model configuration"):
+            cli.main([*base, "--models", "deepseek", "glm"])
+
     def test_haiku_routes_through_the_shared_key_split(
         self, tmp_path: Path, fake_models: dict[str, FakeBenchModel], monkeypatch: pytest.MonkeyPatch
     ) -> None:
