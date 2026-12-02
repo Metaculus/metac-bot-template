@@ -54,8 +54,6 @@ The runner checks out your branch and uses the repo's existing secrets — those
 ## API Keys
 Instructions for getting your METACULUS_TOKEN, OPENROUTER_API_KEY, or optional search provider API keys (AskNews, Exa, Perplexity, etc) are listed on the "Getting Started" section of the [resources](https://www.metaculus.com/notebooks/38928/ai-benchmark-resources/#want-to-join-the-ai-forecasting-benchmark) page.
 
-**Free search option:** [Keenable](https://docs.keenable.ai) offers web search and page reading through a plain API or an MCP server (`https://api.keenable.ai/mcp`). It works without a key, but keyless calls share a limit of 1,000 per hour per IP address, so a bot that runs on a schedule should use a free key (100,000 requests/month). The template doesn't call it out of the box.
-
 ## Changing the Github automation
 To run a different script under the same workflows, edit the `uv run python main.py` line in the appropriate file under `.github/workflows/` and replace `main.py` with your script. The workflows that exist:
 - `test_bot.yaml` — manual-trigger smoke test against the bot-testing-area tournament.
@@ -235,9 +233,12 @@ These tags are likely useful for extracting the pieces that you need for your pi
 
 ## Integrations
 
-The **[integrations/](integrations/)** folder contains example scripts that integrate third-party tools with the bot template. 
+The **[integrations/](integrations/)** folder contains example scripts that integrate third-party tools with the bot template:
+- **[LightningRod SDK](integrations/README.md#lightningrod-sdk)**: generates forecasting questions from news, to benchmark or train on.
+- **[Bot Review](integrations/README.md#bot-review)**: scores your bot's resolved forecasts and shows its reasoning.
+- **[Keenable](integrations/README.md#keenable)**: web search researcher that works without an API key.
 
-See the [integrations README](integrations/README.md) for available integrations and how to add your own.
+See the [integrations README](integrations/README.md) for setup and how to add your own.
 
 ## Ideas for bot improvements
 You can find some ideas of what you can do to improve this template by taking a look at what other bots have done [here](https://www.metaculus.com/notebooks/43497/what-are-other-bots-doing/). You can also look at research done by Metaculus and the field in the [research section](https://www.metaculus.com/notebooks/38928/ai-benchmark-resources/#research-reports-and-overview-of-the-field) of the bot resources page. Asking an LLM to read through everything and give ideas may be a decent place to start. Please try to do something new, or something that is a spinoff (or better implementation) of what others have done. We don't want to test the same idea multiple times.
