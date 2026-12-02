@@ -52,4 +52,4 @@ class KeenableSearcher:
             request.add_unredirected_header("X-API-Key", self.api_key)
         with urlopen(request, timeout=self.timeout_seconds) as response:
             body = json.loads(response.read().decode("utf-8"))
-        return [item for item in (body.get("results") or []) if item.get("url")]
+        return [item for item in body["results"] if item.get("url")]
