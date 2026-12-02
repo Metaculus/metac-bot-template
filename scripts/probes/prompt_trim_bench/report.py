@@ -28,7 +28,7 @@ from scripts.probes.cross_pollination_bench.manifest import (
 )
 from scripts.probes.cross_pollination_bench.movement import forecast_distance
 from scripts.probes.cross_pollination_bench.report import _interval
-from scripts.probes.cross_pollination_bench.rows import STAGE_FIRST, BenchCallRow
+from scripts.probes.cross_pollination_bench.rows import STAGE_FIRST, BenchCallRow, has_empty_reply
 
 logger = logging.getLogger(__name__)
 BOOTSTRAP_RESAMPLES = 5_000
@@ -52,7 +52,7 @@ def first_rows(rows: Sequence[BenchCallRow], models: Sequence[str]) -> dict[str,
 
 def _without_empty_reply_score(row: BenchCallRow) -> BenchCallRow:
     """A row saved before the empty-reply guard may hold a forecast the salvage parser made up from no text."""
-    if row.status != STATUS_SCORED or row.reply_text is None or row.reply_text.strip():
+    if row.status != STATUS_SCORED or not has_empty_reply(row):
         return row
     logger.warning("Question %s %s draw %s was scored from an empty reply", row.question_id, row.model, row.draw)
     return replace(row, status=STATUS_API_ERROR, score=None, forecast=None, rung=None, error=EMPTY_REPLY_ERROR)

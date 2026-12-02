@@ -79,6 +79,11 @@ def load_rows(path: Path) -> list[BenchCallRow]:
     return list({call_key(row): row for row in rows}.values())
 
 
+def has_empty_reply(row: BenchCallRow) -> bool:
+    """A reply was recorded and it holds no text."""
+    return row.reply_text is not None and not row.reply_text.strip()
+
+
 def saved_replies(rows: list[BenchCallRow]) -> dict[CallKey, BenchCallRow]:
     latest = {call_key(row): row for row in rows}
     never_sent_statuses = {STATUS_SKIPPED_SPEND_CAP, STATUS_SKIPPED_NO_PEERS}
@@ -91,7 +96,7 @@ def saved_replies(rows: list[BenchCallRow]) -> dict[CallKey, BenchCallRow]:
     return {
         key: row
         for key, row in latest.items()
-        if (row.status in REPLY_STATUSES and bool((row.reply_text or "").strip()))
+        if (row.status in REPLY_STATUSES and not has_empty_reply(row))
         or (row.stage != STAGE_FIRST and row.status not in never_sent_statuses)
         or (
             row.stage == STAGE_FIRST
