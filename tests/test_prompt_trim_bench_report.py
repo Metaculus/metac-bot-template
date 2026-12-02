@@ -5,12 +5,14 @@ from pathlib import Path
 
 import pytest
 
+from metaculus_bot.scoring_common import baseline_to_peer_factor
 from scripts.probes.bench_common.records import STATUS_SCORED
-from scripts.probes.cross_pollination_bench.manifest import Manifest, build_manifest
+from scripts.probes.cross_pollination_bench.aggregate import score_forecast
+from scripts.probes.cross_pollination_bench.manifest import Manifest, bench_resolution, build_manifest, rebuild_question
 from scripts.probes.cross_pollination_bench.rows import BenchCallRow
 from scripts.probes.prompt_trim_bench.report import (
     build_results,
-    deepseek_first_rows,
+    first_rows,
     render_markdown,
     run_analysis,
 )
@@ -44,29 +46,90 @@ class TestPromptTrimReport:
         selected = row(1, "binary", 1, 0.6)
         ignored = row(2, "binary", 1, 0.5, model="other")
         update = row(3, "binary", 1, 0.5, stage="update")
-        assert deepseek_first_rows([selected, ignored, update]) == {1: {1: selected}}
+        assert first_rows([selected, ignored, update], ["deepseek"]) == {"deepseek": {1: {1: selected}}}
         with pytest.raises(ValueError, match="duplicate"):
-            deepseek_first_rows([selected, selected])
+            first_rows([selected, selected], ["deepseek"])
+
+    def test_per_model_block_matches_single_model_results(self, manifest: Manifest) -> None:
+        current = [row(101, "binary", 1, 0.2, model=model) for model in ("deepseek", "glm")]
+        current += [row(101, "binary", 2, 0.4, model=model) for model in ("deepseek", "glm")]
+        trimmed = [
+            row(101, "binary", 1, probability, model=model) for model, probability in (("deepseek", 0.6), ("glm", 0.8))
+        ]
+        combined = build_results(
+            manifest=manifest, current_rows=current, trimmed_rows=trimmed, models=["deepseek", "glm"]
+        )
+        single = build_results(manifest=manifest, current_rows=current, trimmed_rows=trimmed, models=["deepseek"])
+        assert combined["by_model"]["deepseek"] == single["by_model"]["deepseek"]
+        assert combined["models"] == ["deepseek", "glm"]
+        assert combined["member_paired_rows"][0]["member"] == "deepseek"
+        assert "current_peer_points" in combined["member_paired_rows"][0]
+
+    @pytest.mark.parametrize(
+        ("qid", "qtype", "forecasts", "expected"),
+        [
+            (101, "binary", [0.2, 0.8], 0.5),
+            (102, "multiple_choice", [[0.6, 0.3, 0.1], [0.2, 0.3, 0.5]], [0.4, 0.3, 0.3]),
+            (103, "numeric", [[0.2, 0.5, 0.8], [0.4, 0.6, 0.9]], [0.3, 0.55, 0.85]),
+        ],
+    )
+    def test_ensemble_mean_forecasts_and_scores(
+        self, manifest: Manifest, qid: int, qtype: str, forecasts: list, expected: float | list[float]
+    ) -> None:
+        models = ["deepseek", "glm"]
+        current = [row(qid, qtype, 1, forecast, model=model) for model, forecast in zip(models, forecasts, strict=True)]
+        trimmed = [row(qid, qtype, 1, forecast, model=model) for model, forecast in zip(models, forecasts, strict=True)]
+        results = build_results(manifest=manifest, current_rows=current, trimmed_rows=trimmed, models=models)
+        current_ensemble_forecast = results["ensemble"]["forecasts"]["current"][qid][1]
+        trimmed_ensemble_forecast = results["ensemble"]["forecasts"]["trimmed"][qid][1]
+        if isinstance(expected, list):
+            assert current_ensemble_forecast == pytest.approx(expected)
+            assert trimmed_ensemble_forecast == pytest.approx(expected)
+        else:
+            assert current_ensemble_forecast == pytest.approx(expected)
+            assert trimmed_ensemble_forecast == pytest.approx(expected)
+        ensemble_question = next(item for item in results["ensemble"]["per_question"] if item["question_id"] == qid)
+        assert ensemble_question["current_draw_scores"][1] is not None
+        entry = next(item for item in manifest.questions if item.question_id == qid)
+        question = rebuild_question(entry)
+        expected_score = score_forecast(question, bench_resolution(entry, question), expected)
+        current_row = next(item for item in results["ensemble"]["per_question"] if item["question_id"] == qid)
+        assert current_row["current_draw_scores"][1] == pytest.approx(
+            expected_score * baseline_to_peer_factor(qtype, n_options=entry.n_options)
+        )
+
+    def test_ensemble_excludes_question_when_a_member_is_missing(self, manifest: Manifest) -> None:
+        current = [row(101, "binary", 1, 0.2, model="deepseek")]
+        trimmed = [row(101, "binary", 1, 0.5, model=model) for model in ("deepseek", "glm")]
+        results = build_results(
+            manifest=manifest, current_rows=current, trimmed_rows=trimmed, models=["deepseek", "glm"]
+        )
+        question = next(item for item in results["ensemble"]["per_question"] if item["question_id"] == 101)
+        assert question["current_mean"] is None
+        assert "current missing or unscored" in next(
+            item["reason"] for item in results["ensemble"]["excluded"] if item["question_id"] == 101
+        )
 
     def test_build_results_lists_excluded_questions_and_calculates_binary_metrics(self, manifest: Manifest) -> None:
         current = [row(101, "binary", 1, 0.2), row(101, "binary", 2, 0.4)]
         trimmed = [row(101, "binary", 1, 0.6), row(105, "binary", 1, 0.7)]
-        results = build_results(manifest=manifest, current_rows=current, trimmed_rows=trimmed)
-        assert results["binary"]["current"]["draws"]["mean_brier"] == pytest.approx((0.2**2 + 0.4**2) / 2)
-        assert results["binary"]["current"]["draws"]["ece"] == pytest.approx(0.3)
-        assert results["binary"]["current"]["per_question_mean"]["mean_brier"] == pytest.approx(0.3**2)
-        assert len(results["paired_rows"]) == 1
-        assert results["paired_rows"][0]["unit_id"] == "101"
-        assert any(item["question_id"] == 102 for item in results["excluded"])
-        assert results["binary"]["trimmed"]["reliability"][3]["count"] == 2
+        results = build_results(manifest=manifest, current_rows=current, trimmed_rows=trimmed, models=["deepseek"])
+        model = results["by_model"]["deepseek"]
+        assert model["binary"]["current"]["draws"]["mean_brier"] == pytest.approx((0.2**2 + 0.4**2) / 2)
+        assert model["binary"]["current"]["draws"]["ece"] == pytest.approx(0.3)
+        assert model["binary"]["current"]["per_question_mean"]["mean_brier"] == pytest.approx(0.3**2)
+        assert len(model["paired_rows"]) == 1
+        assert model["paired_rows"][0]["unit_id"] == "101"
+        assert any(item["question_id"] == 102 for item in model["excluded"])
+        assert model["binary"]["trimmed"]["reliability"][3]["count"] == 2
 
     def test_mc_pooled_calibration_resamples_questions(self, manifest: Manifest) -> None:
         current = [row(102, "multiple_choice", draw, [0.6, 0.3, 0.1]) for draw in (1, 2)]
         trimmed = [row(102, "multiple_choice", 1, [0.5, 0.3, 0.2])]
-        results = build_results(manifest=manifest, current_rows=current, trimmed_rows=trimmed)
-        mc = results["multiple_choice"]["trimmed"]
+        results = build_results(manifest=manifest, current_rows=current, trimmed_rows=trimmed, models=["deepseek"])
+        mc = results["by_model"]["deepseek"]["multiple_choice"]["trimmed"]
         assert mc["mean_resolved_probability"] == pytest.approx(0.5)
-        assert results["pooled_calibration"]["trimmed"]["bootstrap_unit"] == "question"
+        assert results["by_model"]["deepseek"]["pooled_calibration"]["trimmed"]["bootstrap_unit"] == "question"
         assert mc["calibration_observations"] == 3
 
     def test_continuous_pit_uses_numeric_score_bucket_convention(self, manifest: Manifest) -> None:
@@ -75,10 +138,11 @@ class TestPromptTrimReport:
             row(104, "discrete", 1, [0.1, 0.4, 0.7]),
         ]
         trimmed = [row(103, "numeric", 1, [0.2, 0.5, 0.8])]
-        results = build_results(manifest=manifest, current_rows=current, trimmed_rows=trimmed)
-        numeric = results["continuous"]["current"]["by_type"]["numeric"]["pits"][0]
+        results = build_results(manifest=manifest, current_rows=current, trimmed_rows=trimmed, models=["deepseek"])
+        model = results["by_model"]["deepseek"]
+        numeric = model["continuous"]["current"]["by_type"]["numeric"]["pits"][0]
         assert numeric == pytest.approx((0.5 + 0.8) / 2)
-        above = results["continuous"]["current"]["by_type"]["discrete"]["pits"][0]
+        above = model["continuous"]["current"]["by_type"]["discrete"]["pits"][0]
         assert above == pytest.approx((0.7 + 1.0) / 2)
 
     def test_continuous_pit_maps_below_bound_to_lower_tail(self, manifest: Manifest) -> None:
@@ -87,25 +151,36 @@ class TestPromptTrimReport:
             manifest.questions[entry_index], resolution_parsed="below_lower_bound"
         )
         rows = [row(103, "numeric", 1, [0.2, 0.5, 0.8])]
-        results = build_results(manifest=manifest, current_rows=rows, trimmed_rows=[])
-        pit = results["continuous"]["current"]["by_type"]["numeric"]["pits"][0]
+        results = build_results(manifest=manifest, current_rows=rows, trimmed_rows=[], models=["deepseek"])
+        pit = results["by_model"]["deepseek"]["continuous"]["current"]["by_type"]["numeric"]["pits"][0]
         assert pit == pytest.approx(0.1)
 
     def test_movement_reports_draw_noise_and_markdown_without_analysis(self, manifest: Manifest) -> None:
         current = [row(101, "binary", 1, 0.2), row(101, "binary", 2, 0.4)]
         trimmed = [row(101, "binary", 1, 0.6)]
-        results = build_results(manifest=manifest, current_rows=current, trimmed_rows=trimmed)
-        assert results["movement"]["binary"]["current_draw_1_vs_draw_2"]["mean"] == pytest.approx(20.0)
+        results = build_results(manifest=manifest, current_rows=current, trimmed_rows=trimmed, models=["deepseek"])
+        assert results["by_model"]["deepseek"]["movement"]["binary"]["current_draw_1_vs_draw_2"][
+            "mean"
+        ] == pytest.approx(20.0)
         assert "positive = trimmed better" in render_markdown(results)
         assert "Analysis" not in render_markdown(results)
+
+    def test_markdown_starts_with_comparison_and_elides_long_lists(self, manifest: Manifest) -> None:
+        results = build_results(manifest=manifest, current_rows=[], trimmed_rows=[], models=["deepseek"])
+        results["by_model"]["deepseek"]["continuous"]["current"]["overall"]["pits"] = list(range(15))
+        markdown = render_markdown(results)
+        assert markdown.index("## Comparison by model") < markdown.index("## deepseek")
+        assert "(15 values, in results.json)" in markdown
 
     def test_run_analysis_subsets_after_release_at_ten_units(
         self, monkeypatch: pytest.MonkeyPatch, manifest: Manifest
     ) -> None:
         calls: list[int] = []
+        call_rows = []
 
         def compare(rows, **kwargs):
             calls.append(len(rows))
+            call_rows.append(rows)
             return {"n": len(rows), **kwargs}
 
         monkeypatch.setattr("scripts.probes.prompt_trim_bench.report.compare_paired", compare)
@@ -120,7 +195,11 @@ class TestPromptTrimReport:
             for entry in manifest.questions
         ]
         analysis = run_analysis(
-            paired,
+            {
+                "member_paired_rows": [{**row, "member": "deepseek"} for row in paired],
+                "by_model": {"deepseek": {"paired_rows": paired}},
+                "ensemble": {"paired_rows": paired},
+            },
             manifest=manifest,
             draws=1,
             tune=1,
@@ -128,7 +207,8 @@ class TestPromptTrimReport:
             seed=1,
             allow_diagnostics_warnings=True,
         )
-        assert calls[0] == len(paired)
-        after_release_count = sum(entry.after_release for entry in manifest.questions)
-        assert calls == ([len(paired), after_release_count] if after_release_count >= 10 else [len(paired)])
-        assert analysis["paired"]["thresholds"] == (2.0,)
+        assert calls == [len(paired), len(paired), len(paired)]
+        assert analysis["pooled_by_model"]["thresholds"] == (2.0,)
+        assert set(analysis["per_model"]) == {"deepseek"}
+        assert {row.member for row in call_rows[0]} == {"deepseek"}
+        assert all(row.member is None for row in call_rows[1] + call_rows[2])

@@ -1,4 +1,4 @@
-"""Descriptive reports for the DeepSeek prompt-trim benchmark."""
+"""Descriptive reports for the prompt-trim benchmark."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from forecasting_tools.data_models.questions import OutOfBoundsResolution
 from metaculus_bot.performance_analysis.paired_comparison import PairedScoreRow, compare_paired
 from metaculus_bot.scoring_common import baseline_to_peer_factor, brier_score, resolution_to_bucket_index
 from scripts.probes.bench_common.records import STATUS_SCORED, resolution_label
+from scripts.probes.cross_pollination_bench.aggregate import score_forecast
 from scripts.probes.cross_pollination_bench.manifest import (
     Manifest,
     ManifestQuestion,
@@ -32,15 +33,18 @@ BOOTSTRAP_RESAMPLES = 5_000
 MAX_INLINE_LIST = 12
 
 
-def deepseek_first_rows(rows: Sequence[BenchCallRow]) -> dict[int, dict[int, BenchCallRow]]:
-    selected: dict[int, dict[int, BenchCallRow]] = defaultdict(dict)
+def first_rows(rows: Sequence[BenchCallRow], models: Sequence[str]) -> dict[str, dict[int, dict[int, BenchCallRow]]]:
+    selected: dict[str, dict[int, dict[int, BenchCallRow]]] = {model: defaultdict(dict) for model in models}
+    if len(set(models)) != len(models):
+        raise ValueError("models must be unique")
     for row in rows:
-        if row.model != "deepseek" or row.stage != STAGE_FIRST:
+        if row.model not in selected or row.stage != STAGE_FIRST:
             continue
-        if row.draw in selected[row.question_id]:
-            raise ValueError(f"duplicate DeepSeek first row for question {row.question_id}, draw {row.draw}")
-        selected[row.question_id][row.draw] = row
-    return dict(selected)
+        by_question = selected[row.model]
+        if row.draw in by_question[row.question_id]:
+            raise ValueError(f"duplicate {row.model} first row for question {row.question_id}, draw {row.draw}")
+        by_question[row.question_id][row.draw] = row
+    return {model: {qid: dict(draws) for qid, draws in by_question.items()} for model, by_question in selected.items()}
 
 
 def _validate_scored_rows(rows_by_question: dict[int, dict[int, BenchCallRow]], arm: str) -> None:
@@ -126,7 +130,7 @@ def _reliability(observations: Sequence[tuple[float, float]]) -> dict[str, Any]:
 def _bootstrap_ece(
     question_observations: dict[int, list[tuple[float, float]]], *, seed: int, resamples: int = BOOTSTRAP_RESAMPLES
 ) -> dict[str, Any]:
-    question_ids = sorted(question_observations)
+    question_ids = sorted(qid for qid, observations in question_observations.items() if observations)
     if not question_ids:
         return {"interval_90": None, "resamples": resamples, "bootstrap_unit": "question"}
     generator = np.random.default_rng(seed)
@@ -522,10 +526,13 @@ def _pooled_observations(
     return observations_by_arm
 
 
-def build_results(
-    *, manifest: Manifest, current_rows: Sequence[BenchCallRow], trimmed_rows: Sequence[BenchCallRow], seed: int = 0
+def _build_model_results(
+    *,
+    manifest: Manifest,
+    current: dict[int, dict[int, BenchCallRow]],
+    trimmed: dict[int, dict[int, BenchCallRow]],
+    seed: int,
 ) -> dict[str, Any]:
-    current, trimmed = deepseek_first_rows(current_rows), deepseek_first_rows(trimmed_rows)
     _validate_scored_rows(current, "current")
     _validate_scored_rows(trimmed, "trimmed")
     entries = {entry.question_id: entry for entry in manifest.questions}
@@ -572,8 +579,174 @@ def build_results(
     }
 
 
+def _mean_forecast(forecasts: Sequence[float | list[float]], qid: int) -> float | list[float]:
+    first = forecasts[0]
+    if isinstance(first, list):
+        if any(not isinstance(forecast, list) or len(forecast) != len(first) for forecast in forecasts):
+            raise ValueError(f"question {qid}: ensemble forecast lists must have equal lengths")
+        return [
+            statistics.fmean(cast(list[float], forecast)[index] for forecast in forecasts)
+            for index in range(len(first))
+        ]
+    if any(isinstance(forecast, list) for forecast in forecasts):
+        raise ValueError(f"question {qid}: ensemble forecast types differ")
+    return statistics.fmean(cast(float, forecast) for forecast in forecasts)
+
+
+def _ensemble_row(*, entry: ManifestQuestion, draw: int, rows: Sequence[BenchCallRow]) -> BenchCallRow:
+    if not all(_scored(row) and row.forecast is not None for row in rows):
+        missing = [row.model for row in rows if not _scored(row) or row.forecast is None]
+        return BenchCallRow(
+            question_id=entry.question_id,
+            qtype=entry.qtype,
+            model="ensemble_mean",
+            draw=draw,
+            stage=STAGE_FIRST,
+            status="missing_or_unscored",
+            prompt_sha256="ensemble_mean",
+            rung="aggregate",
+            error=f"missing or unscored models: {', '.join(missing)}",
+        )
+    forecast = _mean_forecast([cast(float | list[float], row.forecast) for row in rows], entry.question_id)
+    question = rebuild_question(entry)
+    resolution = bench_resolution(entry, question)
+    return BenchCallRow(
+        question_id=entry.question_id,
+        qtype=entry.qtype,
+        model="ensemble_mean",
+        draw=draw,
+        stage=STAGE_FIRST,
+        status=STATUS_SCORED,
+        prompt_sha256="ensemble_mean",
+        forecast=forecast,
+        score=score_forecast(question, resolution, forecast),
+        rung="aggregate",
+        prompt_tokens=sum(row.prompt_tokens for row in rows),
+        completion_tokens=sum(row.completion_tokens for row in rows),
+        reasoning_tokens=sum(row.reasoning_tokens for row in rows),
+        cached_tokens=sum(row.cached_tokens for row in rows),
+        cache_write_tokens=sum(row.cache_write_tokens for row in rows),
+        cost_usd=sum(row.cost_usd or 0 for row in rows),
+        elapsed_s=sum(row.elapsed_s for row in rows),
+    )
+
+
+def _build_ensemble_rows(
+    manifest: Manifest,
+    selected: dict[str, dict[int, dict[int, BenchCallRow]]],
+    models: Sequence[str],
+    *,
+    current_arm: bool,
+) -> dict[int, dict[int, BenchCallRow]]:
+    ensemble: dict[int, dict[int, BenchCallRow]] = {}
+    for entry in manifest.questions:
+        question_rows: dict[int, BenchCallRow] = {}
+        draw_values = {draw for model in models for draw in selected[model].get(entry.question_id, {})}
+        if not current_arm:
+            draw_values.add(1)
+        for draw in sorted(draw_values):
+            member_rows = [selected[model].get(entry.question_id, {}).get(draw) for model in models]
+            available_rows = [row for row in member_rows if row is not None]
+            # Preserve absent members as explicit failed rows so the shared results path records the exclusion.
+            for model, row in zip(models, member_rows, strict=True):
+                if row is None:
+                    available_rows.append(
+                        BenchCallRow(
+                            question_id=entry.question_id,
+                            qtype=entry.qtype,
+                            model=model,
+                            draw=draw,
+                            stage=STAGE_FIRST,
+                            status="missing",
+                            prompt_sha256="missing",
+                        )
+                    )
+            question_rows[draw] = _ensemble_row(entry=entry, draw=draw, rows=available_rows)
+        if question_rows:
+            ensemble[entry.question_id] = question_rows
+    return ensemble
+
+
+def _comparison_row(label: str, block: dict[str, Any]) -> dict[str, Any]:
+    paired = block["paired_rows"]
+    binary_current, binary_trimmed = block["binary"]["current"], block["binary"]["trimmed"]
+    mc_current, mc_trimmed = block["multiple_choice"]["current"], block["multiple_choice"]["trimmed"]
+    continuous_current, continuous_trimmed = block["continuous"]["current"], block["continuous"]["trimmed"]
+    return {
+        "model": label,
+        "n_paired": len(paired),
+        "mean_difference": statistics.fmean(float(row["difference"]) for row in paired) if paired else None,
+        "difference_by_qtype": _paired_difference_by_type(paired),
+        "mean_peer_points": {arm: block["absolute"][arm]["mean_peer_points"] for arm in ("current", "trimmed")},
+        "binary_brier": {"current": binary_current["draws"]["mean_brier"], "trimmed": binary_trimmed["mean_brier"]},
+        "binary_forecast_minus_yes_rate": {
+            "current": binary_current["draws"]["forecast_minus_yes_rate"],
+            "trimmed": binary_trimmed["forecast_minus_yes_rate"],
+        },
+        "mc_resolved_probability": {
+            "current": mc_current["mean_resolved_probability"],
+            "trimmed": mc_trimmed["mean_resolved_probability"],
+        },
+        "continuous_80_coverage": {
+            "current": continuous_current["overall"]["coverage"]["80"],
+            "trimmed": continuous_trimmed["overall"]["coverage"]["80"],
+        },
+        "completion_tokens": {arm: block["cost"][arm]["completion_tokens"]["mean"] for arm in ("current", "trimmed")},
+        "reasoning_tokens": {arm: block["cost"][arm]["reasoning_tokens"]["mean"] for arm in ("current", "trimmed")},
+        "movement": block["movement"]["overall"],
+    }
+
+
+def build_results(
+    *,
+    manifest: Manifest,
+    current_rows: Sequence[BenchCallRow],
+    trimmed_rows: Sequence[BenchCallRow],
+    models: Sequence[str],
+    seed: int = 0,
+) -> dict[str, Any]:
+    if not models or len(set(models)) != len(models):
+        raise ValueError("models must be a non-empty sequence of unique labels")
+    current_by_model, trimmed_by_model = first_rows(current_rows, models), first_rows(trimmed_rows, models)
+    by_model = {
+        model: _build_model_results(
+            manifest=manifest, current=current_by_model[model], trimmed=trimmed_by_model[model], seed=seed
+        )
+        for model in models
+    }
+    ensemble_current = _build_ensemble_rows(manifest, current_by_model, models, current_arm=True)
+    ensemble_trimmed = _build_ensemble_rows(manifest, trimmed_by_model, models, current_arm=False)
+    ensemble = _build_model_results(manifest=manifest, current=ensemble_current, trimmed=ensemble_trimmed, seed=seed)
+    ensemble["forecasts"] = {
+        arm: {qid: {draw: row.forecast for draw, row in draws.items() if _scored(row)} for qid, draws in source.items()}
+        for arm, source in (("current", ensemble_current), ("trimmed", ensemble_trimmed))
+    }
+    member_paired_rows = []
+    for model in models:
+        per_question = {item["question_id"]: item for item in by_model[model]["per_question"]}
+        for row in by_model[model]["paired_rows"]:
+            detail = per_question[int(row["unit_id"])]
+            member_paired_rows.append(
+                {
+                    **row,
+                    "member": model,
+                    "current_peer_points": detail["current_mean"],
+                    "trimmed_peer_points": detail["trimmed"],
+                }
+            )
+    comparison = [_comparison_row(model, by_model[model]) for model in models]
+    comparison.append(_comparison_row("ensemble_mean", ensemble))
+    return {
+        "models": list(models),
+        "by_model": by_model,
+        "ensemble": ensemble,
+        "member_paired_rows": member_paired_rows,
+        "comparison": comparison,
+    }
+
+
 def run_analysis(
-    paired_rows: Sequence[dict[str, Any]],
+    results: dict[str, Any],
     *,
     manifest: Manifest,
     draws: int,
@@ -590,15 +763,23 @@ def run_analysis(
         "allow_diagnostics_warnings": allow_diagnostics_warnings,
         "thresholds": (2.0,),
     }
-    model_rows = [
-        PairedScoreRow(**{key: row[key] for key in ("unit_id", "cluster_id", "group", "replicate", "difference")})
-        for row in paired_rows
-    ]
-    result: dict[str, Any] = {"paired": compare_paired(model_rows, **fit_options)}
+
+    def paired_records(rows: Sequence[dict[str, Any]]) -> list[PairedScoreRow]:
+        fields = ("unit_id", "cluster_id", "group", "replicate", "difference")
+        return [PairedScoreRow(**{key: row[key] for key in fields}, member=row.get("member")) for row in rows]
+
+    member_rows = paired_records(results["member_paired_rows"])
+    pooled_fit = compare_paired(member_rows, **fit_options)
+    per_model = {
+        model: compare_paired(paired_records(block["paired_rows"]), **fit_options)
+        for model, block in results["by_model"].items()
+    }
+    ensemble_fit = compare_paired(paired_records(results["ensemble"]["paired_rows"]), **fit_options)
+    result: dict[str, Any] = {"pooled_by_model": pooled_fit, "per_model": per_model, "ensemble": ensemble_fit}
     after_ids = {str(entry.question_id) for entry in manifest.questions if entry.after_release}
-    after = [row for row in model_rows if row.unit_id in after_ids]
-    if len(after) >= 10:
-        result["after_release"] = compare_paired(after, **fit_options)
+    after = [row for row in member_rows if row.unit_id in after_ids]
+    if len({row.unit_id for row in after}) >= 10:
+        result["pooled_by_model_after_release"] = compare_paired(after, **fit_options)
     return result
 
 
@@ -633,6 +814,55 @@ def _markdown_table(headers: Sequence[str], rows: Sequence[Sequence[Any]]) -> li
 
 def render_markdown(results: dict[str, Any], analysis: dict[str, Any] | None = None) -> str:
     lines = ["# Prompt-trim bench report", "", "Effect sign: trimmed minus current (positive = trimmed better).", ""]
+    comparison_rows = []
+    for item in results["comparison"]:
+        comparison_rows.append(
+            [
+                item["model"],
+                item["n_paired"],
+                item["mean_difference"],
+                item["difference_by_qtype"],
+                item["mean_peer_points"],
+                item["binary_brier"],
+                item["binary_forecast_minus_yes_rate"],
+                item["mc_resolved_probability"],
+                item["continuous_80_coverage"],
+                item["completion_tokens"],
+                item["reasoning_tokens"],
+                item["movement"],
+            ]
+        )
+    lines.extend(["## Comparison by model", ""])
+    lines.extend(
+        _markdown_table(
+            [
+                "Model",
+                "Paired",
+                "Mean difference",
+                "Difference by type",
+                "Mean peer points",
+                "Binary Brier",
+                "Binary forecast minus yes rate",
+                "MC resolved probability",
+                "Continuous 80% coverage",
+                "Completion tokens",
+                "Reasoning tokens",
+                "Movement",
+            ],
+            comparison_rows,
+        )
+    )
+    lines.append("")
+    if analysis is not None:
+        lines.extend(_render_analysis(analysis))
+    for model in results["models"]:
+        lines.extend(_render_result_block(f"{model}", results["by_model"][model]))
+    lines.extend(_render_result_block("ensemble_mean", results["ensemble"]))
+    return "\n".join(lines)
+
+
+def _render_result_block(title: str, results: dict[str, Any]) -> list[str]:
+    lines = [f"## {title}", ""]
     sections = (
         ("Status", "status"),
         ("Cost", "cost"),
@@ -645,8 +875,8 @@ def render_markdown(results: dict[str, Any], analysis: dict[str, Any] | None = N
         ("Continuous forecasts", "continuous"),
         ("Movement", "movement"),
     )
-    for title, key in sections:
-        lines.extend([f"## {title}", ""])
+    for section_title, key in sections:
+        lines.extend([f"### {section_title}", ""])
         value = results.get(key)
         if key == "per_question":
             rows = [
@@ -695,36 +925,73 @@ def render_markdown(results: dict[str, Any], analysis: dict[str, Any] | None = N
         else:
             lines.extend(_markdown_table(["Metric", "Value"], _flatten(value)))
         lines.append("")
-    if analysis is not None:
-        lines.extend(_render_analysis(analysis))
-    return "\n".join(lines)
+    return lines
 
 
 def _render_analysis(analysis: dict[str, Any]) -> list[str]:
-    lines = ["## Paired analysis (trimmed minus mean of the two current draws, peer points per question)", ""]
-    for name, fits in analysis.items():
-        lines.extend(_render_effect_table(f"{name}: {fits['n_units']} questions, {fits['n_clusters']} events", fits))
-        group_rows = [
-            [group, summary["mean"], _interval(summary)] for group, summary in fits["student_t"]["groups"].items()
+    pooled = analysis["pooled_by_model"]
+    lines = ["## Hierarchical analysis", "", "### Pooled across models", ""]
+    lines.extend(_render_effect_table(f"{pooled['n_units']} questions, {pooled['n_clusters']} events", pooled))
+    member_rows = [
+        [name, summary["mean"], _interval(summary)] for name, summary in pooled["student_t"]["members"].items()
+    ]
+    lines.extend(
+        ["", "Model effects (partial pooling):", "", *_markdown_table(["Model", "Mean", "90% interval"], member_rows)]
+    )
+    group_rows = [
+        [name, summary["mean"], _interval(summary)] for name, summary in pooled["student_t"]["groups"].items()
+    ]
+    lines.extend(
+        ["", "Type effects (Student-t model):", "", *_markdown_table(["Type", "Mean", "90% interval"], group_rows)]
+    )
+    compact_rows = []
+    fits_by_name = [
+        *((f"Model: {name}", fit) for name, fit in analysis["per_model"].items()),
+        ("Ensemble", analysis["ensemble"]),
+    ]
+    for name, fits in fits_by_name:
+        for likelihood in ("student_t", "normal"):
+            effect = fits[likelihood]["effect"]
+            compact_rows.append([name, likelihood, effect["mean"], _interval(effect), effect["p_above_zero"]])
+    lines.extend(
+        [
+            "",
+            "Individual comparisons:",
+            "",
+            *_markdown_table(["Comparison", "Likelihood", "Mean", "90% interval", "P(effect > 0)"], compact_rows),
         ]
-        lines.extend(
-            ["Type effects (Student-t model):", "", *_markdown_table(["Type", "Mean", "90% interval"], group_rows)]
-        )
+    )
+    for name, fits in [("Pooled after release", analysis.get("pooled_by_model_after_release"))]:
+        if fits is not None:
+            lines.extend(
+                [
+                    "",
+                    f"### {name}",
+                    "",
+                    *_render_effect_table(f"{fits['n_units']} questions, {fits['n_clusters']} events", fits),
+                ]
+            )
+    for name, fits in fits_by_name:
         influential = [[row["unit_id"], row["mean"]] for row in fits["influential_units"]]
-        lines.extend(["", "Most influential questions:", "", *_markdown_table(["Question", "Difference"], influential)])
         lines.extend(
             [
                 "",
-                f"Fits disagree: {fits['fits_disagree']}. Sampling diagnostics: "
-                + "; ".join(
-                    f"{likelihood} divergences {fits[likelihood]['diagnostics']['divergences']}, "
-                    f"max r-hat {fits[likelihood]['diagnostics']['max_r_hat']:.3f}, "
-                    f"min bulk ESS {fits[likelihood]['diagnostics']['min_ess_bulk']:.0f}"
-                    for likelihood in ("student_t", "normal")
-                )
-                + ".",
+                f"### {name}",
                 "",
+                "Most influential questions:",
+                "",
+                *_markdown_table(["Question", "Difference"], influential),
             ]
+        )
+        lines.append(
+            f"Fits disagree: {fits['fits_disagree']}. Sampling diagnostics: "
+            + "; ".join(
+                f"{likelihood} divergences {fits[likelihood]['diagnostics']['divergences']}, "
+                f"max r-hat {fits[likelihood]['diagnostics']['max_r_hat']:.3f}, "
+                f"min bulk ESS {fits[likelihood]['diagnostics']['min_ess_bulk']:.0f}"
+                for likelihood in ("student_t", "normal")
+            )
+            + "."
         )
     return lines
 
