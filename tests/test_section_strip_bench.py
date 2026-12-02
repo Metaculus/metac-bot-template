@@ -629,6 +629,23 @@ class TestSpendGates:
         assert skipped.error is not None
         assert "no charge" in skipped.error
 
+    def test_an_empty_unbilled_reply_is_a_failed_call_and_does_not_stop_the_run(self, dataset: dict[str, Path]) -> None:
+        items = plan.build_plan(_load(dataset), ["full"], 1, model="fake/model")
+        prompts: list[str] = []
+
+        async def empty_model(prompt: str) -> run.ModelReply:
+            prompts.append(prompt)
+            return run.ModelReply(
+                text="", tokens=TokenCounts(prompt=0, completion=0, cached=0, reasoning=0), charged_usd=None
+            )
+
+        rows = _run(items, empty_model, cap_usd=10.0, concurrency=1)
+
+        assert len(prompts) == len(items)
+        assert {(row.status, row.error, row.score) for row in rows} == {
+            (report.STATUS_API_ERROR, run.EMPTY_REPLY_ERROR, None)
+        }
+
     def test_the_meter_counts_the_parser_ledger_too(self) -> None:
         meter = run.SpendMeter(cap_usd=1.0)
         record_llm_call_spend(run.PARSER_ROLE, PERSONAL_KEY_ALIAS, cost_usd=0.75, byok_upstream_usd=0.75)

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -83,6 +83,18 @@ class TestCurrentArmCheck:
         run_dir, _ = _cross_pollination_dir(tmp_path, draws=(1,))
         with pytest.raises(ValueError, match="draw 2"):
             cli.main(["--cross-pollination-run-dir", str(run_dir), "--dry-run"])
+
+
+def test_current_arm_check_requires_scored_current_calls(tmp_path: Path) -> None:
+    cross_dir, question_ids = _cross_pollination_dir(tmp_path)
+    manifest = load_manifest(cross_dir / "manifest.json")
+    contexts = build_contexts(manifest, Path(manifest.archive_dir))
+    rows = [
+        replace(row, status="skipped_spend_cap") if row.question_id == question_ids[0] and row.draw == 2 else row
+        for row in _current_rows(contexts)
+    ]
+    with pytest.raises(ValueError, match=f"question {question_ids[0]}: deepseek draw 2 is skipped_spend_cap"):
+        cli.verify_current_arm(contexts, rows, ["deepseek"])
 
 
 class TestSpendGate:

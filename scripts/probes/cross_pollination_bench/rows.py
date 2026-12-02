@@ -87,10 +87,11 @@ def saved_replies(rows: list[BenchCallRow]) -> dict[CallKey, BenchCallRow]:
         for row in latest.values()
         if row.stage != STAGE_FIRST and row.status not in never_sent_statuses
     }
+    # A reply row with no text predates the empty-reply guard and was scored from nothing, so it is sent again.
     return {
         key: row
         for key, row in latest.items()
-        if row.status in REPLY_STATUSES
+        if (row.status in REPLY_STATUSES and bool((row.reply_text or "").strip()))
         or (row.stage != STAGE_FIRST and row.status not in never_sent_statuses)
         or (
             row.stage == STAGE_FIRST

@@ -12,7 +12,12 @@ import openai
 from forecasting_tools import GeneralLlm, MultipleChoiceQuestion
 
 from metaculus_bot.exceptions import UnitMismatchError, ValueExtractionError
-from scripts.probes.bench_common.paid_call import ACCOUNT_REFUSAL_STATUSES, ERROR_TEXT_LIMIT, SpendMeter
+from scripts.probes.bench_common.paid_call import (
+    ACCOUNT_REFUSAL_STATUSES,
+    EMPTY_REPLY_ERROR,
+    ERROR_TEXT_LIMIT,
+    SpendMeter,
+)
 from scripts.probes.bench_common.records import (
     STATUS_API_ERROR,
     STATUS_BUILD_FAILED,
@@ -131,7 +136,7 @@ class _QuestionScheduler:
             )
 
     def record_reply(self, row: BenchCallRow, reply: BenchReply) -> None:
-        self.meter.add(reply.reply.charged_usd)
+        self.meter.add_reply(reply.reply)
         tokens = reply.reply.tokens
         row.reply_text, row.cost_usd = reply.reply.text, reply.reply.charged_usd
         row.prompt_tokens, row.completion_tokens = tokens.prompt, tokens.completion
@@ -139,6 +144,9 @@ class _QuestionScheduler:
         row.usage, row.cache_write_tokens = reply.usage, reply.cache_write_tokens
         row.upstream_provider, row.response_id = reply.upstream_provider, reply.response_id
         row.started_utc, row.finished_utc = reply.started_utc, reply.finished_utc
+        if not reply.reply.text.strip():
+            row.error = EMPTY_REPLY_ERROR  # the status stays api_error, so a resume sends the call again
+            return
         if row.stage != STAGE_FIRST:
             row.correction_kind = parse_correction_kind(reply.reply.text)
         row.status = STATUS_REPLY_RECEIVED
@@ -155,7 +163,8 @@ class _QuestionScheduler:
         else:
             row.elapsed_s = time.monotonic() - started
             self.record_reply(row, reply)
-            await self.score(row, model)
+            if row.status == STATUS_REPLY_RECEIVED:
+                await self.score(row, model)
         row.elapsed_s = time.monotonic() - started
 
     async def execute(

@@ -29,6 +29,7 @@ from scripts.probes.bench_common.paid_call import (
     ACCOUNT_REFUSAL_STATUSES,
     CALL_RETRIES,
     CALL_TIMEOUT_S,
+    EMPTY_REPLY_ERROR,
     ERROR_TEXT_LIMIT,
     MAX_COMPLETION_TOKENS,
     ModelReply,
@@ -157,8 +158,11 @@ async def run_item(
             if getattr(exc, "status_code", None) in ACCOUNT_REFUSAL_STATUSES:
                 meter.refuse(row.error)
         else:
-            meter.add(reply.charged_usd)
-            await _score_into(row, item, reply, parser_llm, model_name=model_name)
+            meter.add_reply(reply)
+            if reply.text.strip():
+                await _score_into(row, item, reply, parser_llm, model_name=model_name)
+            else:
+                row.error = EMPTY_REPLY_ERROR
         row.elapsed_s = time.monotonic() - started
         return row
 

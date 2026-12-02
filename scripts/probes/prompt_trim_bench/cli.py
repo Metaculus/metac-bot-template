@@ -30,6 +30,7 @@ from scripts.probes.bench_common.paid_call import (
     parser_ledger_usd,
     personal_key_only_environment,
 )
+from scripts.probes.bench_common.records import STATUS_SCORED
 from scripts.probes.cross_pollination_bench.cli import _model_metadata as cross_pollination_model_metadata
 from scripts.probes.cross_pollination_bench.estimate import RunEstimate, estimate_run
 from scripts.probes.cross_pollination_bench.manifest import QuestionContext, build_contexts, load_manifest
@@ -181,6 +182,8 @@ def verify_current_arm(
                     raise ValueError(
                         f"question {question_id}: production prompt changed since {label} draw {draw} was saved"
                     )
+                if row.status != STATUS_SCORED:
+                    raise ValueError(f"question {question_id}: {label} draw {draw} is {row.status}, not scored")
 
 
 def _select(contexts: list[QuestionContext], question_ids: Sequence[int] | None) -> list[QuestionContext]:

@@ -26,6 +26,8 @@ CALL_RETRIES = 2
 PARSER_ROLE = "parser"
 ERROR_TEXT_LIMIT = 500
 ACCOUNT_REFUSAL_STATUSES = frozenset({401, 402, 403})
+# An empty completion is a failed call: the ladder's LLM salvage rung once turned an empty GLM reply into a forecast.
+EMPTY_REPLY_ERROR = "empty reply: the completion carried no text"
 
 
 @dataclass(frozen=True)
@@ -95,6 +97,12 @@ class SpendMeter:
     forecaster_usd: float = 0.0
     unpriced_calls: int = 0
     refusal: str | None = None
+
+    def add_reply(self, reply: ModelReply) -> None:
+        """An empty completion that used no tokens was never billed; every other reply must carry its charge."""
+        unbilled_empty = not reply.text.strip() and reply.tokens.prompt == 0 and reply.tokens.completion == 0
+        if not (unbilled_empty and reply.charged_usd is None):
+            self.add(reply.charged_usd)
 
     def add(self, reply_charged_usd: float | None) -> None:
         if reply_charged_usd is None:

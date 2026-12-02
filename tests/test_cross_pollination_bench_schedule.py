@@ -10,7 +10,7 @@ import openai
 import pytest
 
 from metaculus_bot import value_extraction
-from scripts.probes.bench_common.paid_call import SpendMeter
+from scripts.probes.bench_common.paid_call import EMPTY_REPLY_ERROR, SpendMeter
 from scripts.probes.cross_pollination_bench import schedule
 from scripts.probes.cross_pollination_bench.manifest import build_contexts, build_manifest
 from scripts.probes.cross_pollination_bench.models import BENCH_MODELS
@@ -169,6 +169,32 @@ def test_an_unpriced_reply_stops_the_run(setup_run):
     rows = run(contexts[101], calls, parsers)
     assert len(events) == 3
     assert all(row.status == "skipped_spend_cap" for row in rows if row.status != "scored")
+
+
+def test_an_empty_reply_is_a_failed_call_that_is_retried_and_never_scored(setup_run):
+    contexts, calls, parsers, events = setup_run
+    calls["haiku"].empty_first_draws = frozenset({1})
+    meter = SpendMeter(10)
+    rows = run(contexts[101], calls, parsers, meter=meter, config=SMOKE_RUN)
+    empty = next(row for row in rows if row.model == "haiku" and row.stage == "first" and row.draw == 1)
+    assert (empty.status, empty.error, empty.score, empty.rung) == ("api_error", EMPTY_REPLY_ERROR, None, None)
+    assert meter.stop_reason is None
+    assert all(row.status == "scored" for row in rows if row.model != "haiku" and row.stage == "first")
+    calls["haiku"].empty_first_draws = frozenset()
+    events.clear()
+    first_rows = [row for row in rows if row.stage == "first"]
+    resumed = run(contexts[101], calls, parsers, saved=saved_replies(first_rows), config=SMOKE_RUN)
+    assert sum(event[0] == "haiku" and len(event[2][0]["content"]) == 1 for event in events) == 1
+    assert next(row for row in resumed if call_key(row) == call_key(empty)).status == "scored"
+
+
+def test_a_saved_scored_row_with_an_empty_reply_is_sent_again(setup_run):
+    contexts, calls, parsers, _ = setup_run
+    rows = [row for row in run(contexts[101], calls, parsers, config=SMOKE_RUN) if row.stage == "first"]
+    corrupted = replace(rows[0], reply_text="", rung="llm")
+    saved = saved_replies([corrupted, *rows[1:]])
+    assert call_key(corrupted) not in saved
+    assert all(call_key(row) in saved for row in rows[1:])
 
 
 def test_smoke_order_sends_full_answers_first(setup_run):

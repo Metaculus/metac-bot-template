@@ -181,6 +181,7 @@ class FakeBenchModel:
         repair_only_block: bool = False,
         api_error_first_draws: frozenset[int] = frozenset(),
         unparseable: frozenset[int] = frozenset(),
+        empty_first_draws: frozenset[int] = frozenset(),
         events: list[Any] | None = None,
     ) -> None:
         self.label = label
@@ -192,6 +193,7 @@ class FakeBenchModel:
         self.repair_only_block = repair_only_block
         self.api_error_first_draws = api_error_first_draws
         self.unparseable = unparseable
+        self.empty_first_draws = empty_first_draws
         self.events = events if events is not None else []
         self.counter = 0
         self.first_counts: dict[str, int] = {}
@@ -232,6 +234,8 @@ class FakeBenchModel:
             prompt=1000, completion=300, cached=int(1000 * self.cached_share) if update else 0, reasoning=200
         )
         charge = self.charged_usd
+        if not update and draw in self.empty_first_draws:
+            text, tokens, charge = "", TokenCounts(prompt=0, completion=0, cached=0, reasoning=0), None
         if self.price_from:
             charge = (
                 (
