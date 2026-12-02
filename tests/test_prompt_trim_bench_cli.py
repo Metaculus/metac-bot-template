@@ -11,7 +11,7 @@ from scripts.probes.cross_pollination_bench import estimate
 from scripts.probes.cross_pollination_bench.manifest import build_contexts, build_manifest, write_manifest
 from scripts.probes.cross_pollination_bench.request import first_messages, message_sha256
 from scripts.probes.cross_pollination_bench.rows import BenchCallRow, load_rows
-from scripts.probes.prompt_trim_bench import cli
+from scripts.probes.prompt_trim_bench import cli, report
 from tests.cross_pollination_bench_fakes import FakeBenchModel, write_fake_round
 
 
@@ -114,3 +114,27 @@ class TestRun:
         (out_dir / "run.json").write_text(json.dumps({"model": {"slug": "other/model"}}))
         with pytest.raises(ValueError, match="model configuration"):
             cli.main(["--cross-pollination-run-dir", str(cross_dir), "--run-dir", str(out_dir), "--i-accept-spend"])
+
+
+def test_report_mode_scores_both_arms_offline(
+    tmp_path: Path, fake_model: FakeBenchModel, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cross_dir, question_ids = _cross_pollination_dir(tmp_path)
+    out_dir = tmp_path / "trim_run"
+    base = ["--cross-pollination-run-dir", str(cross_dir), "--run-dir", str(out_dir)]
+    assert cli.main([*base, "--i-accept-spend"]) == 0
+    scored_current = [
+        asdict(row) | {"score": -0.1, "forecast": row.forecast, "rung": "block"}
+        for row in load_rows(out_dir / "calls.jsonl")
+    ]
+    with (cross_dir / "calls.jsonl").open("w", encoding="utf-8") as handle:
+        for draw in (1, 2):
+            for row in scored_current:
+                handle.write(json.dumps(row | {"draw": draw}) + "\n")
+    monkeypatch.setattr(report, "run_analysis", lambda paired_rows, **options: {})
+    fake_model.counter = 0
+    assert cli.main([*base, "--report"]) == 0
+    assert fake_model.counter == 0
+    results = json.loads((out_dir / "results.json").read_text())
+    assert len(results["paired_rows"]) == len(question_ids)
+    assert (out_dir / "SUMMARY.md").exists()

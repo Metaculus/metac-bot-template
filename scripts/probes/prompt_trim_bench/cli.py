@@ -41,6 +41,7 @@ from scripts.probes.cross_pollination_bench.request import (
 )
 from scripts.probes.cross_pollination_bench.rows import STAGE_FIRST, BenchCallRow, append_row, load_rows, saved_replies
 from scripts.probes.cross_pollination_bench.schedule import RunConfig, run_questions
+from scripts.probes.prompt_trim_bench import report
 from scripts.probes.prompt_trim_bench.prompts import trimmed_prompt
 
 logger: logging.Logger = logging.getLogger(__name__)
@@ -64,10 +65,40 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--max-spend-usd", type=positive_finite_float, default=DEFAULT_CAP_USD)
     parser.add_argument("--output-tokens", type=positive_int, default=6000)
     parser.add_argument("--question-concurrency", type=positive_int, default=4)
+    parser.add_argument("--report", action="store_true", help="Offline: score both arms and write SUMMARY.md.")
+    parser.add_argument("--mcmc-draws", type=positive_int, default=2000)
+    parser.add_argument("--mcmc-tune", type=positive_int, default=2000)
+    parser.add_argument("--mcmc-chains", type=positive_int, default=4)
+    parser.add_argument("--mcmc-seed", type=int, default=20261201)
+    parser.add_argument("--allow-diagnostics-warnings", action="store_true")
     args = parser.parse_args(argv)
     if args.dry_run and args.i_accept_spend:
         parser.error("--dry-run and --i-accept-spend are mutually exclusive")
+    if args.report and (args.dry_run or args.i_accept_spend or args.run_dir is None):
+        parser.error("--report needs --run-dir and cannot be combined with run modes")
     return args
+
+
+def _report_mode(args: argparse.Namespace) -> int:
+    manifest = load_manifest(args.cross_pollination_run_dir / "manifest.json")
+    results = report.build_results(
+        manifest=manifest,
+        current_rows=load_rows(args.cross_pollination_run_dir / "calls.jsonl"),
+        trimmed_rows=load_rows(args.run_dir / "calls.jsonl"),
+        seed=args.mcmc_seed,
+    )
+    analysis = report.run_analysis(
+        results["paired_rows"],
+        manifest=manifest,
+        draws=args.mcmc_draws,
+        tune=args.mcmc_tune,
+        chains=args.mcmc_chains,
+        seed=args.mcmc_seed,
+        allow_diagnostics_warnings=args.allow_diagnostics_warnings,
+    )
+    report.write_outputs(args.run_dir, results, analysis)
+    print(f"Report: {args.run_dir / 'SUMMARY.md'}")
+    return 0
 
 
 def model_metadata(model: BenchModel) -> dict[str, Any]:
@@ -168,6 +199,8 @@ async def _run(contexts: list[QuestionContext], model: BenchModel, run_dir: Path
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.report:
+        return _report_mode(args)
     cross_dir = args.cross_pollination_run_dir
     manifest = load_manifest(cross_dir / "manifest.json")
     archive_dir = Path(manifest.archive_dir)

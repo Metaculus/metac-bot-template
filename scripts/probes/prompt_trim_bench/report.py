@@ -24,10 +24,12 @@ from scripts.probes.cross_pollination_bench.manifest import (
     rebuild_question,
 )
 from scripts.probes.cross_pollination_bench.movement import forecast_distance
+from scripts.probes.cross_pollination_bench.report import _interval, _render_effect_table
 from scripts.probes.cross_pollination_bench.rows import STAGE_FIRST, BenchCallRow
 
 logger = logging.getLogger(__name__)
 BOOTSTRAP_RESAMPLES = 5_000
+MAX_INLINE_LIST = 12
 
 
 def deepseek_first_rows(rows: Sequence[BenchCallRow]) -> dict[int, dict[int, BenchCallRow]]:
@@ -295,47 +297,6 @@ def _continuous_summary(
     return {
         "overall": _pit_summary(all_pits),
         "by_type": {qtype: _pit_summary(pits) for qtype, pits in sorted(pits_by_type.items())},
-    }
-
-
-def _absolute_summary(
-    entries: dict[int, ManifestQuestion], rows_by_question: dict[int, dict[int, BenchCallRow]]
-) -> dict[str, Any]:
-    scores_by_type: dict[str, list[float]] = defaultdict(list)
-    all_scores: list[float] = []
-    draw_one_by_type: dict[str, list[float]] = defaultdict(list)
-    draw_one: list[float] = []
-    mean_by_type: dict[str, list[float]] = defaultdict(list)
-    current_mean: list[float] = []
-    for qid, draws in rows_by_question.items():
-        entry = entries.get(qid)
-        if entry is None:
-            continue
-        valid = {draw: row for draw, row in draws.items() if _scored(row)}
-        values = [_peer_value(row, entry) for row in valid.values()]
-        all_scores.extend(values)
-        scores_by_type[entry.qtype].extend(values)
-        if values:
-            current_mean.append(statistics.fmean(values))
-            mean_by_type[entry.qtype].append(statistics.fmean(values))
-        row = valid.get(1)
-        if row is not None:
-            value = _peer_value(row, entry)
-            draw_one.append(value)
-            draw_one_by_type[entry.qtype].append(value)
-    type_summary = {
-        qtype: {
-            "all_draws": _mean_median(values),
-            "current_mean_of_draws": _mean_median(mean_by_type[qtype]),
-            "current_draw_1": _mean_median(draw_one_by_type[qtype]),
-        }
-        for qtype, values in sorted(scores_by_type.items())
-    }
-    return {
-        "current_mean_of_draws": _mean_median(current_mean),
-        "current_draw_1": _mean_median(draw_one),
-        "all_draws": _mean_median(all_scores),
-        "by_type": type_summary,
     }
 
 
@@ -646,6 +607,8 @@ def _display(value: Any) -> str:
         return f"{value:.4g}"
     if value is None:
         return "—"
+    if isinstance(value, list) and len(value) > MAX_INLINE_LIST:
+        return f"({len(value)} values, in results.json)"
     if isinstance(value, (dict, list)):
         return json.dumps(value, sort_keys=True, separators=(",", ":"))
     return str(value).replace("|", "\\|").replace("\n", " ")
@@ -733,12 +696,37 @@ def render_markdown(results: dict[str, Any], analysis: dict[str, Any] | None = N
             lines.extend(_markdown_table(["Metric", "Value"], _flatten(value)))
         lines.append("")
     if analysis is not None:
-        lines.extend(["## Paired analysis", "", *_markdown_table(["Metric", "Value"], _flatten(analysis)), ""])
+        lines.extend(_render_analysis(analysis))
     return "\n".join(lines)
+
+
+def _render_analysis(analysis: dict[str, Any]) -> list[str]:
+    lines = ["## Paired analysis (trimmed minus mean of the two current draws, peer points per question)", ""]
+    for name, fits in analysis.items():
+        lines.extend(_render_effect_table(f"{name}: {fits['n_units']} questions, {fits['n_clusters']} events", fits))
+        group_rows = [
+            [group, summary["mean"], _interval(summary)] for group, summary in fits["student_t"]["groups"].items()
+        ]
+        lines.extend(
+            ["Type effects (Student-t model):", "", *_markdown_table(["Type", "Mean", "90% interval"], group_rows)]
+        )
+        influential = [[row["unit_id"], row["mean"]] for row in fits["influential_units"]]
+        lines.extend(["", "Most influential questions:", "", *_markdown_table(["Question", "Difference"], influential)])
+        lines.extend(
+            [
+                "",
+                f"Fits disagree: {fits['fits_disagree']}. Sampling diagnostics (Student-t): "
+                f"{_display(fits['student_t']['diagnostics'])}.",
+                "",
+            ]
+        )
+    return lines
 
 
 def write_outputs(run_dir: Path, results: dict[str, Any], analysis: dict[str, Any] | None = None) -> None:
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "results.json").write_text(json.dumps(results, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    if analysis is not None:
+        (run_dir / "analysis.json").write_text(json.dumps(analysis, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     (run_dir / "SUMMARY.md").write_text(render_markdown(results, analysis), encoding="utf-8")
     logger.info("Wrote prompt-trim report to %s", run_dir)
