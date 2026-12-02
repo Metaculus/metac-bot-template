@@ -1,0 +1,116 @@
+from __future__ import annotations
+
+import json
+from dataclasses import asdict
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from scripts.probes.cross_pollination_bench import estimate
+from scripts.probes.cross_pollination_bench.manifest import build_contexts, build_manifest, write_manifest
+from scripts.probes.cross_pollination_bench.request import first_messages, message_sha256
+from scripts.probes.cross_pollination_bench.rows import BenchCallRow, load_rows
+from scripts.probes.prompt_trim_bench import cli
+from tests.cross_pollination_bench_fakes import FakeBenchModel, write_fake_round
+
+
+def _current_rows(contexts, *, draws=(1, 2), corrupt: int | None = None) -> list[BenchCallRow]:
+    rows = []
+    for context in contexts:
+        digest = message_sha256(first_messages(context.prompt))
+        for draw in draws:
+            sha = "changed" if context.entry.question_id == corrupt else digest
+            qid, qtype = context.entry.question_id, context.entry.qtype
+            rows.append(BenchCallRow(qid, qtype, "deepseek", draw, "first", "scored", sha))
+            rows.append(BenchCallRow(qid, qtype, "glm", draw, "first", "scored", "x"))
+    return rows
+
+
+def _cross_pollination_dir(tmp_path: Path, **row_options) -> tuple[Path, list[int]]:
+    fake = write_fake_round(tmp_path)
+    manifest = build_manifest(fake.perf_path, fake.archive_dir, event_map=None, fetch=fake.fetch)
+    run_dir = tmp_path / "cross_pollination"
+    run_dir.mkdir()
+    write_manifest(manifest, run_dir / "manifest.json")
+    contexts = build_contexts(manifest, fake.archive_dir)
+    with (run_dir / "calls.jsonl").open("w", encoding="utf-8") as handle:
+        for row in _current_rows(contexts, **row_options):
+            handle.write(json.dumps(asdict(row)) + "\n")
+    return run_dir, [context.entry.question_id for context in contexts]
+
+
+@pytest.fixture
+def fake_model(monkeypatch: pytest.MonkeyPatch) -> FakeBenchModel:
+    model = FakeBenchModel("deepseek")
+    monkeypatch.setattr(cli, "personal_key_only_environment", lambda: "personal-key")
+    monkeypatch.setattr(cli, "install_role_spend_tracker", lambda: None)
+
+    async def drain() -> None:
+        return None
+
+    monkeypatch.setattr(cli, "drain_litellm_callbacks", drain)
+    monkeypatch.setattr(cli, "build_parser_llm", lambda slug: MagicMock(model=slug))
+    monkeypatch.setattr(cli, "build_bench_model_call", lambda model_spec, keys: model)
+    monkeypatch.setattr(estimate, "count_tokens", lambda model_slug, prompt: 100)
+    return model
+
+
+class TestCurrentArmCheck:
+    def test_a_changed_production_prompt_is_refused(self, tmp_path: Path, fake_model: FakeBenchModel) -> None:
+        run_dir, question_ids = _cross_pollination_dir(tmp_path)
+        (tmp_path / "corrupt").mkdir()
+        corrupt_dir, _ = _cross_pollination_dir(tmp_path / "corrupt", corrupt=question_ids[0])
+        assert cli.main(["--cross-pollination-run-dir", str(run_dir), "--dry-run"]) == 0
+        with pytest.raises(ValueError, match="prompt changed"):
+            cli.main(["--cross-pollination-run-dir", str(corrupt_dir), "--dry-run"])
+
+    def test_a_missing_current_draw_is_refused(self, tmp_path: Path, fake_model: FakeBenchModel) -> None:
+        run_dir, _ = _cross_pollination_dir(tmp_path, draws=(1,))
+        with pytest.raises(ValueError, match="draw 2"):
+            cli.main(["--cross-pollination-run-dir", str(run_dir), "--dry-run"])
+
+
+class TestSpendGate:
+    def test_dry_run_and_bare_invocation_call_nothing(self, tmp_path: Path, fake_model: FakeBenchModel, capsys) -> None:
+        run_dir, question_ids = _cross_pollination_dir(tmp_path)
+        assert cli.main(["--cross-pollination-run-dir", str(run_dir), "--dry-run"]) == 0
+        assert f"{len(question_ids)} calls" in capsys.readouterr().out
+        assert cli.main(["--cross-pollination-run-dir", str(run_dir)]) == 2
+        assert "Refusing" in capsys.readouterr().out
+        assert fake_model.counter == 0
+
+    def test_an_estimate_over_the_cap_aborts(self, tmp_path: Path, fake_model: FakeBenchModel) -> None:
+        run_dir, _ = _cross_pollination_dir(tmp_path)
+        arguments = ["--cross-pollination-run-dir", str(run_dir), "--i-accept-spend", "--max-spend-usd", "0.000001"]
+        assert cli.main(arguments) == 2
+        assert fake_model.counter == 0
+
+
+class TestRun:
+    def test_one_question_then_the_rest_resumes(self, tmp_path: Path, fake_model: FakeBenchModel) -> None:
+        cross_dir, question_ids = _cross_pollination_dir(tmp_path)
+        out_dir = tmp_path / "trim_run"
+        base = ["--cross-pollination-run-dir", str(cross_dir), "--run-dir", str(out_dir), "--i-accept-spend"]
+        assert cli.main([*base, "--questions", str(question_ids[2])]) == 0
+        rows = load_rows(out_dir / "calls.jsonl")
+        assert [(row.question_id, row.model, row.draw, row.stage, row.status) for row in rows] == [
+            (question_ids[2], "deepseek", 1, "first", "scored")
+        ]
+        assert (out_dir / "prompts" / f"{question_ids[2]}.txt").read_text().startswith("You will be judged")
+        assert cli.main(base) == 0
+        rows = load_rows(out_dir / "calls.jsonl")
+        assert sorted(row.question_id for row in rows) == sorted(question_ids)
+        assert all(row.status == "scored" and row.rung == "block" for row in rows)
+        assert fake_model.counter == len(question_ids)
+        run_meta = json.loads((out_dir / "run.json").read_text())
+        assert run_meta["model"]["slug"] == "deepseek/deepseek-v4.1-flash-1017"
+        assert run_meta["status_counts"] == {"scored": len(question_ids)}
+
+    def test_resume_refuses_a_changed_model_configuration(self, tmp_path: Path, fake_model: FakeBenchModel) -> None:
+        cross_dir, _ = _cross_pollination_dir(tmp_path)
+        out_dir = tmp_path / "trim_run"
+        out_dir.mkdir()
+        (out_dir / "run.json").write_text(json.dumps({"model": {"slug": "other/model"}}))
+        with pytest.raises(ValueError, match="model configuration"):
+            cli.main(["--cross-pollination-run-dir", str(cross_dir), "--run-dir", str(out_dir), "--i-accept-spend"])

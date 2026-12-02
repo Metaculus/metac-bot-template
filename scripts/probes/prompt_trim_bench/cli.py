@@ -1,0 +1,197 @@
+"""Command line for the prompt-trim bench: one DeepSeek call per question with the trimmed prompt.
+
+The current-prompt arm is not rerun. It is the two DeepSeek first draws already saved by a cross-pollination bench run
+on the same frozen manifest, and the bench refuses to start unless every one of those rows still matches a fresh
+production render by prompt hash. Paid calls need `--i-accept-spend`; a bare invocation or `--dry-run` prints the
+plan and the estimate. Every reply is appended to `calls.jsonl` as it lands, so a rerun resumes, and `--questions`
+runs a subset (the one-question smoke test) into the same run directory.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import logging
+from collections import Counter
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from metaculus_bot.credit_telemetry import drain_litellm_callbacks, install_role_spend_tracker
+from scripts.probes.bench_common.cli_support import positive_finite_float, positive_int, run_logging
+from scripts.probes.bench_common.paid_call import (
+    CALL_RETRIES,
+    CALL_TIMEOUT_S,
+    MAX_COMPLETION_TOKENS,
+    SpendMeter,
+    build_parser_llm,
+    parser_ledger_usd,
+    personal_key_only_environment,
+)
+from scripts.probes.cross_pollination_bench.estimate import estimate_run
+from scripts.probes.cross_pollination_bench.manifest import QuestionContext, build_contexts, load_manifest
+from scripts.probes.cross_pollination_bench.models import REASONING, BenchModel, model_by_label
+from scripts.probes.cross_pollination_bench.request import (
+    BenchKeys,
+    build_bench_model_call,
+    first_messages,
+    message_sha256,
+)
+from scripts.probes.cross_pollination_bench.rows import STAGE_FIRST, BenchCallRow, append_row, load_rows, saved_replies
+from scripts.probes.cross_pollination_bench.schedule import RunConfig, run_questions
+from scripts.probes.prompt_trim_bench.prompts import trimmed_prompt
+
+logger: logging.Logger = logging.getLogger(__name__)
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+DEFAULT_OUT_ROOT = REPO_ROOT / "scratch" / "probes"
+MODEL_LABEL = "deepseek"
+CURRENT_DRAWS = (1, 2)
+TRIMMED_RUN = RunConfig(draws=1, variants=(), peer_order_seed=0, full_answers_first=False)
+DEFAULT_CAP_USD = 2.0
+
+
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Prompt-trim bench; paid calls require --i-accept-spend.")
+    parser.add_argument("--cross-pollination-run-dir", type=Path, required=True)
+    parser.add_argument("--run-dir", type=Path, help="Resume or extend this run directory.")
+    parser.add_argument("--out-root", type=Path, default=DEFAULT_OUT_ROOT)
+    parser.add_argument("--questions", type=positive_int, nargs="+")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--i-accept-spend", action="store_true")
+    parser.add_argument("--max-spend-usd", type=positive_finite_float, default=DEFAULT_CAP_USD)
+    parser.add_argument("--output-tokens", type=positive_int, default=6000)
+    parser.add_argument("--question-concurrency", type=positive_int, default=4)
+    args = parser.parse_args(argv)
+    if args.dry_run and args.i_accept_spend:
+        parser.error("--dry-run and --i-accept-spend are mutually exclusive")
+    return args
+
+
+def model_metadata(model: BenchModel) -> dict[str, Any]:
+    return {
+        "label": model.label,
+        "slug": model.slug,
+        "provider_pin": model.provider_only,
+        "key_route": model.key_route,
+        "reasoning": REASONING,
+        "max_tokens": MAX_COMPLETION_TOKENS,
+        "timeout_s": CALL_TIMEOUT_S,
+        "retries": CALL_RETRIES,
+    }
+
+
+def verify_current_arm(production: Sequence[QuestionContext], cross_pollination_rows: Sequence[BenchCallRow]) -> None:
+    """Every question needs both saved DeepSeek first draws, each sent with today's production prompt."""
+    saved = {
+        (row.question_id, row.draw): row
+        for row in cross_pollination_rows
+        if row.model == MODEL_LABEL and row.stage == STAGE_FIRST
+    }
+    for context in production:
+        question_id = context.entry.question_id
+        digest = message_sha256(first_messages(context.prompt))
+        for draw in CURRENT_DRAWS:
+            row = saved.get((question_id, draw))
+            if row is None:
+                raise ValueError(f"question {question_id}: no saved {MODEL_LABEL} first call for draw {draw}")
+            if row.prompt_sha256 != digest:
+                raise ValueError(f"question {question_id}: production prompt changed since draw {draw} was saved")
+
+
+def _select(contexts: list[QuestionContext], question_ids: Sequence[int] | None) -> list[QuestionContext]:
+    if not question_ids:
+        return contexts
+    selected = [context for context in contexts if context.entry.question_id in set(question_ids)]
+    missing = set(question_ids) - {context.entry.question_id for context in selected}
+    if missing:
+        raise ValueError(f"questions are absent from the manifest: {sorted(missing)}")
+    return selected
+
+
+def _run_dir(args: argparse.Namespace) -> Path:
+    if args.run_dir is not None:
+        args.run_dir.mkdir(parents=True, exist_ok=True)
+        return args.run_dir
+    path = args.out_root / f"prompt_trim_bench_{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}"
+    path.mkdir(parents=True, exist_ok=False)
+    return path
+
+
+def _check_resume(run_dir: Path, model: BenchModel) -> None:
+    path = run_dir / "run.json"
+    if path.exists() and json.loads(path.read_text(encoding="utf-8")).get("model") != model_metadata(model):
+        raise ValueError("cannot resume: model configuration changed since the existing run.json")
+
+
+async def _run(contexts: list[QuestionContext], model: BenchModel, run_dir: Path, args: argparse.Namespace) -> int:
+    if model.key_route != "personal":
+        raise ValueError(f"{model.label} must run on the personal key")
+    keys = BenchKeys(shared="", personal=personal_key_only_environment())
+    install_role_spend_tracker()
+    calls_path = run_dir / "calls.jsonl"
+    old_rows = load_rows(calls_path) if calls_path.exists() else []
+    saved = saved_replies(old_rows)
+    print(f"Reusing {len(saved)} saved replies.")
+    meter = SpendMeter(args.max_spend_usd, prior_usd=sum(row.cost_usd or 0.0 for row in old_rows))
+    with run_logging(run_dir):
+        await run_questions(
+            contexts,
+            models=(model,),
+            calls={model.label: build_bench_model_call(model, keys)},
+            parsers={model.label: build_parser_llm(model.slug)},
+            saved=saved,
+            meter=meter,
+            config=TRIMMED_RUN,
+            on_row=lambda row: append_row(calls_path, row),
+            question_concurrency=args.question_concurrency,
+        )
+        await drain_litellm_callbacks()
+    rows = load_rows(calls_path)
+    run_meta = {
+        "model": model_metadata(model),
+        "cross_pollination_run_dir": str(args.cross_pollination_run_dir),
+        "finished_utc": datetime.now(UTC).isoformat(),
+        "status_counts": dict(Counter(row.status for row in rows)),
+        "rung_counts": dict(Counter(row.rung for row in rows if row.rung is not None)),
+        "forecaster_usd": sum(row.cost_usd or 0.0 for row in rows),
+        "parser_usd_this_process": parser_ledger_usd(),
+        "stop_reason": meter.stop_reason,
+    }
+    (run_dir / "run.json").write_text(json.dumps(run_meta, indent=2) + "\n", encoding="utf-8")
+    summary_keys = ("status_counts", "rung_counts", "forecaster_usd", "stop_reason")
+    print(json.dumps({key: run_meta[key] for key in summary_keys}))
+    return 0 if meter.stop_reason is None else 1
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_args(argv)
+    cross_dir = args.cross_pollination_run_dir
+    manifest = load_manifest(cross_dir / "manifest.json")
+    archive_dir = Path(manifest.archive_dir)
+    verify_current_arm(build_contexts(manifest, archive_dir), load_rows(cross_dir / "calls.jsonl"))
+    contexts = _select(build_contexts(manifest, archive_dir, render=trimmed_prompt), args.questions)
+    model = model_by_label(MODEL_LABEL)
+    estimate = estimate_run(contexts, (model,), TRIMMED_RUN, output_tokens=args.output_tokens, answer_tokens=0)
+    by_type = Counter(context.entry.qtype for context in contexts)
+    print(f"Questions: {len(contexts)} ({', '.join(f'{kind}={count}' for kind, count in sorted(by_type.items()))})")
+    print(f"{estimate.n_calls} calls to {model.slug} ({REASONING}); estimated ${estimate.uncached_usd:.4f}")
+    print(f"Spend cap: ${args.max_spend_usd:.2f}; salvage-parser calls are not in the estimate.")
+    if args.dry_run:
+        return 0
+    if not args.i_accept_spend:
+        print("Refusing to run: add --i-accept-spend after reviewing the estimate.")
+        return 2
+    if estimate.uncached_usd > args.max_spend_usd:
+        print(f"Aborting: estimate ${estimate.uncached_usd:.4f} exceeds the cap ${args.max_spend_usd:.2f}.")
+        return 2
+    run_dir = _run_dir(args)
+    _check_resume(run_dir, model)
+    for context in contexts:
+        prompt_path = run_dir / "prompts" / f"{context.entry.question_id}.txt"
+        prompt_path.parent.mkdir(parents=True, exist_ok=True)
+        prompt_path.write_text(context.prompt, encoding="utf-8")
+    print(f"Run directory: {run_dir}")
+    return asyncio.run(_run(contexts, model, run_dir, args))

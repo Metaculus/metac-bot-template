@@ -260,7 +260,9 @@ def research_text(entry: ManifestQuestion, archive_dir: Path) -> str:
     return research
 
 
-def build_contexts(manifest: Manifest, archive_dir: Path) -> list[QuestionContext]:
+def build_contexts(
+    manifest: Manifest, archive_dir: Path, *, render: Callable[[MetaculusQuestion, str], str] = render_prompt
+) -> list[QuestionContext]:
     contexts: list[QuestionContext] = []
     for entry in manifest.questions:
         question = rebuild_question(entry)
@@ -270,6 +272,6 @@ def build_contexts(manifest: Manifest, archive_dir: Path) -> list[QuestionContex
             lambda current_question, archive_time=timestamp: forecasting_window_at(current_question, archive_time),
             timestamp.astimezone(UTC).strftime("%Y-%m-%d"),
         ):
-            prompt = render_prompt(question, research)
+            prompt = render(question, research)
         contexts.append(QuestionContext(entry, question, bench_resolution(entry, question), prompt))
     return contexts
