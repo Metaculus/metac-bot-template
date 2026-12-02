@@ -211,6 +211,23 @@ def test_sample_size_arithmetic() -> None:
     assert result["mean_units_per_cluster"] == 2.0
 
 
+def test_sample_size_averages_the_residual_over_the_models_on_each_question() -> None:
+    one_model = sample_size_statement(
+        tau_cluster_squared=4.0, tau_unit_squared=2.0, variance_within=300.0, mean_units_per_cluster=1.0
+    )
+    three_models = sample_size_statement(
+        tau_cluster_squared=4.0,
+        tau_unit_squared=2.0,
+        variance_within=300.0,
+        mean_units_per_cluster=1.0,
+        members_per_unit=3.0,
+    )
+    z_squared = NormalDist().inv_cdf(0.95) ** 2
+    assert one_model["required_units"] == math.ceil(z_squared * (6.0 + 300.0 / 2) / 4.0)
+    assert three_models["required_units"] == math.ceil(z_squared * (6.0 + 300.0 / 6) / 4.0)
+    assert three_models["members_per_unit"] == 3.0
+
+
 @pytest.mark.filterwarnings("ignore:.*divide:RuntimeWarning")  # constant chains have zero within-chain variance
 def test_failed_diagnostics_raise_unless_allowed() -> None:
     inference = az.from_dict(

@@ -374,23 +374,28 @@ def sample_size_statement(
     mean_units_per_cluster: float,
     *,
     replicates_per_unit: int = 2,
+    members_per_unit: float = 1.0,
     within_separable: bool = True,
     half_width: float = 2.0,
     interval: float = 0.90,
 ) -> dict[str, Any]:
     """Questions needed for a given interval half-width. With one row per question and model the residual holds
-    question-level variation and draw noise together, so projections to other draw counts would be invented."""
+    question-level variation and draw noise together, so projections to other draw counts would be invented. The
+    residual is averaged over every model and replicate on a question; the zero-sum model offsets add no variance."""
     z = NormalDist().inv_cdf((1 + interval) / 2)
 
     def required(replicates: int) -> int:
         variance_of_unit_mean = (
-            mean_units_per_cluster * tau_cluster_squared + tau_unit_squared + variance_within / replicates
+            mean_units_per_cluster * tau_cluster_squared
+            + tau_unit_squared
+            + variance_within / (replicates * members_per_unit)
         )
         return math.ceil(z**2 * variance_of_unit_mean / half_width**2)
 
     return {
         "required_units": required(replicates_per_unit),
         "replicates_per_unit": replicates_per_unit,
+        "members_per_unit": members_per_unit,
         "required_units_at_1_replicate": required(1) if within_separable else None,
         "required_units_at_4_replicates": required(4) if within_separable else None,
         "tau_cluster_squared": tau_cluster_squared,
@@ -458,6 +463,7 @@ def compare_paired(
             normal["variance_within"],
             len(data.units) / len(data.clusters),
             replicates_per_unit=_replicates_per_unit(rows),
+            members_per_unit=len({(row.unit_id, row.member) for row in rows}) / len(data.units),
             within_separable=data.replicated_within_member,
         ),
     }
