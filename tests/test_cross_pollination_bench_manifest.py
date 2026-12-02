@@ -119,6 +119,15 @@ def test_an_archive_record_for_another_post_raises(tmp_path: Path) -> None:
         select_records(json.loads(fake_round.perf_path.read_text()), fake_round.archive_dir)
 
 
+def test_an_archive_that_saved_shortened_research_is_skipped(tmp_path: Path) -> None:
+    fake_round = write_fake_round(tmp_path)
+    archive_path = fake_round.archive_dir / "101.json"
+    record = {key: value for key, value in json.loads(archive_path.read_text()).items() if key != "post_id"}
+    archive_path.write_text(json.dumps({**record, "is_trimmed": True}))
+    records = select_records(json.loads(fake_round.perf_path.read_text()), fake_round.archive_dir)
+    assert 101 not in [row[0]["question_id"] for row in records]
+
+
 def test_records_written_before_the_platform_field_read_as_metaculus(tmp_path: Path) -> None:
     fake_round = write_fake_round(tmp_path)
     old_record_path = fake_round.archive_dir / "106.json"

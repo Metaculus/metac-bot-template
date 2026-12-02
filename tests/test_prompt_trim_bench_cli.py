@@ -138,6 +138,19 @@ class TestRun:
         )
         assert len(load_rows(trimmed_dir / "calls.jsonl")) == len(question_ids)
 
+    def test_a_question_subset_needs_current_draws_only_for_those_questions(
+        self, tmp_path: Path, fake_model: FakeBenchModel
+    ) -> None:
+        cross_dir, question_ids = _cross_pollination_dir(tmp_path)
+        rows = load_rows(cross_dir / "calls.jsonl")
+        (cross_dir / "calls.jsonl").write_text(
+            "".join(json.dumps(asdict(row)) + "\n" for row in rows if row.question_id == question_ids[0])
+        )
+        base = ["--cross-pollination-run-dir", str(cross_dir), "--run-dir", str(tmp_path / "trim_run")]
+        assert cli.main([*base, "--questions", str(question_ids[0]), "--i-accept-spend"]) == 0
+        with pytest.raises(ValueError, match="no saved deepseek first call"):
+            cli.main([*base, "--dry-run"])
+
     def test_one_question_then_the_rest_resumes(self, tmp_path: Path, fake_model: FakeBenchModel) -> None:
         cross_dir, question_ids = _cross_pollination_dir(tmp_path)
         out_dir = tmp_path / "trim_run"

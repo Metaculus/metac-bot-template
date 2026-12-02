@@ -316,7 +316,11 @@ def _forecast_contexts(args: argparse.Namespace) -> tuple[list[QuestionContext],
     )
     if not args.current_arm:
         rows_path = cross_dir / "calls.jsonl"
-        verify_current_arm(production_contexts, load_rows(rows_path) if rows_path.exists() else [], args.models)
+        verify_current_arm(
+            _select(production_contexts, args.questions),
+            load_rows(rows_path) if rows_path.exists() else [],
+            args.models,
+        )
     return contexts, config
 
 

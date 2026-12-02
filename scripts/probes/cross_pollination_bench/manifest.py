@@ -147,6 +147,8 @@ def _read_candidates(
         archive = json.loads(archive_path.read_text(encoding="utf-8"))
         if _timestamp_date(archive["timestamp"]) <= cutoff:
             continue
+        if archive.get("is_trimmed"):  # an older archive schema that saved shortened research, not what was forecast on
+            continue
         if record_platform(archive) != record_platform(row) or int(archive["post_id"]) != int(row["post_id"]):
             raise ValueError(f"question {question_id}: archive platform or post_id differs from dataset row")
         selected.append((row, archive))
