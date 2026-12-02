@@ -42,6 +42,48 @@ def row(qid: int, qtype: str, draw: int, forecast: float | list[float], score: f
 
 
 class TestPromptTrimReport:
+    def test_multi_batch_results_combine_questions_and_reject_overlap(self, manifest: Manifest) -> None:
+        first_manifest = replace(
+            manifest, questions=[next(entry for entry in manifest.questions if entry.question_id == 101)]
+        )
+        second_manifest = replace(
+            manifest, questions=[next(entry for entry in manifest.questions if entry.question_id == 105)]
+        )
+        batches = [
+            (
+                "trim_a",
+                first_manifest,
+                [row(101, "binary", draw, 0.2) for draw in (1, 2)],
+                [row(101, "binary", 1, 0.6)],
+            ),
+            (
+                "trim_b",
+                second_manifest,
+                [row(105, "binary", draw, 0.3) for draw in (1, 2)],
+                [row(105, "binary", 1, 0.7)],
+            ),
+        ]
+        results = build_results(
+            manifest=first_manifest,
+            current_rows=[],
+            trimmed_rows=[],
+            models=["deepseek"],
+            batches=batches,
+        )
+        block = results["by_model"]["deepseek"]
+        assert len(block["paired_rows"]) == 2
+        assert {item["batch"] for item in block["per_question"]} == {"trim_a", "trim_b"}
+        assert [item["n"] for item in results["batch_summary"]] == [1, 1]
+        assert "Batch summary" in render_markdown(results)
+        with pytest.raises(ValueError, match="more than one batch"):
+            build_results(
+                manifest=first_manifest,
+                current_rows=[],
+                trimmed_rows=[],
+                models=["deepseek"],
+                batches=[batches[0], ("overlap", first_manifest, [], [])],
+            )
+
     def test_filters_first_deepseek_rows_and_rejects_duplicate_keys(self) -> None:
         selected = row(1, "binary", 1, 0.6)
         ignored = row(2, "binary", 1, 0.5, model="other")

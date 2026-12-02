@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import json
-from dataclasses import replace
+from dataclasses import asdict, replace
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -43,6 +44,61 @@ def test_the_leak_rule_is_a_utc_date_comparison(tmp_path: Path) -> None:
     fake_round = write_fake_round(tmp_path)
     records = select_records(json.loads(fake_round.perf_path.read_text()), fake_round.archive_dir)
     assert [row[0]["question_id"] for row in records] == [101, 102, 103, 104, 105, 108]
+
+
+def test_type_quota_selects_earliest_records_after_exclusions_and_dedupes(tmp_path: Path) -> None:
+    fake_round = write_fake_round(tmp_path)
+    perf_rows = json.loads(fake_round.perf_path.read_text())
+    perf_rows.append(dict(perf_rows[0]))
+    records = select_records(
+        perf_rows,
+        fake_round.archive_dir,
+        cutoff=date(2026, 7, 1),
+        type_quota={"binary": 1, "numeric": 1},
+        exclude_question_ids={101, 106},
+    )
+    assert [row[0]["question_id"] for row in records] == [103, 105]
+
+
+def test_duplicate_question_rows_must_agree_on_type_and_resolution(tmp_path: Path) -> None:
+    fake_round = write_fake_round(tmp_path)
+    perf_rows = json.loads(fake_round.perf_path.read_text())
+    duplicate = dict(perf_rows[0], resolution_parsed=True)
+    perf_rows.append(duplicate)
+    with pytest.raises(ValueError, match=r"101.*duplicate"):
+        select_records(perf_rows, fake_round.archive_dir)
+
+
+def test_unusable_resolutions_do_not_count_toward_type_quota(tmp_path: Path) -> None:
+    fake_round = write_fake_round(tmp_path)
+    perf_rows = json.loads(fake_round.perf_path.read_text())
+    next(row for row in perf_rows if row["question_id"] == 105)["resolution_raw"] = "annulled"
+    with pytest.raises(ValueError, match="type 'binary'"):
+        select_records(
+            perf_rows,
+            fake_round.archive_dir,
+            cutoff=date(2026, 7, 1),
+            type_quota={"binary": 4},
+        )
+
+
+def test_manifest_records_cutoff_and_quota_and_old_manifest_defaults_to_none(tmp_path: Path) -> None:
+    fake_round = write_fake_round(tmp_path)
+    result = build_manifest(
+        fake_round.perf_path,
+        fake_round.archive_dir,
+        event_map=None,
+        fetch=fake_round.fetch,
+        cutoff=date(2026, 7, 1),
+        type_quota={"binary": 1},
+    )
+    assert result.leak_cutoff_date == "2026-07-01"
+    assert result.type_quota == {"binary": 1}
+    payload = json.loads(json.dumps(asdict(result)))
+    payload.pop("type_quota")
+    path = tmp_path / "old.json"
+    path.write_text(json.dumps(payload))
+    assert load_manifest(path).type_quota is None
 
 
 def test_after_release_is_flagged(tmp_path: Path) -> None:

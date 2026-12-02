@@ -7,8 +7,15 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from scripts.probes.cross_pollination_bench import cli as cross_pollination_cli
 from scripts.probes.cross_pollination_bench import estimate
-from scripts.probes.cross_pollination_bench.manifest import build_contexts, build_manifest, write_manifest
+from scripts.probes.cross_pollination_bench.manifest import (
+    build_contexts,
+    build_manifest,
+    load_manifest,
+    write_manifest,
+)
+from scripts.probes.cross_pollination_bench.models import BENCH_MODELS
 from scripts.probes.cross_pollination_bench.request import first_messages, message_sha256
 from scripts.probes.cross_pollination_bench.rows import BenchCallRow, load_rows
 from scripts.probes.prompt_trim_bench import cli, report
@@ -95,6 +102,42 @@ class TestSpendGate:
 
 
 class TestRun:
+    def test_current_arm_writes_two_production_draws_and_resumes_then_trimmed_runs(
+        self, tmp_path: Path, fake_model: FakeBenchModel
+    ) -> None:
+        cross_dir, question_ids = _cross_pollination_dir(tmp_path)
+        (cross_dir / "calls.jsonl").unlink()
+        base = ["--cross-pollination-run-dir", str(cross_dir), "--current-arm"]
+        assert cli.main([*base, "--dry-run"]) == 0
+        assert fake_model.counter == 0
+        args = [*base, "--i-accept-spend"]
+        assert cli.main(args) == 0
+        cross_pollination_cli._validate_resume_models(cross_dir, BENCH_MODELS)
+        current_manifest = load_manifest(cross_dir / "manifest.json")
+        production_context = build_contexts(current_manifest, Path(current_manifest.archive_dir))[0]
+        rows = load_rows(cross_dir / "calls.jsonl")
+        rows = [row for row in rows if row.question_id == question_ids[0]]
+        assert [(row.draw, row.stage, row.prompt_sha256) for row in rows] == [
+            (draw, "first", message_sha256(first_messages(production_context.prompt))) for draw in (1, 2)
+        ]
+        calls_after_first_run = fake_model.counter
+        assert cli.main(args) == 0
+        assert fake_model.counter == calls_after_first_run
+        trimmed_dir = tmp_path / "trimmed"
+        assert (
+            cli.main(
+                [
+                    "--cross-pollination-run-dir",
+                    str(cross_dir),
+                    "--run-dir",
+                    str(trimmed_dir),
+                    "--i-accept-spend",
+                ]
+            )
+            == 0
+        )
+        assert len(load_rows(trimmed_dir / "calls.jsonl")) == len(question_ids)
+
     def test_one_question_then_the_rest_resumes(self, tmp_path: Path, fake_model: FakeBenchModel) -> None:
         cross_dir, question_ids = _cross_pollination_dir(tmp_path)
         out_dir = tmp_path / "trim_run"

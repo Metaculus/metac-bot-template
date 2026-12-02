@@ -28,7 +28,8 @@ run, surface the exact command and rough cost, then stop.
 | `make probe_forecaster_timing ARGS="--qid <id> --model <name> --i-accept-spend"` | one forecaster call; roughly $0.10 Argon or $0.50 Fable |
 | `make strip_bench` | ~$1.25; `ARGS="--dry-run"` is the free view |
 | `make cross_pollination_bench` | smoke ~$0.30 under a $1 cap, main run ~$8 under a $20 cap; Haiku on the shared key, the rest personal; `ARGS="--run-dir <dir> --dry-run"`, `--rescore` and `--analyze` are free, `--build-manifest` makes Metaculus reads only |
-| `make prompt_trim_bench ARGS="--cross-pollination-run-dir <dir> --i-accept-spend"` | one DeepSeek call per question on the personal key, about $0.01 each, $2 default cap; `--dry-run` is free |
+| `make prompt_trim_bench ARGS="--cross-pollination-run-dir <dir> --current-arm --i-accept-spend"` | production prompt, two draws per model; appends reusable `first` rows to the manifest directory's `calls.jsonl`; spend gate and $2 default cap apply; `--dry-run` is free |
+| `make prompt_trim_bench ARGS="--cross-pollination-run-dir <dir> --run-dir <trimmed-dir> --i-accept-spend"` | one trimmed-prompt call per question and model on the personal key, about $0.01 each, $2 default cap; reuse current rows already saved in `<dir>`; `--dry-run` is free |
 | `uv run python scripts/probes/gemini_verify.py --i-accept-spend` | three live google-genai calls, personal AI Studio key; refuses without the flag |
 | Any bot workflow run or dispatch (`run_bot_on_*.yaml`, `test_bot*.yaml`); any edit to a `schedule:` block or to a research or model flag that adds runs or raises per-run cost | spends and publishes exactly as a local run |
 | `make cronjob_dispatch_setup ARGS="--apply"` | every firing it adds is a paid, publishing bot run |

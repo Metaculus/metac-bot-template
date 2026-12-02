@@ -1,10 +1,8 @@
-"""Command line for the prompt-trim bench: one call per question and model with the trimmed prompt.
+"""Run and report offline comparisons between production and trimmed forecasting prompts.
 
-The current-prompt arm is not rerun. It is the two first draws per model already saved by a cross-pollination bench run
-on the same frozen manifest, and the bench refuses to start unless every one of those rows still matches a fresh
-production render by prompt hash. Paid calls need `--i-accept-spend`; a bare invocation or `--dry-run` prints the
-plan and the estimate. Every reply is appended to `calls.jsonl` as it lands, so a rerun resumes, and `--questions`
-runs a subset (the one-question smoke test) into the same run directory.
+The production arm can be reused from cross-pollination rows or run directly into a manifest directory. Paid calls
+need `--i-accept-spend`; `--dry-run` prints the plan and estimate. Every reply is appended to `calls.jsonl` as it lands,
+so reruns resume, and `--questions` runs a subset into the same directory.
 """
 
 from __future__ import annotations
@@ -15,11 +13,13 @@ import json
 import logging
 from collections import Counter
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from metaculus_bot.credit_telemetry import drain_litellm_callbacks, install_role_spend_tracker
+from metaculus_bot.performance_analysis.posterior_summary import DEFAULT_CHAINS, DEFAULT_DRAWS, DEFAULT_TUNE
 from scripts.probes.bench_common.cli_support import positive_finite_float, positive_int, run_logging
 from scripts.probes.bench_common.paid_call import (
     CALL_RETRIES,
@@ -30,7 +30,8 @@ from scripts.probes.bench_common.paid_call import (
     parser_ledger_usd,
     personal_key_only_environment,
 )
-from scripts.probes.cross_pollination_bench.estimate import estimate_run
+from scripts.probes.cross_pollination_bench.cli import _model_metadata as cross_pollination_model_metadata
+from scripts.probes.cross_pollination_bench.estimate import RunEstimate, estimate_run
 from scripts.probes.cross_pollination_bench.manifest import QuestionContext, build_contexts, load_manifest
 from scripts.probes.cross_pollination_bench.models import BENCH_MODELS, REASONING, BenchModel, model_by_label
 from scripts.probes.cross_pollination_bench.request import (
@@ -51,13 +52,14 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_OUT_ROOT = REPO_ROOT / "scratch" / "probes"
 DEFAULT_MODEL_LABELS = ("deepseek",)
 CURRENT_DRAWS = (1, 2)
+CURRENT_RUN = RunConfig(draws=2, variants=(), peer_order_seed=0, full_answers_first=False)
 TRIMMED_RUN = RunConfig(draws=1, variants=(), peer_order_seed=0, full_answers_first=False)
 DEFAULT_CAP_USD = 2.0
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Prompt-trim bench; paid calls require --i-accept-spend.")
-    parser.add_argument("--cross-pollination-run-dir", type=Path, required=True)
+    parser.add_argument("--cross-pollination-run-dir", type=Path)
     parser.add_argument("--run-dir", type=Path, help="Resume or extend this run directory.")
     parser.add_argument("--out-root", type=Path, default=DEFAULT_OUT_ROOT)
     parser.add_argument("--questions", type=positive_int, nargs="+")
@@ -70,39 +72,82 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--output-tokens", type=positive_int, default=6000)
     parser.add_argument("--question-concurrency", type=positive_int, default=4)
     parser.add_argument("--report", action="store_true", help="Offline: score both arms and write SUMMARY.md.")
-    parser.add_argument("--mcmc-draws", type=positive_int, default=2000)
-    parser.add_argument("--mcmc-tune", type=positive_int, default=2000)
-    parser.add_argument("--mcmc-chains", type=positive_int, default=4)
+    parser.add_argument("--current-arm", action="store_true", help="Run and save the production-prompt arm.")
+    parser.add_argument("--batch", action="append", nargs=2, type=Path, metavar=("CURRENT_DIR", "TRIMMED_DIR"))
+    parser.add_argument("--report-dir", type=Path)
+    parser.add_argument("--mcmc-draws", type=positive_int, default=DEFAULT_DRAWS)
+    parser.add_argument("--mcmc-tune", type=positive_int, default=DEFAULT_TUNE)
+    parser.add_argument("--mcmc-chains", type=positive_int, default=DEFAULT_CHAINS)
     parser.add_argument("--mcmc-seed", type=int, default=20261201)
-    parser.add_argument("--allow-diagnostics-warnings", action="store_true")
     args = parser.parse_args(argv)
     if args.dry_run and args.i_accept_spend:
         parser.error("--dry-run and --i-accept-spend are mutually exclusive")
-    if args.report and (args.dry_run or args.i_accept_spend or args.run_dir is None):
-        parser.error("--report needs --run-dir and cannot be combined with run modes")
+    if args.batch and (not args.report or args.report_dir is None):
+        parser.error("--batch requires --report and --report-dir")
+    if args.report and (args.dry_run or args.i_accept_spend or (args.run_dir is None and not args.batch)):
+        parser.error("--report needs --run-dir or --batch with --report-dir and cannot be combined with run modes")
+    if args.report and not args.batch and args.cross_pollination_run_dir is None:
+        parser.error("single-pair --report requires --cross-pollination-run-dir")
+    if args.batch and (args.cross_pollination_run_dir is not None or args.run_dir is not None):
+        parser.error("--batch cannot be combined with --cross-pollination-run-dir or --run-dir")
+    if args.report and args.current_arm:
+        parser.error("--report cannot be combined with --current-arm")
+    if not args.report and args.cross_pollination_run_dir is None:
+        parser.error("run modes require --cross-pollination-run-dir")
+    if args.current_arm and args.run_dir is not None:
+        parser.error("--current-arm writes into --cross-pollination-run-dir; omit --run-dir")
+    if args.current_arm and args.report:
+        parser.error("--current-arm cannot be combined with --report")
     return args
 
 
 def _report_mode(args: argparse.Namespace) -> int:
-    manifest = load_manifest(args.cross_pollination_run_dir / "manifest.json")
+    batches = None
+    current_rows = []
+    trimmed_rows = []
+    if args.batch:
+        batch_inputs = []
+        manifests = []
+        for current_dir, trimmed_dir in args.batch:
+            batch_manifest = load_manifest(current_dir / "manifest.json")
+            manifests.append(batch_manifest)
+            batch_inputs.append(
+                (
+                    trimmed_dir.name,
+                    batch_manifest,
+                    load_rows(current_dir / "calls.jsonl"),
+                    load_rows(trimmed_dir / "calls.jsonl"),
+                )
+            )
+        manifest = manifests[0]
+        analysis_manifest = replace(manifest, questions=[entry for item in manifests for entry in item.questions])
+        batches = batch_inputs
+        output_dir = args.report_dir
+    else:
+        manifest = load_manifest(args.cross_pollination_run_dir / "manifest.json")
+        current_rows = load_rows(args.cross_pollination_run_dir / "calls.jsonl")
+        trimmed_rows = load_rows(args.run_dir / "calls.jsonl")
+        analysis_manifest = manifest
+        output_dir = args.run_dir
     results = report.build_results(
-        manifest=manifest,
-        current_rows=load_rows(args.cross_pollination_run_dir / "calls.jsonl"),
-        trimmed_rows=load_rows(args.run_dir / "calls.jsonl"),
+        manifest=analysis_manifest,
+        current_rows=current_rows if batches is None else [],
+        trimmed_rows=trimmed_rows if batches is None else [],
         models=args.models,
         seed=args.mcmc_seed,
+        batches=batches,
     )
     analysis = report.run_analysis(
         results,
-        manifest=manifest,
+        manifest=analysis_manifest,
         draws=args.mcmc_draws,
         tune=args.mcmc_tune,
         chains=args.mcmc_chains,
         seed=args.mcmc_seed,
-        allow_diagnostics_warnings=args.allow_diagnostics_warnings,
+        allow_diagnostics_warnings=False,
     )
-    report.write_outputs(args.run_dir, results, analysis)
-    print(f"Report: {args.run_dir / 'SUMMARY.md'}")
+    report.write_outputs(output_dir, results, analysis)
+    print(f"Report: {output_dir / 'SUMMARY.md'}")
     return 0
 
 
@@ -159,7 +204,10 @@ def _run_dir(args: argparse.Namespace) -> Path:
 
 def _saved_models(run_dir: Path) -> dict[str, dict[str, Any]]:
     path = run_dir / "run.json"
-    return json.loads(path.read_text(encoding="utf-8"))["models"] if path.exists() else {}
+    if not path.exists():
+        return {}
+    models = json.loads(path.read_text(encoding="utf-8")).get("models", {})
+    return models if isinstance(models, dict) else {}
 
 
 def _check_resume(run_dir: Path, models: Sequence[BenchModel]) -> None:
@@ -167,6 +215,16 @@ def _check_resume(run_dir: Path, models: Sequence[BenchModel]) -> None:
     for model in models:
         if model.label in saved and saved[model.label] != model_metadata(model):
             raise ValueError(f"cannot resume: {model.label} model configuration changed since the existing run.json")
+
+
+def _check_prompt_trim_models(run_dir: Path, models: Sequence[BenchModel]) -> None:
+    path = run_dir / "run.json"
+    if not path.exists():
+        return
+    saved = json.loads(path.read_text(encoding="utf-8")).get("prompt_trim_models")
+    expected = {model.label: model_metadata(model) for model in models}
+    if saved is not None and saved != expected:
+        raise ValueError("cannot resume: prompt-trim model configuration changed since the existing run.json")
 
 
 def _keys(models: Sequence[BenchModel]) -> BenchKeys:
@@ -177,7 +235,12 @@ def _keys(models: Sequence[BenchModel]) -> BenchKeys:
 
 
 async def _run(
-    contexts: list[QuestionContext], models: Sequence[BenchModel], run_dir: Path, args: argparse.Namespace
+    contexts: list[QuestionContext],
+    models: Sequence[BenchModel],
+    run_dir: Path,
+    args: argparse.Namespace,
+    *,
+    config: RunConfig,
 ) -> int:
     keys = _keys(models)
     install_role_spend_tracker()
@@ -194,14 +257,22 @@ async def _run(
             parsers={model.label: build_parser_llm(model.slug) for model in models},
             saved=saved,
             meter=meter,
-            config=TRIMMED_RUN,
+            config=config,
             on_row=lambda row: append_row(calls_path, row),
             question_concurrency=args.question_concurrency,
         )
         await drain_litellm_callbacks()
     rows = load_rows(calls_path)
+    model_metadata_by_label = {model.label: model_metadata(model) for model in models}
     run_meta = {
-        "models": _saved_models(run_dir) | {model.label: model_metadata(model) for model in models},
+        "models": (
+            cross_pollination_model_metadata(BENCH_MODELS)
+            if config == CURRENT_RUN
+            else _saved_models(run_dir) | model_metadata_by_label
+        ),
+        "prompt_trim_models": model_metadata_by_label,
+        "arm": "current" if config == CURRENT_RUN else "trimmed",
+        "config": {"draws": config.draws, "variants": list(config.variants), "peer_order_seed": config.peer_order_seed},
         "cross_pollination_run_dir": str(args.cross_pollination_run_dir),
         "finished_utc": datetime.now(UTC).isoformat(),
         "status_counts": {
@@ -229,18 +300,50 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     if args.report:
         return _report_mode(args)
+
+    return _forecast_mode(args)
+
+
+def _forecast_contexts(args: argparse.Namespace) -> tuple[list[QuestionContext], RunConfig]:
     cross_dir = args.cross_pollination_run_dir
     manifest = load_manifest(cross_dir / "manifest.json")
     archive_dir = Path(manifest.archive_dir)
-    verify_current_arm(build_contexts(manifest, archive_dir), load_rows(cross_dir / "calls.jsonl"), args.models)
-    contexts = _select(build_contexts(manifest, archive_dir, render=trimmed_prompt), args.questions)
-    models = [model_by_label(label) for label in args.models]
-    estimate = estimate_run(contexts, tuple(models), TRIMMED_RUN, output_tokens=args.output_tokens, answer_tokens=0)
+    config = CURRENT_RUN if args.current_arm else TRIMMED_RUN
+    render = None if args.current_arm else trimmed_prompt
+    production_contexts = build_contexts(manifest, archive_dir)
+    contexts = _select(
+        production_contexts if render is None else build_contexts(manifest, archive_dir, render=render), args.questions
+    )
+    if not args.current_arm:
+        rows_path = cross_dir / "calls.jsonl"
+        verify_current_arm(production_contexts, load_rows(rows_path) if rows_path.exists() else [], args.models)
+    return contexts, config
+
+
+def _print_estimate(
+    contexts: Sequence[QuestionContext], models: Sequence[BenchModel], config: RunConfig, args: argparse.Namespace
+) -> RunEstimate:
+    estimate = estimate_run(list(contexts), tuple(models), config, output_tokens=args.output_tokens, answer_tokens=0)
     by_type = Counter(context.entry.qtype for context in contexts)
     print(f"Questions: {len(contexts)} ({', '.join(f'{kind}={count}' for kind, count in sorted(by_type.items()))})")
     slugs = ", ".join(model.slug for model in models)
     print(f"{estimate.n_calls} calls to {slugs} ({REASONING}); estimated ${estimate.uncached_usd:.4f}")
     print(f"Spend cap: ${args.max_spend_usd:.2f}; salvage-parser calls are not in the estimate.")
+    return estimate
+
+
+def _write_prompts(contexts: Sequence[QuestionContext], run_dir: Path) -> None:
+    for context in contexts:
+        prompt_path = run_dir / "prompts" / f"{context.entry.question_id}.txt"
+        prompt_path.parent.mkdir(parents=True, exist_ok=True)
+        prompt_path.write_text(context.prompt, encoding="utf-8")
+
+
+def _forecast_mode(args: argparse.Namespace) -> int:
+    contexts, config = _forecast_contexts(args)
+    cross_dir = args.cross_pollination_run_dir
+    models = [model_by_label(label) for label in args.models]
+    estimate = _print_estimate(contexts, models, config, args)
     if args.dry_run:
         return 0
     if not args.i_accept_spend:
@@ -249,11 +352,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     if estimate.uncached_usd > args.max_spend_usd:
         print(f"Aborting: estimate ${estimate.uncached_usd:.4f} exceeds the cap ${args.max_spend_usd:.2f}.")
         return 2
-    run_dir = _run_dir(args)
+    run_dir = cross_dir if args.current_arm else _run_dir(args)
     _check_resume(run_dir, models)
-    for context in contexts:
-        prompt_path = run_dir / "prompts" / f"{context.entry.question_id}.txt"
-        prompt_path.parent.mkdir(parents=True, exist_ok=True)
-        prompt_path.write_text(context.prompt, encoding="utf-8")
+    if args.current_arm:
+        _check_prompt_trim_models(run_dir, models)
+    old_run_path = run_dir / "run.json"
+    if old_run_path.exists():
+        previous = json.loads(old_run_path.read_text(encoding="utf-8"))
+        expected_arm = "current" if args.current_arm else "trimmed"
+        if previous.get("arm") not in (None, expected_arm):
+            raise ValueError(f"cannot resume: run directory contains the {previous['arm']} arm")
+    _write_prompts(contexts, run_dir)
     print(f"Run directory: {run_dir}")
-    return asyncio.run(_run(contexts, models, run_dir, args))
+    return asyncio.run(_run(contexts, models, run_dir, args, config=config))

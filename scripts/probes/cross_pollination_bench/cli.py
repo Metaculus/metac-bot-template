@@ -8,11 +8,12 @@ import json
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
 from metaculus_bot.credit_telemetry import drain_litellm_callbacks, install_role_spend_tracker
+from metaculus_bot.performance_analysis.posterior_summary import DEFAULT_CHAINS, DEFAULT_DRAWS, DEFAULT_TUNE
 from scripts.probes.bench_common.cli_support import positive_finite_float, positive_int, run_logging
 from scripts.probes.bench_common.paid_call import (
     CALL_RETRIES,
@@ -25,6 +26,7 @@ from scripts.probes.bench_common.paid_call import (
 from scripts.probes.cross_pollination_bench.analysis import load_paired_rows, run_analysis
 from scripts.probes.cross_pollination_bench.estimate import RunEstimate, estimate_run, print_plan
 from scripts.probes.cross_pollination_bench.manifest import (
+    LEAK_CUTOFF_DATE,
     Manifest,
     QuestionContext,
     build_contexts,
@@ -52,6 +54,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--perf-json", type=Path)
     parser.add_argument("--archive-dir", type=Path, default=None)
     parser.add_argument("--event-map", type=Path, help="JSON object mapping question ids to event labels")
+    parser.add_argument("--leak-cutoff-date", type=date.fromisoformat)
+    parser.add_argument("--type-quota", nargs="+", metavar="TYPE=N")
+    parser.add_argument("--exclude-manifest", type=Path, action="append", default=[])
     parser.add_argument("--out-root", type=Path, default=DEFAULT_OUT_ROOT)
     parser.add_argument("--run-dir", type=Path)
     parser.add_argument("--dry-run", action="store_true")
@@ -59,11 +64,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--rescore", action="store_true")
     parser.add_argument("--analyze", action="store_true")
-    parser.add_argument("--mcmc-draws", type=positive_int, default=2000)
-    parser.add_argument("--mcmc-tune", type=positive_int, default=2000)
-    parser.add_argument("--mcmc-chains", type=positive_int, default=4)
+    parser.add_argument("--mcmc-draws", type=positive_int, default=DEFAULT_DRAWS)
+    parser.add_argument("--mcmc-tune", type=positive_int, default=DEFAULT_TUNE)
+    parser.add_argument("--mcmc-chains", type=positive_int, default=DEFAULT_CHAINS)
     parser.add_argument("--mcmc-seed", type=int, default=20261125)
-    parser.add_argument("--allow-diagnostics-warnings", action="store_true")
     parser.add_argument("--max-spend-usd", type=positive_finite_float)
     parser.add_argument("--output-tokens", type=positive_int, default=6000)
     parser.add_argument("--answer-tokens", type=positive_int, default=1500)
@@ -71,12 +75,38 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--question-concurrency", type=positive_int, default=1)
     parser.add_argument("--peer-order-seed", type=int, default=0)
     args = parser.parse_args(argv)
+    _validate_args(args, parser)
+    return args
+
+
+def _validate_args(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     if args.max_spend_usd is None:
         args.max_spend_usd = 1.0 if args.smoke else 20.0
+    _validate_manifest_options(args, parser)
+    _validate_run_options(args, parser)
+
+
+def _validate_manifest_options(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     if args.build_manifest and args.perf_json is None:
         parser.error("--build-manifest requires --perf-json")
+    if args.type_quota is not None:
+        try:
+            args.type_quota = _parse_type_quota(args.type_quota)
+        except ValueError as exc:
+            parser.error(str(exc))
+    if not args.build_manifest and (
+        args.type_quota is not None or args.exclude_manifest or args.leak_cutoff_date is not None
+    ):
+        parser.error("manifest selection options require --build-manifest")
+    if args.leak_cutoff_date is None:
+        args.leak_cutoff_date = LEAK_CUTOFF_DATE
     if args.build_manifest and (args.run_dir or args.rescore or args.i_accept_spend):
         parser.error("--build-manifest cannot be combined with run modes")
+    if args.questions and args.build_manifest:
+        parser.error("--questions is available only when running a frozen manifest")
+
+
+def _validate_run_options(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     if not args.build_manifest and args.run_dir is None:
         parser.error("run modes require --run-dir")
     if args.rescore and (args.dry_run or args.i_accept_spend or args.build_manifest):
@@ -86,9 +116,19 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         parser.error("--analyze cannot be combined with other run modes")
     if args.dry_run and args.i_accept_spend:
         parser.error("--dry-run and --i-accept-spend are mutually exclusive")
-    if args.questions and args.build_manifest:
-        parser.error("--questions is available only when running a frozen manifest")
-    return args
+
+
+def _parse_type_quota(values: Sequence[str]) -> dict[str, int]:
+    allowed = {"binary", "numeric", "multiple_choice", "discrete"}
+    quotas: dict[str, int] = {}
+    for value in values:
+        qtype, separator, count = value.partition("=")
+        if not separator or qtype not in allowed or not count.isdecimal() or int(count) < 1:
+            raise ValueError(f"invalid --type-quota {value!r}; use TYPE=N with a supported type and positive N")
+        if qtype in quotas:
+            raise ValueError(f"duplicate --type-quota type {qtype!r}")
+        quotas[qtype] = int(count)
+    return quotas
 
 
 def _read_event_map(path: Path | None) -> dict[int, str] | None:
@@ -126,8 +166,17 @@ def _select_contexts(
 
 def _manifest_mode(args: argparse.Namespace) -> int:
     archive_dir = args.archive_dir or DEFAULT_ARCHIVE_DIR
+    excluded_ids = {
+        question.question_id for path in args.exclude_manifest for question in load_manifest(path).questions
+    }
     manifest = build_manifest(
-        args.perf_json, archive_dir, event_map=_read_event_map(args.event_map), fetch=fetch_question
+        args.perf_json,
+        archive_dir,
+        event_map=_read_event_map(args.event_map),
+        fetch=fetch_question,
+        cutoff=args.leak_cutoff_date,
+        type_quota=args.type_quota,
+        exclude_question_ids=excluded_ids,
     )
     run_dir = _new_run_dir(args.out_root)
     write_manifest(manifest, run_dir / "manifest.json")
@@ -294,7 +343,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             tune=args.mcmc_tune,
             chains=args.mcmc_chains,
             seed=args.mcmc_seed,
-            allow_diagnostics_warnings=args.allow_diagnostics_warnings,
+            allow_diagnostics_warnings=False,
         )
         write_analysis_outputs(saved_run_dir, result)
         print(f"Analyzed paired rows in {saved_run_dir}")

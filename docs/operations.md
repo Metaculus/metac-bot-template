@@ -1702,6 +1702,12 @@ The paid run is the operator's last step.
   personal key. Salvage-parser calls are not included in the estimate. The spend cap is checked before each call, so
   calls already in flight can take measured spend past the cap by up to the number of concurrent calls multiplied by
   the per-call cost. The output-token limit remains deliberately generous.
+- `make prompt_trim_bench`: compares the production forecasting prompt with the trimmed prompt using frozen research.
+  First build a question manifest with `--build-manifest`; that mode reads the Metaculus API but makes no model calls.
+  `--current-arm` forecasts with the production prompt and appends two reusable `first` draw rows to the manifest
+  directory's `calls.jsonl`. The trimmed run uses `--cross-pollination-run-dir <manifest-dir> --run-dir <trimmed-dir>`.
+  Both forecasting arms require `--i-accept-spend`; `--dry-run` estimates calls without invoking models. Reports can
+  combine pairs with repeated `--batch <current-dir> <trimmed-dir>` arguments and `--report-dir <output-dir>`.
 - Any script that invokes a research provider or the ensemble against real
   questions, including one an agent writes on the spot.
 

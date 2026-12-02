@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -62,6 +62,7 @@ class Manifest:
     leak_cutoff_date: str
     newest_model_release_date: str
     questions: list[ManifestQuestion]
+    type_quota: dict[str, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -99,13 +100,47 @@ def _timestamp_date(timestamp: str) -> date:
 
 
 def select_records(
-    perf_rows: list[dict[str, Any]], archive_dir: Path, *, cutoff: date = LEAK_CUTOFF_DATE
+    perf_rows: list[dict[str, Any]],
+    archive_dir: Path,
+    *,
+    cutoff: date = LEAK_CUTOFF_DATE,
+    type_quota: Mapping[str, int] | None = None,
+    exclude_question_ids: Collection[int] = (),
+) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    deduplicated = _deduplicate_perf_rows(perf_rows)
+    selected = _read_candidates(deduplicated, archive_dir, cutoff=cutoff, exclude_question_ids=exclude_question_ids)
+    if type_quota is None:
+        return sorted(selected, key=lambda pair: int(pair[0]["question_id"]))
+    return _select_type_quotas(selected, type_quota)
+
+
+def _deduplicate_perf_rows(perf_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    deduplicated: dict[int, dict[str, Any]] = {}
+    for row in perf_rows:
+        question_id = int(row["question_id"])
+        previous = deduplicated.get(question_id)
+        if previous is not None:
+            if previous["type"] != row["type"] or (
+                type(previous["resolution_parsed"]) is not type(row["resolution_parsed"])
+                or previous["resolution_parsed"] != row["resolution_parsed"]
+            ):
+                raise ValueError(f"question {question_id}: duplicate rows disagree on type or resolution_parsed")
+            continue
+        deduplicated[question_id] = row
+    return list(deduplicated.values())
+
+
+def _read_candidates(
+    rows: list[dict[str, Any]], archive_dir: Path, *, cutoff: date, exclude_question_ids: Collection[int]
 ) -> list[tuple[dict[str, Any], dict[str, Any]]]:
     selected: list[tuple[dict[str, Any], dict[str, Any]]] = []
-    for row in perf_rows:
-        if record_platform(row) != PLATFORM_METACULUS or row["resolution_raw"] is None:
-            continue
+    excluded = set(exclude_question_ids)
+    for row in rows:
         question_id = int(row["question_id"])
+        if question_id in excluded or record_platform(row) != PLATFORM_METACULUS:
+            continue
+        if not _usable_resolution(row):
+            continue
         archive_path = archive_dir / f"{question_id}.json"
         if not archive_path.exists():
             continue
@@ -115,7 +150,56 @@ def select_records(
         if record_platform(archive) != record_platform(row) or int(archive["post_id"]) != int(row["post_id"]):
             raise ValueError(f"question {question_id}: archive platform or post_id differs from dataset row")
         selected.append((row, archive))
-    return sorted(selected, key=lambda pair: int(pair[0]["question_id"]))
+    return selected
+
+
+def _select_type_quotas(
+    selected: list[tuple[dict[str, Any], dict[str, Any]]], type_quota: Mapping[str, int]
+) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    allowed_types = {"binary", "numeric", "multiple_choice", "discrete"}
+    for qtype, quota in type_quota.items():
+        if qtype not in allowed_types or quota < 1:
+            raise ValueError(f"invalid quota for type {qtype!r}: {quota!r}")
+    by_type: dict[str, list[tuple[dict[str, Any], dict[str, Any]]]] = {}
+    for pair in sorted(
+        selected,
+        key=lambda item: (
+            datetime.fromisoformat(item[1]["timestamp"].replace("Z", "+00:00")).astimezone(UTC),
+            int(item[0]["question_id"]),
+        ),
+    ):
+        by_type.setdefault(str(pair[0]["type"]), []).append(pair)
+    quota_selected: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for qtype, quota in type_quota.items():
+        candidates = by_type.get(qtype, [])
+        if len(candidates) < quota:
+            raise ValueError(f"type {qtype!r} has {len(candidates)} usable candidates, fewer than quota {quota}")
+        quota_selected.extend(candidates[:quota])
+    return sorted(
+        quota_selected,
+        key=lambda item: (
+            datetime.fromisoformat(item[1]["timestamp"].replace("Z", "+00:00")).astimezone(UTC),
+            int(item[0]["question_id"]),
+        ),
+    )
+
+
+def _usable_resolution(row: Mapping[str, Any]) -> bool:
+    parsed, qtype = row.get("resolution_parsed"), row.get("type")
+    raw = row.get("resolution_raw")
+    if raw is None or parsed is None or (isinstance(raw, str) and raw.casefold() in {"annulled", "ambiguous"}):
+        return False
+    if qtype == "binary":
+        return isinstance(parsed, bool)
+    if qtype == "multiple_choice":
+        options = row.get("options")
+        return isinstance(parsed, str) and isinstance(options, list) and parsed in options
+    if qtype in {"numeric", "discrete"}:
+        return (isinstance(parsed, (int, float)) and not isinstance(parsed, bool)) or parsed in {
+            "below_lower_bound",
+            "above_upper_bound",
+        }
+    return False
 
 
 def fetch_question(post_id: int, question_id: int) -> MetaculusQuestion:
@@ -161,8 +245,17 @@ def build_manifest(
     *,
     event_map: dict[int, str] | None,
     fetch: QuestionFetch,
+    cutoff: date = LEAK_CUTOFF_DATE,
+    type_quota: Mapping[str, int] | None = None,
+    exclude_question_ids: Collection[int] = (),
 ) -> Manifest:
-    selected = select_records(_read_perf_rows(perf_path), archive_dir)
+    selected = select_records(
+        _read_perf_rows(perf_path),
+        archive_dir,
+        cutoff=cutoff,
+        type_quota=type_quota,
+        exclude_question_ids=exclude_question_ids,
+    )
     event_keys = assign_event_keys({int(row["question_id"]): row["title"] for row, _ in selected}, event_map)
     entries: list[ManifestQuestion] = []
     for row, archive in selected:
@@ -214,9 +307,10 @@ def build_manifest(
         created_utc=datetime.now(UTC).isoformat(),
         perf_json=str(perf_path),
         archive_dir=str(archive_dir),
-        leak_cutoff_date=LEAK_CUTOFF_DATE.isoformat(),
+        leak_cutoff_date=cutoff.isoformat(),
         newest_model_release_date=NEWEST_MODEL_RELEASE_DATE.isoformat(),
         questions=entries,
+        type_quota=dict(type_quota) if type_quota is not None else None,
     )
 
 
@@ -234,6 +328,7 @@ def load_manifest(path: Path) -> Manifest:
         leak_cutoff_date=payload["leak_cutoff_date"],
         newest_model_release_date=payload["newest_model_release_date"],
         questions=[ManifestQuestion(**entry) for entry in payload["questions"]],
+        type_quota=payload.get("type_quota"),
     )
 
 

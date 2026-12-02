@@ -7,6 +7,7 @@ import logging
 import statistics
 from collections import Counter, defaultdict
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -697,6 +698,72 @@ def _comparison_row(label: str, block: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _build_batched_results(
+    manifest: Manifest,
+    batches: Sequence[tuple[str, Manifest, Sequence[BenchCallRow], Sequence[BenchCallRow]]],
+    models: Sequence[str],
+    seed: int,
+) -> dict[str, Any]:
+    seen_ids: set[int] = set()
+    questions: list[ManifestQuestion] = []
+    current_rows: list[BenchCallRow] = []
+    trimmed_rows: list[BenchCallRow] = []
+    batch_ids: dict[int, str] = {}
+    for label, batch_manifest, current, trimmed in batches:
+        question_ids = {entry.question_id for entry in batch_manifest.questions}
+        overlap = seen_ids & question_ids
+        if overlap:
+            raise ValueError(f"question ids appear in more than one batch: {sorted(overlap)}")
+        seen_ids.update(question_ids)
+        questions.extend(batch_manifest.questions)
+        current_rows.extend(current)
+        trimmed_rows.extend(trimmed)
+        batch_ids.update(dict.fromkeys(question_ids, label))
+    combined = build_results(
+        manifest=replace(manifest, questions=questions),
+        current_rows=current_rows,
+        trimmed_rows=trimmed_rows,
+        models=models,
+        seed=seed,
+    )
+    for block in [*combined["by_model"].values(), combined["ensemble"]]:
+        for item in block["per_question"]:
+            item["batch"] = batch_ids[item["question_id"]]
+        for row in block["paired_rows"]:
+            row["batch"] = batch_ids[int(row["unit_id"])]
+    for row in combined["member_paired_rows"]:
+        row["batch"] = batch_ids[int(row["unit_id"])]
+    combined["batch_summary"] = _batch_summaries(batches, models, seed)
+    return combined
+
+
+def _batch_summaries(
+    batches: Sequence[tuple[str, Manifest, Sequence[BenchCallRow], Sequence[BenchCallRow]]],
+    models: Sequence[str],
+    seed: int,
+) -> list[dict[str, Any]]:
+    summaries = []
+    for label, manifest, current, trimmed in batches:
+        batch = build_results(
+            manifest=manifest,
+            current_rows=current,
+            trimmed_rows=trimmed,
+            models=models,
+            seed=seed,
+        )
+        for model in models:
+            block = batch["by_model"][model]
+            summaries.append(
+                {
+                    "batch": label,
+                    "model": model,
+                    "n": len(block["paired_rows"]),
+                    "mean_difference": _comparison_row(model, block)["mean_difference"],
+                }
+            )
+    return summaries
+
+
 def build_results(
     *,
     manifest: Manifest,
@@ -704,9 +771,12 @@ def build_results(
     trimmed_rows: Sequence[BenchCallRow],
     models: Sequence[str],
     seed: int = 0,
+    batches: Sequence[tuple[str, Manifest, Sequence[BenchCallRow], Sequence[BenchCallRow]]] | None = None,
 ) -> dict[str, Any]:
     if not models or len(set(models)) != len(models):
         raise ValueError("models must be a non-empty sequence of unique labels")
+    if batches is not None:
+        return _build_batched_results(manifest, batches, models, seed)
     current_by_model, trimmed_by_model = first_rows(current_rows, models), first_rows(trimmed_rows, models)
     by_model = {
         model: _build_model_results(
@@ -853,6 +923,18 @@ def render_markdown(results: dict[str, Any], analysis: dict[str, Any] | None = N
         )
     )
     lines.append("")
+    if results.get("batch_summary"):
+        lines.extend(["## Batch summary", ""])
+        lines.extend(
+            _markdown_table(
+                ["Batch", "Model", "Paired", "Mean difference"],
+                [
+                    [item["batch"], item["model"], item["n"], item["mean_difference"]]
+                    for item in results["batch_summary"]
+                ],
+            )
+        )
+        lines.append("")
     if analysis is not None:
         lines.extend(_render_analysis(analysis))
     for model in results["models"]:
@@ -882,6 +964,7 @@ def _render_result_block(title: str, results: dict[str, Any]) -> list[str]:
             rows = [
                 [
                     item["question_id"],
+                    item.get("batch"),
                     item["qtype"],
                     item["title"],
                     item["resolution"],
@@ -897,6 +980,7 @@ def _render_result_block(title: str, results: dict[str, Any]) -> list[str]:
                 _markdown_table(
                     [
                         "Question",
+                        "Batch",
                         "Type",
                         "Title",
                         "Resolution",
