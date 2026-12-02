@@ -1,6 +1,6 @@
-"""Command line for the prompt-trim bench: one DeepSeek call per question with the trimmed prompt.
+"""Command line for the prompt-trim bench: one call per question and model with the trimmed prompt.
 
-The current-prompt arm is not rerun. It is the two DeepSeek first draws already saved by a cross-pollination bench run
+The current-prompt arm is not rerun. It is the two first draws per model already saved by a cross-pollination bench run
 on the same frozen manifest, and the bench refuses to start unless every one of those rows still matches a fresh
 production render by prompt hash. Paid calls need `--i-accept-spend`; a bare invocation or `--dry-run` prints the
 plan and the estimate. Every reply is appended to `calls.jsonl` as it lands, so a rerun resumes, and `--questions`
@@ -32,12 +32,13 @@ from scripts.probes.bench_common.paid_call import (
 )
 from scripts.probes.cross_pollination_bench.estimate import estimate_run
 from scripts.probes.cross_pollination_bench.manifest import QuestionContext, build_contexts, load_manifest
-from scripts.probes.cross_pollination_bench.models import REASONING, BenchModel, model_by_label
+from scripts.probes.cross_pollination_bench.models import BENCH_MODELS, REASONING, BenchModel, model_by_label
 from scripts.probes.cross_pollination_bench.request import (
     BenchKeys,
     build_bench_model_call,
     first_messages,
     message_sha256,
+    split_key_environment,
 )
 from scripts.probes.cross_pollination_bench.rows import STAGE_FIRST, BenchCallRow, append_row, load_rows, saved_replies
 from scripts.probes.cross_pollination_bench.schedule import RunConfig, run_questions
@@ -48,7 +49,7 @@ logger: logging.Logger = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_OUT_ROOT = REPO_ROOT / "scratch" / "probes"
-MODEL_LABEL = "deepseek"
+DEFAULT_MODEL_LABELS = ("deepseek",)
 CURRENT_DRAWS = (1, 2)
 TRIMMED_RUN = RunConfig(draws=1, variants=(), peer_order_seed=0, full_answers_first=False)
 DEFAULT_CAP_USD = 2.0
@@ -60,6 +61,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--run-dir", type=Path, help="Resume or extend this run directory.")
     parser.add_argument("--out-root", type=Path, default=DEFAULT_OUT_ROOT)
     parser.add_argument("--questions", type=positive_int, nargs="+")
+    parser.add_argument(
+        "--models", nargs="+", choices=[model.label for model in BENCH_MODELS], default=list(DEFAULT_MODEL_LABELS)
+    )
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--i-accept-spend", action="store_true")
     parser.add_argument("--max-spend-usd", type=positive_finite_float, default=DEFAULT_CAP_USD)
@@ -114,22 +118,23 @@ def model_metadata(model: BenchModel) -> dict[str, Any]:
     }
 
 
-def verify_current_arm(production: Sequence[QuestionContext], cross_pollination_rows: Sequence[BenchCallRow]) -> None:
-    """Every question needs both saved DeepSeek first draws, each sent with today's production prompt."""
-    saved = {
-        (row.question_id, row.draw): row
-        for row in cross_pollination_rows
-        if row.model == MODEL_LABEL and row.stage == STAGE_FIRST
-    }
+def verify_current_arm(
+    production: Sequence[QuestionContext], cross_pollination_rows: Sequence[BenchCallRow], labels: Sequence[str]
+) -> None:
+    """Every question needs both saved first draws per model, each sent with today's production prompt."""
+    saved = {(row.question_id, row.model, row.draw): row for row in cross_pollination_rows if row.stage == STAGE_FIRST}
     for context in production:
         question_id = context.entry.question_id
         digest = message_sha256(first_messages(context.prompt))
-        for draw in CURRENT_DRAWS:
-            row = saved.get((question_id, draw))
-            if row is None:
-                raise ValueError(f"question {question_id}: no saved {MODEL_LABEL} first call for draw {draw}")
-            if row.prompt_sha256 != digest:
-                raise ValueError(f"question {question_id}: production prompt changed since draw {draw} was saved")
+        for label in labels:
+            for draw in CURRENT_DRAWS:
+                row = saved.get((question_id, label, draw))
+                if row is None:
+                    raise ValueError(f"question {question_id}: no saved {label} first call for draw {draw}")
+                if row.prompt_sha256 != digest:
+                    raise ValueError(
+                        f"question {question_id}: production prompt changed since {label} draw {draw} was saved"
+                    )
 
 
 def _select(contexts: list[QuestionContext], question_ids: Sequence[int] | None) -> list[QuestionContext]:
@@ -151,16 +156,29 @@ def _run_dir(args: argparse.Namespace) -> Path:
     return path
 
 
-def _check_resume(run_dir: Path, model: BenchModel) -> None:
+def _saved_models(run_dir: Path) -> dict[str, dict[str, Any]]:
     path = run_dir / "run.json"
-    if path.exists() and json.loads(path.read_text(encoding="utf-8")).get("model") != model_metadata(model):
-        raise ValueError("cannot resume: model configuration changed since the existing run.json")
+    return json.loads(path.read_text(encoding="utf-8"))["models"] if path.exists() else {}
 
 
-async def _run(contexts: list[QuestionContext], model: BenchModel, run_dir: Path, args: argparse.Namespace) -> int:
-    if model.key_route != "personal":
-        raise ValueError(f"{model.label} must run on the personal key")
-    keys = BenchKeys(shared="", personal=personal_key_only_environment())
+def _check_resume(run_dir: Path, models: Sequence[BenchModel]) -> None:
+    saved = _saved_models(run_dir)
+    for model in models:
+        if model.label in saved and saved[model.label] != model_metadata(model):
+            raise ValueError(f"cannot resume: {model.label} model configuration changed since the existing run.json")
+
+
+def _keys(models: Sequence[BenchModel]) -> BenchKeys:
+    """Haiku bills the shared key; every other forecaster and every salvage parser bills the personal key."""
+    if any(model.key_route == "shared" for model in models):
+        return split_key_environment()
+    return BenchKeys(shared="", personal=personal_key_only_environment())
+
+
+async def _run(
+    contexts: list[QuestionContext], models: Sequence[BenchModel], run_dir: Path, args: argparse.Namespace
+) -> int:
+    keys = _keys(models)
     install_role_spend_tracker()
     calls_path = run_dir / "calls.jsonl"
     old_rows = load_rows(calls_path) if calls_path.exists() else []
@@ -170,9 +188,9 @@ async def _run(contexts: list[QuestionContext], model: BenchModel, run_dir: Path
     with run_logging(run_dir):
         await run_questions(
             contexts,
-            models=(model,),
-            calls={model.label: build_bench_model_call(model, keys)},
-            parsers={model.label: build_parser_llm(model.slug)},
+            models=tuple(models),
+            calls={model.label: build_bench_model_call(model, keys) for model in models},
+            parsers={model.label: build_parser_llm(model.slug) for model in models},
             saved=saved,
             meter=meter,
             config=TRIMMED_RUN,
@@ -182,12 +200,21 @@ async def _run(contexts: list[QuestionContext], model: BenchModel, run_dir: Path
         await drain_litellm_callbacks()
     rows = load_rows(calls_path)
     run_meta = {
-        "model": model_metadata(model),
+        "models": _saved_models(run_dir) | {model.label: model_metadata(model) for model in models},
         "cross_pollination_run_dir": str(args.cross_pollination_run_dir),
         "finished_utc": datetime.now(UTC).isoformat(),
-        "status_counts": dict(Counter(row.status for row in rows)),
-        "rung_counts": dict(Counter(row.rung for row in rows if row.rung is not None)),
-        "forecaster_usd": sum(row.cost_usd or 0.0 for row in rows),
+        "status_counts": {
+            label: dict(Counter(row.status for row in rows if row.model == label))
+            for label in sorted({r.model for r in rows})
+        },
+        "rung_counts": {
+            label: dict(Counter(row.rung for row in rows if row.model == label and row.rung is not None))
+            for label in sorted({r.model for r in rows})
+        },
+        "forecaster_usd": {
+            label: sum(row.cost_usd or 0.0 for row in rows if row.model == label)
+            for label in sorted({r.model for r in rows})
+        },
         "parser_usd_this_process": parser_ledger_usd(),
         "stop_reason": meter.stop_reason,
     }
@@ -204,13 +231,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     cross_dir = args.cross_pollination_run_dir
     manifest = load_manifest(cross_dir / "manifest.json")
     archive_dir = Path(manifest.archive_dir)
-    verify_current_arm(build_contexts(manifest, archive_dir), load_rows(cross_dir / "calls.jsonl"))
+    verify_current_arm(build_contexts(manifest, archive_dir), load_rows(cross_dir / "calls.jsonl"), args.models)
     contexts = _select(build_contexts(manifest, archive_dir, render=trimmed_prompt), args.questions)
-    model = model_by_label(MODEL_LABEL)
-    estimate = estimate_run(contexts, (model,), TRIMMED_RUN, output_tokens=args.output_tokens, answer_tokens=0)
+    models = [model_by_label(label) for label in args.models]
+    estimate = estimate_run(contexts, tuple(models), TRIMMED_RUN, output_tokens=args.output_tokens, answer_tokens=0)
     by_type = Counter(context.entry.qtype for context in contexts)
     print(f"Questions: {len(contexts)} ({', '.join(f'{kind}={count}' for kind, count in sorted(by_type.items()))})")
-    print(f"{estimate.n_calls} calls to {model.slug} ({REASONING}); estimated ${estimate.uncached_usd:.4f}")
+    slugs = ", ".join(model.slug for model in models)
+    print(f"{estimate.n_calls} calls to {slugs} ({REASONING}); estimated ${estimate.uncached_usd:.4f}")
     print(f"Spend cap: ${args.max_spend_usd:.2f}; salvage-parser calls are not in the estimate.")
     if args.dry_run:
         return 0
@@ -221,10 +249,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Aborting: estimate ${estimate.uncached_usd:.4f} exceeds the cap ${args.max_spend_usd:.2f}.")
         return 2
     run_dir = _run_dir(args)
-    _check_resume(run_dir, model)
+    _check_resume(run_dir, models)
     for context in contexts:
         prompt_path = run_dir / "prompts" / f"{context.entry.question_id}.txt"
         prompt_path.parent.mkdir(parents=True, exist_ok=True)
         prompt_path.write_text(context.prompt, encoding="utf-8")
     print(f"Run directory: {run_dir}")
-    return asyncio.run(_run(contexts, model, run_dir, args))
+    return asyncio.run(_run(contexts, models, run_dir, args))

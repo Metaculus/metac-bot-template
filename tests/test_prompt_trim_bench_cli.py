@@ -23,7 +23,8 @@ def _current_rows(contexts, *, draws=(1, 2), corrupt: int | None = None) -> list
             sha = "changed" if context.entry.question_id == corrupt else digest
             qid, qtype = context.entry.question_id, context.entry.qtype
             rows.append(BenchCallRow(qid, qtype, "deepseek", draw, "first", "scored", sha))
-            rows.append(BenchCallRow(qid, qtype, "glm", draw, "first", "scored", "x"))
+            rows.append(BenchCallRow(qid, qtype, "glm", draw, "first", "scored", sha))
+            rows.append(BenchCallRow(qid, qtype, "haiku", draw, "first", "scored", "stale-prompt"))
     return rows
 
 
@@ -41,9 +42,10 @@ def _cross_pollination_dir(tmp_path: Path, **row_options) -> tuple[Path, list[in
 
 
 @pytest.fixture
-def fake_model(monkeypatch: pytest.MonkeyPatch) -> FakeBenchModel:
-    model = FakeBenchModel("deepseek")
+def fake_models(monkeypatch: pytest.MonkeyPatch) -> dict[str, FakeBenchModel]:
+    models = {label: FakeBenchModel(label) for label in ("deepseek", "glm", "haiku")}
     monkeypatch.setattr(cli, "personal_key_only_environment", lambda: "personal-key")
+    monkeypatch.setattr(cli, "split_key_environment", lambda: pytest.fail("no shared-key model was selected"))
     monkeypatch.setattr(cli, "install_role_spend_tracker", lambda: None)
 
     async def drain() -> None:
@@ -51,9 +53,14 @@ def fake_model(monkeypatch: pytest.MonkeyPatch) -> FakeBenchModel:
 
     monkeypatch.setattr(cli, "drain_litellm_callbacks", drain)
     monkeypatch.setattr(cli, "build_parser_llm", lambda slug: MagicMock(model=slug))
-    monkeypatch.setattr(cli, "build_bench_model_call", lambda model_spec, keys: model)
+    monkeypatch.setattr(cli, "build_bench_model_call", lambda model_spec, keys: models[model_spec.label])
     monkeypatch.setattr(estimate, "count_tokens", lambda model_slug, prompt: 100)
-    return model
+    return models
+
+
+@pytest.fixture
+def fake_model(fake_models: dict[str, FakeBenchModel]) -> FakeBenchModel:
+    return fake_models["deepseek"]
 
 
 class TestCurrentArmCheck:
@@ -104,14 +111,14 @@ class TestRun:
         assert all(row.status == "scored" and row.rung == "block" for row in rows)
         assert fake_model.counter == len(question_ids)
         run_meta = json.loads((out_dir / "run.json").read_text())
-        assert run_meta["model"]["slug"] == "deepseek/deepseek-v4.1-flash-1017"
-        assert run_meta["status_counts"] == {"scored": len(question_ids)}
+        assert run_meta["models"]["deepseek"]["slug"] == "deepseek/deepseek-v4.1-flash-1017"
+        assert run_meta["status_counts"] == {"deepseek": {"scored": len(question_ids)}}
 
     def test_resume_refuses_a_changed_model_configuration(self, tmp_path: Path, fake_model: FakeBenchModel) -> None:
         cross_dir, _ = _cross_pollination_dir(tmp_path)
         out_dir = tmp_path / "trim_run"
         out_dir.mkdir()
-        (out_dir / "run.json").write_text(json.dumps({"model": {"slug": "other/model"}}))
+        (out_dir / "run.json").write_text(json.dumps({"models": {"deepseek": {"slug": "other/model"}}}))
         with pytest.raises(ValueError, match="model configuration"):
             cli.main(["--cross-pollination-run-dir", str(cross_dir), "--run-dir", str(out_dir), "--i-accept-spend"])
 
@@ -138,3 +145,39 @@ def test_report_mode_scores_both_arms_offline(
     results = json.loads((out_dir / "results.json").read_text())
     assert len(results["paired_rows"]) == len(question_ids)
     assert (out_dir / "SUMMARY.md").exists()
+
+
+class TestSecondModel:
+    def test_adding_a_model_reuses_saved_rows_and_checks_its_current_draws(
+        self, tmp_path: Path, fake_models: dict[str, FakeBenchModel]
+    ) -> None:
+        cross_dir, question_ids = _cross_pollination_dir(tmp_path)
+        out_dir = tmp_path / "trim_run"
+        base = ["--cross-pollination-run-dir", str(cross_dir), "--run-dir", str(out_dir), "--i-accept-spend"]
+        assert cli.main(base) == 0
+        assert cli.main([*base, "--models", "deepseek", "glm"]) == 0
+        rows = load_rows(out_dir / "calls.jsonl")
+        assert sorted({row.model for row in rows}) == ["deepseek", "glm"]
+        assert fake_models["deepseek"].counter == len(question_ids)
+        assert fake_models["glm"].counter == len(question_ids)
+        assert sorted(json.loads((out_dir / "run.json").read_text())["models"]) == ["deepseek", "glm"]
+        with pytest.raises(ValueError, match="haiku draw 1"):
+            cli.main([*base, "--models", "haiku"])
+
+    def test_haiku_routes_through_the_shared_key_split(
+        self, tmp_path: Path, fake_models: dict[str, FakeBenchModel], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        keys_built: list[str] = []
+        monkeypatch.setattr(cli, "split_key_environment", lambda: keys_built.append("split") or object())
+        monkeypatch.setattr(cli, "verify_current_arm", lambda production, rows, labels: None)
+        cross_dir, _ = _cross_pollination_dir(tmp_path)
+        arguments = [
+            "--cross-pollination-run-dir",
+            str(cross_dir),
+            "--run-dir",
+            str(tmp_path / "run"),
+            "--i-accept-spend",
+        ]
+        assert cli.main([*arguments, "--models", "haiku", "--questions", "101"]) == 0
+        assert keys_built == ["split"]
+        assert fake_models["haiku"].counter == 1
