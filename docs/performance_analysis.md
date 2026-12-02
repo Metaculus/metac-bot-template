@@ -787,9 +787,12 @@ the score model, are counted as missing horizon, and receive no horizon adjustme
 horizon term has no variation and is omitted.
 
 Diagnostics include maximum R-hat, minimum bulk and tail effective sample sizes, and the divergence count and draw
-count. By default, a missing R-hat, any R-hat above 1.01, or a divergence rate above 1% raises an error before the
-reports are written. `--allow-diagnostics-warnings` allows the Markdown and JSON reports to be written with the
-failed diagnostics recorded; it does not make the fit reliable.
+count. Any divergence, a missing R-hat or one above 1.005, or a bulk or tail effective sample size below 1,000 on any
+parameter raises an error before the reports are written (`posterior_summary.MAX_R_HAT`,
+`MIN_EFFECTIVE_SAMPLE_SIZE`, `MAX_DIVERGENCES`; operator ruling 2026-12-02). There is no command-line override: a
+failed gate is a model defect to fix, by removing a term the data do not identify or reparameterizing, before
+reaching for more draws. The `allow_diagnostics_warnings` keyword remains only so unit tests can exercise report
+plumbing on deliberately tiny fits.
 
 ## Paired score comparisons
 

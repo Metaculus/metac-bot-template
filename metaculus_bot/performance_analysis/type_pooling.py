@@ -16,6 +16,7 @@ from metaculus_bot.performance_analysis.collector import load_dataset
 from metaculus_bot.performance_analysis.era_gap import ERA_FIELD, SECONDS_PER_DAY, in_exclusion_cohort
 from metaculus_bot.performance_analysis.markdown import markdown_table
 from metaculus_bot.performance_analysis.platform_scores import spot_peer_score
+from metaculus_bot.performance_analysis.posterior_summary import DEFAULT_CHAINS, DEFAULT_DRAWS, DEFAULT_TUNE
 from metaculus_bot.performance_analysis.posterior_summary import interval_summary as _interval
 from metaculus_bot.performance_analysis.posterior_summary import sampling_diagnostics as _diagnostics
 from metaculus_bot.time_utils import parse_iso_utc
@@ -142,7 +143,13 @@ def fit_model(data: PoolingData, *, draws: int, tune: int, chains: int, seed: in
             mu = mu + beta * data.standardized_horizon
         pm.StudentT("score", nu=nu, mu=mu, sigma=sigma[data.type_index], observed=data.scores)
         inference = pm.sample(
-            draws=draws, tune=tune, chains=chains, random_seed=seed, target_accept=0.99, return_inferencedata=True
+            draws=draws,
+            tune=tune,
+            chains=chains,
+            cores=chains,
+            random_seed=seed,
+            target_accept=0.99,
+            return_inferencedata=True,
         )
         pm.sample_posterior_predictive(inference, var_names=["score"], random_seed=seed, extend_inferencedata=True)
     return inference
@@ -286,17 +293,16 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--era-field", default=ERA_FIELD)
     parser.add_argument("--eras", nargs="+")
     parser.add_argument("--strict", action="store_true")
-    parser.add_argument("--draws", type=int, default=1000)
-    parser.add_argument("--tune", type=int, default=1000)
-    parser.add_argument("--chains", type=int, default=4)
+    parser.add_argument("--draws", type=int, default=DEFAULT_DRAWS)
+    parser.add_argument("--tune", type=int, default=DEFAULT_TUNE)
+    parser.add_argument("--chains", type=int, default=DEFAULT_CHAINS)
     parser.add_argument("--seed", type=int, default=20261104)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--allow-diagnostics-warnings", action="store_true")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO)
     data = prepare_data(load_dataset(args.dataset), era_field=args.era_field, eras=args.eras, strict=args.strict)
     inference = fit_model(data, draws=args.draws, tune=args.tune, chains=args.chains, seed=args.seed)
-    report = make_report(data, inference, allow_diagnostics_warnings=args.allow_diagnostics_warnings)
+    report = make_report(data, inference)
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / "type_pooling.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     (args.output / "type_pooling.md").write_text(render_report(report))

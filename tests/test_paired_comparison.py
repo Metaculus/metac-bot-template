@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import math
+from statistics import NormalDist
+
 import arviz as az
 import numpy as np
 import pytest
@@ -8,6 +11,7 @@ from metaculus_bot.performance_analysis.paired_comparison import (
     Likelihood,
     PairedScoreRow,
     bayesian_bootstrap,
+    build_model,
     compare_paired,
     fit_model,
     leave_one_cluster_out,
@@ -160,6 +164,10 @@ def test_member_offsets_are_estimated_when_rows_carry_members() -> None:
     inference = fit_model(data, likelihood="normal", draws=300, tune=300, chains=2, seed=126)
     result = summarize_fit(data, inference, likelihood="normal", allow_diagnostics_warnings=True)
     assert set(result["members"]) == {"model-a", "model-b"}
+    member_offset_sums = inference.posterior["member"].sum("member_level").values
+    assert np.allclose(member_offset_sums, 0.0, atol=1e-8)
+    assert abs(result["effect"]["mean"]) < 0.5
+    assert result["members"]["model-a"]["mean"] > 1 > -1 > result["members"]["model-b"]["mean"]
 
 
 def test_bootstrap_resamples_events_not_questions() -> None:
@@ -229,5 +237,95 @@ def test_student_t_fit_converges_when_many_differences_are_exactly_zero() -> Non
         )
         for index, value in enumerate(values)
     ]
-    result = compare_paired(rows, draws=1000, tune=1000, chains=4, seed=20261125)
+    result = compare_paired(rows, seed=20261125)
     assert result["student_t"]["diagnostics"]["passed"]
+
+
+class TestModelStructureFollowsReplication:
+    """A random effect enters only where the data replicate it; otherwise it is the residual under another name."""
+
+    @staticmethod
+    def free_names(rows: list[PairedScoreRow]) -> set[str]:
+        model = build_model(prepare_paired_data(rows), likelihood="normal")
+        return set(model.named_vars)
+
+    def test_one_row_per_question_has_no_question_offset(self) -> None:
+        names = self.free_names(rows_for([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]))
+        assert "tau_unit" not in names
+        assert {"tau_cluster", "tau_group", "sigma", "effect"} <= names
+
+    def test_repeated_draws_or_members_bring_the_question_offset_back(self) -> None:
+        draws = [
+            PairedScoreRow(f"u{index // 2}", f"e{index // 4}", "binary", index % 2, float(index)) for index in range(8)
+        ]
+        members = [
+            PairedScoreRow(f"u{index // 2}", f"e{index // 4}", "binary", 1, float(index), ("a", "b")[index % 2])
+            for index in range(8)
+        ]
+        assert "tau_unit" in self.free_names(draws)
+        assert {"tau_unit", "tau_member"} <= self.free_names(members)
+
+    def test_events_with_one_question_each_have_no_event_offset(self) -> None:
+        names = self.free_names(rows_for([1.0, 2.0, 3.0, 4.0], clusters=["a", "b", "c", "d"]))
+        assert "tau_cluster" not in names
+
+    def test_a_single_type_has_no_type_offset(self) -> None:
+        rows = [PairedScoreRow(f"u{index}", f"e{index // 2}", "binary", 1, float(index)) for index in range(6)]
+        assert "tau_group" not in self.free_names(rows)
+
+    def test_the_sample_size_statement_does_not_project_replicates_it_cannot_separate(self) -> None:
+        single_row = sample_size_statement(
+            tau_cluster_squared=4.0,
+            tau_unit_squared=0.0,
+            variance_within=36.0,
+            mean_units_per_cluster=1.0,
+            replicates_per_unit=1,
+            within_separable=False,
+        )
+        assert single_row["replicates_per_unit"] == 1
+        assert single_row["required_units"] == math.ceil(NormalDist().inv_cdf(0.95) ** 2 * 40.0 / 4.0)
+        assert single_row["required_units_at_4_replicates"] is None
+
+
+class TestStrictDiagnostics:
+    @staticmethod
+    def inference(*, diverging: int = 0, shift_one_chain: float = 0.0):
+        rng = np.random.default_rng(5)
+        effect = rng.normal(0, 1, (4, 1000))
+        effect[0] += shift_one_chain
+        flags = np.zeros((4, 1000), dtype=bool)
+        flags.flat[:diverging] = True
+        return az.from_dict({"posterior": {"effect": effect}, "sample_stats": {"diverging": flags}})
+
+    def test_clean_chains_pass(self) -> None:
+        assert sampling_diagnostics(self.inference(), allow_diagnostics_warnings=False)["passed"] is True
+
+    def test_a_single_divergence_fails(self) -> None:
+        with pytest.raises(ValueError, match="diagnostics failed"):
+            sampling_diagnostics(self.inference(diverging=1), allow_diagnostics_warnings=False)
+
+    def test_r_hat_just_under_the_old_limit_fails(self) -> None:
+        inference = self.inference(shift_one_chain=0.3)
+        r_hat = float(az.rhat(inference)["effect"])
+        assert 1.005 < r_hat < 1.01
+        with pytest.raises(ValueError, match="diagnostics failed"):
+            sampling_diagnostics(inference, allow_diagnostics_warnings=False)
+
+    def test_low_effective_sample_size_fails(self) -> None:
+        sticky = np.repeat(np.random.default_rng(6).normal(0, 1, (4, 25)), 40, axis=1)
+        inference = az.from_dict(
+            {"posterior": {"effect": sticky}, "sample_stats": {"diverging": np.zeros((4, 1000), dtype=bool)}}
+        )
+        with pytest.raises(ValueError, match="diagnostics failed"):
+            sampling_diagnostics(inference, allow_diagnostics_warnings=False)
+
+
+@pytest.mark.slow
+def test_one_row_per_question_with_heavy_tails_samples_cleanly() -> None:
+    rng = np.random.default_rng(21)
+    values = [*rng.standard_t(2, 52) * 8, 80.0, -70.0, 55.0, -60.0, 50.0, -45.0]
+    clusters = [f"event-{index}" for index in range(52)] + ["event-0", "event-1", "event-2"] * 2
+    result = compare_paired(rows_for(values, clusters=clusters), seed=31)
+    for likelihood in ("student_t", "normal"):
+        assert result[likelihood]["diagnostics"]["passed"] is True
+    assert result["sample_size"]["replicates_per_unit"] == 1
