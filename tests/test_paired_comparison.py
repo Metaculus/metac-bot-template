@@ -171,6 +171,16 @@ def test_member_offsets_are_estimated_when_rows_carry_members() -> None:
     assert result["members"]["model-a"]["mean"] > 1 > -1 > result["members"]["model-b"]["mean"]
 
 
+@pytest.mark.slow
+def test_a_single_member_reports_the_effect_as_its_member_summary() -> None:
+    data = prepare_paired_data(rows_for([float(index % 5) for index in range(24)], members=["only"] * 24))
+    inference = fit_model(data, likelihood="normal", draws=300, tune=300, chains=2, seed=126)
+    result = summarize_fit(data, inference, likelihood="normal", allow_diagnostics_warnings=True)
+    assert set(result["members"]) == {"only"}
+    assert result["members"]["only"]["mean"] == pytest.approx(result["effect"]["mean"])
+    assert "tau_member" not in result["scales"]
+
+
 def test_bootstrap_resamples_events_not_questions() -> None:
     values = [0.0, 0.0, 10.0, 10.0, 0.0, 0.0]
     shared_events = [
@@ -291,6 +301,11 @@ class TestModelStructureFollowsReplication:
         ]
         assert "tau_unit" in self.free_names(draws)
         assert {"tau_unit", "tau_member"} <= self.free_names(members)
+
+    def test_a_single_member_has_no_member_offset(self) -> None:
+        rows = rows_for([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0], members=["only"] * 8)
+        names = self.free_names(rows)
+        assert not {"tau_member", "member", "z_member"} & names
 
     def test_events_with_one_question_each_have_no_event_offset(self) -> None:
         names = self.free_names(rows_for([1.0, 2.0, 3.0, 4.0], clusters=["a", "b", "c", "d"]))

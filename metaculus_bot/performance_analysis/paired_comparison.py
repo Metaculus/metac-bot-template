@@ -58,6 +58,10 @@ class PairedData:
         return len(self.groups) > 1
 
     @property
+    def has_multiple_members(self) -> bool:
+        return len(self.members) > 1
+
+    @property
     def has_shared_clusters(self) -> bool:
         return len(self.units) > len(self.clusters)
 
@@ -147,7 +151,7 @@ def build_model(data: PairedData, *, likelihood: Likelihood, effect_prior_sd: fl
         "group": data.group_index if data.has_multiple_groups else None,
         "cluster": data.cluster_index if data.has_shared_clusters else None,
         "unit": data.unit_index if data.has_repeated_units else None,
-        "member": data.member_index,
+        "member": data.member_index if data.has_multiple_members else None,
     }
     with pm.Model(coords=coords) as model:
         effect = pm.Normal("effect", 0, effect_prior_sd)
@@ -268,7 +272,11 @@ def summarize_fit(
     }
     result["members"] = (
         {
-            name: interval_summary(effect_values + posterior["member"].sel(member_level=name).values)
+            name: interval_summary(
+                effect_values + posterior["member"].sel(member_level=name).values
+                if "member" in posterior
+                else effect_values
+            )
             for name in data.members
         }
         if data.member_index is not None
