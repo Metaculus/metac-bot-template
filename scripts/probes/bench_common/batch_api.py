@@ -16,8 +16,8 @@ from typing import Any
 import httpx
 import openai
 
-from metaculus_bot.credit_telemetry import TokenCounts
-from scripts.probes.bench_common.paid_call import MAX_COMPLETION_TOKENS, ModelReply, SpendMeter
+from metaculus_bot.credit_telemetry import NO_TOKENS, TokenCounts, _CallUsage
+from scripts.probes.bench_common.paid_call import MAX_COMPLETION_TOKENS, ModelReply, SpendMeter, charged_usd
 from scripts.probes.bench_common.prompting import count_tokens
 from scripts.probes.cross_pollination_bench.models import REASONING, BenchModel
 from scripts.probes.cross_pollination_bench.request import BenchReply, bench_call_identity, message_sha256
@@ -381,14 +381,17 @@ class BatchCoordinator:
                 else:
                     item.future.set_result(result)
 
-    async def _finish(self, batch_id: str) -> dict[str, BenchReply | BatchError]:
+    async def _await_terminal(self, batch_id: str) -> dict[str, Any]:
         while True:
             batch = await self.client.get(batch_id)
             if batch["status"] in TERMINAL_STATUSES:
-                break
+                return batch
             if batch["status"] not in {"validating", "in_progress", "finalizing", "cancelling"}:
                 raise BatchError(f"unknown batch status {batch['status']!r}")
             await asyncio.sleep(self.poll_interval)
+
+    async def _finish(self, batch_id: str) -> dict[str, BenchReply | BatchError]:
+        batch = await self._await_terminal(batch_id)
         if batch["status"] != "completed":
             error = (batch.get("error") or {}).get("message") or batch["status"]
             _append_record(self.path, {"event": "failed", "batch_id": batch_id, "model_label": self.model.label})
@@ -398,7 +401,9 @@ class BatchCoordinator:
                 if value == batch_id:
                     del self.recovery[key]
             return {key: BatchError(f"batch {batch_id}: {error}") for key in self._batch_ids(batch_id)}
-        cost = float(batch["usage"]["cost"])
+        cost = _reported_charge(batch["usage"])
+        if cost is None:
+            raise BatchError(f"completed batch {batch_id} reports no cost")
         ids = self._batch_ids(batch_id)
         already = sum(self.budget.recorded.get(custom_id, 0.0) for custom_id in ids)
         _append_record(
@@ -436,29 +441,48 @@ class BatchCoordinator:
         ]
 
 
-def _build_replies(
-    rows: list[dict[str, Any]], cost: float, model: BenchModel, batch: dict[str, Any]
-) -> dict[str, BenchReply | BatchError]:
-    good = [row for row in rows if not row.get("error") and (row.get("response") or {}).get("status_code") == 200]
-    explicit = sum(
-        float(row["response"]["body"]["usage"]["cost"])
-        for row in good
-        if row["response"]["body"]["usage"].get("cost") is not None
+def _reported_charge(usage: dict[str, Any]) -> float | None:
+    """OpenRouter's charge under the production BYOK rule: a BYOK route reports cost 0 and the provider's charge
+    as cost_details.upstream_inference_cost."""
+    upstream = (usage.get("cost_details") or {}).get("upstream_inference_cost")
+    is_byok = usage.get("is_byok") is True
+    if is_byok and upstream is None:
+        raise BatchError("BYOK usage reports no upstream_inference_cost")
+    return charged_usd(
+        _CallUsage(
+            cost_usd=None if usage.get("cost") is None else float(usage["cost"]),
+            byok_upstream_usd=None if upstream is None else float(upstream),
+            is_byok=is_byok,
+            tokens=NO_TOKENS,
+        )
     )
-    missing = [row for row in good if row["response"]["body"]["usage"].get("cost") is None]
+
+
+def _allocate_batch_cost(missing: list[dict[str, Any]], unallocated: float, model: BenchModel) -> dict[str, float]:
+    """Split the batch charge not covered by per-item costs across rows, in proportion to their token price."""
     weights = [
         row["response"]["body"]["usage"].get("prompt_tokens", 0) * model.batch_input_usd_per_m
         + row["response"]["body"]["usage"].get("completion_tokens", 0) * model.batch_output_usd_per_m
         for row in missing
     ]
-    if explicit > cost + 1e-9 or (not missing and abs(explicit - cost) > 1e-9):
+    if missing and sum(weights) <= 0 and abs(unallocated) > 1e-9:
         raise BatchError("batch cost cannot be allocated across successful rows")
-    if missing and sum(weights) <= 0 and cost != explicit:
-        raise BatchError("batch cost cannot be allocated across successful rows")
-    allocations = {
-        row["custom_id"]: (cost - explicit) * weight / sum(weights) if sum(weights) else 0.0
+    return {
+        row["custom_id"]: unallocated * weight / sum(weights) if sum(weights) else 0.0
         for row, weight in zip(missing, weights, strict=True)
     }
+
+
+def _build_replies(
+    rows: list[dict[str, Any]], cost: float, model: BenchModel, batch: dict[str, Any]
+) -> dict[str, BenchReply | BatchError]:
+    good = [row for row in rows if not row.get("error") and (row.get("response") or {}).get("status_code") == 200]
+    item_charges = {row["custom_id"]: _reported_charge(row["response"]["body"]["usage"]) for row in good}
+    explicit = sum(charge for charge in item_charges.values() if charge is not None)
+    missing = [row for row in good if item_charges[row["custom_id"]] is None]
+    allocations = _allocate_batch_cost(missing, cost - explicit, model)
+    if explicit > cost + 1e-9 or (not missing and abs(explicit - cost) > 1e-9):
+        raise BatchError("batch cost cannot be allocated across successful rows")
     result: dict[str, BenchReply | BatchError] = {}
     for row in rows:
         custom_id = row["custom_id"]
@@ -468,8 +492,10 @@ def _build_replies(
             continue
         body = response["body"]
         usage = dict(body["usage"])
-        present = usage.get("cost") is not None
-        charge = float(usage["cost"]) if present else allocations[custom_id]
+        charge = item_charges[custom_id]
+        present = charge is not None
+        if charge is None:
+            charge = allocations[custom_id]
         usage["cost_source"] = "item" if present else "batch_allocation"
         prompt_details = usage.get("prompt_tokens_details") or {}
         completion_details = usage.get("completion_tokens_details") or {}

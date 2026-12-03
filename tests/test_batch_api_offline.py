@@ -34,6 +34,7 @@ class FakeBatchServer:
         self.polls: dict[str, int] = {}
         self.not_found_lookups = 0
         self.transient_lookups = 0
+        self.byok = False
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -76,7 +77,7 @@ class FakeBatchServer:
             ]
             if self.item_cost:
                 for row in rows:
-                    row["response"]["body"]["usage"]["cost"] = 0.02 / len(rows)
+                    row["response"]["body"]["usage"].update(self.usage_charging(0.02 / len(rows)))
             if self.bad_items:
                 rows[0]["error"], rows[0]["response"] = {"message": "item failed"}, None
                 rows[1]["response"]["body"]["choices"][0]["message"]["content"] = ""
@@ -103,8 +104,19 @@ class FakeBatchServer:
             )
         return httpx.Response(
             200,
-            json={"id": batch_id, "status": "completed", "created_at": 1, "finalized_at": 2, "usage": {"cost": 0.02}},
+            json={
+                "id": batch_id,
+                "status": "completed",
+                "created_at": 1,
+                "finalized_at": 2,
+                "usage": self.usage_charging(0.02),
+            },
         )
+
+    def usage_charging(self, charge: float) -> dict[str, Any]:
+        if self.byok:
+            return {"cost": 0, "is_byok": True, "cost_details": {"upstream_inference_cost": charge}}
+        return {"cost": charge}
 
 
 async def invoke(coordinator: BatchCoordinator, number: int) -> Any:
@@ -216,6 +228,16 @@ async def test_item_errors_and_empty_reply(tmp_path: Path) -> None:
     assert results[0].reply.text == ""
     assert results[0].reply.charged_usd == pytest.approx(0.02)
     assert isinstance(results[1], BatchError)
+
+
+@pytest.mark.parametrize("item_cost", [False, True])
+async def test_byok_batch_charges_upstream_cost(tmp_path: Path, item_cost: bool) -> None:
+    server = FakeBatchServer()
+    server.byok, server.item_cost = True, item_cost
+    batch = coordinator(tmp_path, server)
+    replies = await asyncio.gather(invoke(batch, 1), invoke(batch, 2))
+    assert sum(reply.reply.charged_usd or 0 for reply in replies) == pytest.approx(0.02)
+    assert batch.budget.committed() == pytest.approx(0.02)
 
 
 async def test_explicit_item_cost(tmp_path: Path) -> None:
