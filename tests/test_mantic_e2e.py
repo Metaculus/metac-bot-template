@@ -416,15 +416,15 @@ class TestDateTelemetry:
             "oor_low_raw=0.000000 oor_high_raw=0.000000 tail_floor=0.000000 method=mean"
         ]
 
-    def test_the_percentile_question_keeps_the_median(self, mantic_run: ManticRun) -> None:
-        """450 bins is far above the per-bin threshold, so post 650's percentile members are medianed
-        exactly as before: the pool did not widen to percentile members."""
+    def test_the_percentile_question_is_pooled_by_the_mean(self, mantic_run: ManticRun) -> None:
+        """450 bins is far above the per-bin threshold, so post 650's members are percentile-elicited;
+        production pools every CDF question by the mean of its members' CDFs, on Mantic as on Metaculus."""
         lines = [
             line for line in mantic_run.marker_lines("NUMERIC_AGGREGATE:") if f"question={DISCRETE_POST_ID} " in line
         ]
         assert len(lines) == 1
         assert " qtype=numeric cdf_size=451 " in lines[0]
-        assert lines[0].endswith(" method=median")
+        assert lines[0].endswith(" method=mean")
         member_lines = [
             line for line in mantic_run.marker_lines("MEMBER_FORECAST:") if f"question={DISCRETE_POST_ID} " in line
         ]
@@ -462,7 +462,7 @@ class TestTheOutOfRangeTailFloor:
         ]
         assert lines == [
             f"NUMERIC_AGGREGATE: question={DISCRETE_POST_ID} qtype=numeric cdf_size=451 oor_low=0.050000 "
-            "oor_high=0.050000 oor_low_raw=0.010000 oor_high_raw=0.010000 tail_floor=0.050000 method=median"
+            "oor_high=0.050000 oor_low_raw=0.010000 oor_high_raw=0.010000 tail_floor=0.050000 method=mean"
         ]
 
     def test_the_members_keep_their_own_tails(self, mantic_run: ManticRun) -> None:

@@ -19,7 +19,9 @@ not express the conditional-stacking skip path at all.
 * ``primary`` and ``fallback_llm`` mean a stacker LLM produced the value.
 * ``fallback_median`` means no stacker LLM did (both failed, or
   CONDITIONAL_STACKING's wall-clock budget skipped them) and the members were
-  combined under that strategy's MEDIAN rule.
+  combined by CONDITIONAL_STACKING's base rule: MEDIAN for binary and MC, the pointwise
+  MEAN of the CDFs for numeric, discrete and date. The spelling predates the numeric MEAN
+  and is a telemetry contract, so it stays.
 * ``fallback_mean`` is the same outcome on the regular STACKING budget-skip path,
   whose base combine is MEAN (F15). STACKING's budget-skip path base-combines by
   MEAN where CONDITIONAL_STACKING's does so by MEDIAN, and the original

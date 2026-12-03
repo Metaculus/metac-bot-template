@@ -692,10 +692,15 @@ are the outcome space Step 3 spreads the collapse inside its bin and the guard p
    metric read a different distribution from the one published.
 
 Percentile-space averaging would blur multi-modal disagreement; CDF-space averaging
-preserves it. In production the base-combine path uses **MEDIAN** of the raw per-model
+preserves it. In production the base-combine path uses the pointwise **MEAN** of the raw per-model
 CDFs (`base_combine` in `aggregation_pipeline.py`, because the default strategy is
-`CONDITIONAL_STACKING` and stacking is disabled in prod). Backtests and the mean arm use
-MEAN.
+`CONDITIONAL_STACKING`, stacking is disabled in prod, and
+`AggregationPipeline._conditional_stacking_base_strategy` pools every numeric, discrete and date question by MEAN).
+The mean of the CDFs is the CDF of the equal-weight mixture, so at every outcome the published density is at least
+1/k of each member's: a member that alone expected the outcome keeps a share of it, which bounds the log loss of the
+worst misses. The December 2026 replay over resolved questions found it level with the median on average score and
+better on the worst decile (backlog decision "Pointwise mean of CDFs for numeric and discrete"; the tool is
+`make aggregation_replay`). An explicit MEDIAN strategy still takes the median, so backtests can run it as an arm.
 
 **Per-bin members are pooled by the MEAN, on every path.** A member elicited per bin ("Per-bin
 elicitation", above) can be sharp, 0.99 on one bin, and the pointwise
@@ -709,9 +714,8 @@ the median and 0.3308 each under the pool: expected Series 1 score `50 * ln(p / 
 -112 against +69 if the three bins are equally likely, and +6 against +92 when two members
 agree. The pool never gives a bin less than a third of the mass any member put there.
 `aggregation_pipeline._numeric_combine_strategy` returns MEAN when `elicit_per_bin` holds for
-the question's numeric view and the configured strategy otherwise, so percentile members keep
-the MEDIAN everywhere, on both platforms (the benchmarked median-over-mean decision in
-backlog decision-9 "Mean over median, always-on stacking, stacker as judge, coherence weighting" stands for them). The `NUMERIC_AGGREGATE` marker's trailing `method=` records which rule ran: `mean` (pooled
+the question's numeric view and the configured strategy otherwise; production no longer reaches it, since its base
+combine pools every CDF question by MEAN, so the rule matters only under an explicit MEDIAN strategy. The `NUMERIC_AGGREGATE` marker's trailing `method=` records which rule ran: `mean` (pooled
 per-bin members), `median`, `stacked` or `single`; `unrecorded` means the aggregation never
 recorded a method and is a bug signal.
 

@@ -463,8 +463,9 @@ The default strategy is `CONDITIONAL_STACKING` (set in `cli.py`'s `main`). Conce
   by the pointwise MEAN of their CDFs (`_numeric_combine_strategy`, `aggregation_pipeline.py`),
   because the pointwise median of three sharp per-bin members is the middle member's CDF
   outright, the platform floor on the bins the other two believed, and the mean keeps every
-  believed bin at least a third of its mass. Percentile members keep the MEDIAN on both
-  platforms. On every numeric, discrete or date question the `NUMERIC_AGGREGATE` marker's
+  believed bin at least a third of its mass. Since December 2026 production pools percentile
+  members by the MEAN too, on both platforms (backlog decision "Pointwise mean of CDFs for numeric
+  and discrete"); the per-bin rule still matters under an explicit MEDIAN strategy. On every numeric, discrete or date question the `NUMERIC_AGGREGATE` marker's
   `method=` records which rule ran: `mean` (pooled per-bin members), `median`, `stacked` or
   `single`; `unrecorded` means the aggregation never recorded a method and is a bug signal.
 - **The Mantic tail floor, last of all**: whichever path produced the aggregate, a Mantic
@@ -500,7 +501,9 @@ Spread thresholds live in `constants.py`, one per question type:
 `test_bot_basic`) set `BINARY_STACKING_ENABLED`, `MC_STACKING_ENABLED`, and
 `NUMERIC_STACKING_ENABLED` to `false`, so even when spread exceeds the threshold, the per-type gate in
 `route_after_forecasts` (`stacking_route.py`) bypasses the stacker and forces the
-MEDIAN path. In effect, **prod runs MEDIAN of the raw forecasts.** The stacker chain
+base-combine path. In effect, **prod publishes the MEDIAN of the raw forecasts for binary and multiple choice and the
+pointwise MEAN of the members' CDFs for numeric, discrete and date questions**
+(`AggregationPipeline._conditional_stacking_base_strategy`). The stacker chain
 stays fully wired and is exercised in
 backtests and ablation runs. `AggregationPipeline` owns the aggregation configuration,
 per-question metadata, and counters. Its explicit operations are `base_combine`,

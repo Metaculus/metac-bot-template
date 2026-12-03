@@ -19,7 +19,9 @@ from forecasting_tools import PredictedOptionList
 
 from metaculus_bot.ablation import run_stacker as run_stacker_module
 from metaculus_bot.ablation.cache import AblationCache, model_slug_to_filename
-from metaculus_bot.ablation.run_stacker import ARM_STACK, run_stacker_for_arm
+from metaculus_bot.ablation.forecasters import deserialize_prediction_value
+from metaculus_bot.ablation.run_stacker import ARM_STACK, _median_fallback_prediction, run_stacker_for_arm
+from metaculus_bot.aggregation_strategies import AggregationStrategy, combine_numeric_predictions
 from tests.ablation_stacker_fakes import (
     _binary_payload,
     _make_binary_q,
@@ -490,6 +492,25 @@ class TestMedianFallback:
         cdf = payload["stacker_prediction"]["cdf_probabilities"]
         assert len(cdf) == 201
         assert all(math.isfinite(p) for p in cdf)
+
+    def test_the_numeric_fallback_pools_by_the_mean_like_production(self) -> None:
+        """Production's base combine pools CDF questions by the pointwise MEAN, and the ablation mirrors it."""
+        question = _make_numeric_q(qid=2004)
+        surviving = _three_numeric_forecasters()
+        members = [
+            deserialize_prediction_value(payload["prediction_value"], question) for payload in surviving.values()
+        ]
+        mean_cdf = [
+            p.percentile for p in combine_numeric_predictions(members, question, AggregationStrategy.MEAN).get_cdf()
+        ]
+        median_cdf = [
+            p.percentile for p in combine_numeric_predictions(members, question, AggregationStrategy.MEDIAN).get_cdf()
+        ]
+
+        fallback_cdf = [p.percentile for p in _median_fallback_prediction(question, surviving).get_cdf()]
+
+        assert fallback_cdf == mean_cdf
+        assert fallback_cdf != median_cdf
 
 
 # ===========================================================================

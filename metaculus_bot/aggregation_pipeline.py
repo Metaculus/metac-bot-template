@@ -320,12 +320,10 @@ class AggregationPipeline:
             # is empty and majority_votes_discrete([]) is False).
             return self._maybe_snap_to_integers(lone, question)
 
-        # CONDITIONAL_STACKING uses MEDIAN; regular STACKING uses MEAN; per-bin members are pooled
-        base_combine_strategy = self._numeric_combine_strategy(
-            question,
-            AggregationStrategy.MEDIAN
+        base_combine_strategy = (
+            self._conditional_stacking_base_strategy(question)
             if self.strategy == AggregationStrategy.CONDITIONAL_STACKING
-            else AggregationStrategy.MEAN,
+            else AggregationStrategy.MEAN
         )
         strategy_name = base_combine_strategy.value
         self._log_base_combine_strategy(len(predictions), strategy_name, expected=expected)
@@ -461,23 +459,24 @@ class AggregationPipeline:
                 )
                 self.outcomes[qid_for_outcome] = "fallback_llm"
                 return self._adopt_stacked(stacked, question)
-            # Boundary, last rung of the ladder: fallback-stacker failure degrades to MEDIAN,
-            # never drops the question. Narrowing here would turn an unexpected stacker
+            # Boundary, last rung of the ladder: fallback-stacker failure degrades to the base
+            # combine, never drops the question. The outcome keeps its historical
+            # "fallback_median" spelling, a telemetry contract, though CDF questions pool by MEAN. Narrowing here would turn an unexpected stacker
             # failure into a lost forecast.
             except Exception as fallback_exc:  # noqa: BLE001  # HARNESS-SCAN-EXEMPT-broad-except
                 self.counters.stacker_fallback_failed_count += 1
                 self.counters.stacking_fallback_count += 1
                 logger.error(
                     "STACKER_FALLBACK_FAILED: fallback stacker also failed on Q %s (%s: %s); "
-                    "falling back to MEDIAN aggregation",
+                    "falling back to the base combine",
                     question.id_of_question,
                     type(fallback_exc).__name__,
                     fallback_exc,
                 )
                 self.outcomes[qid_for_outcome] = "fallback_median"
-                return self._median_fallback(predictions, question)
+                return self._base_combine_fallback(predictions, question)
 
-    def _median_fallback(
+    def _base_combine_fallback(
         self,
         predictions: list[PredictionTypes],
         question: MetaculusQuestion,
@@ -485,8 +484,8 @@ class AggregationPipeline:
         combined = self._combine_by_type(
             predictions,
             question,
-            self._numeric_combine_strategy(question, AggregationStrategy.MEDIAN),
-            error_context="MEDIAN fallback",
+            self._conditional_stacking_base_strategy(question),
+            error_context="base-combine fallback",
         )
         return self._apply_platt_calibration(self._maybe_snap_to_integers(combined, question), question)
 
@@ -494,6 +493,21 @@ class AggregationPipeline:
         """The stacker's output becomes the report's prediction: record the method, then post-process."""
         self._record_numeric_combine_method(question, NUMERIC_COMBINE_METHOD_STACKED)
         return self._apply_platt_calibration(self._maybe_snap_to_integers(stacked, question), question)
+
+    @staticmethod
+    def _conditional_stacking_base_strategy(question: MetaculusQuestion) -> AggregationStrategy:
+        """Production's base combine: the pointwise MEAN of the CDFs for numeric, discrete and date
+        questions, the MEDIAN for binary and multiple choice.
+
+        The mean of the CDFs is the CDF of the equal-weight mixture, so at every outcome it keeps at
+        least 1/k of each member's density, and a member that alone expected the outcome keeps a
+        share of it. The replay over resolved questions tied the median on average score and cut
+        the worst misses; the receipt is the backlog decision "Pointwise mean of CDFs for numeric
+        and discrete". Per-bin members were already pooled this way (``_numeric_combine_strategy``).
+        """
+        if isinstance(question, (NumericQuestion, DateQuestion)):
+            return AggregationStrategy.MEAN
+        return AggregationStrategy.MEDIAN
 
     @staticmethod
     def _numeric_combine_strategy(question: MetaculusQuestion, strategy: AggregationStrategy) -> AggregationStrategy:
@@ -506,8 +520,9 @@ class AggregationPipeline:
         question 651's 12-bin grid). The pointwise MEAN of the CDFs is the CDF of the mixture PMF,
         so every believed bin keeps a third of the mass a member gave it (+69), and
         ``aggregate_numeric(..., "mean")`` already computes it. The elicitation is decided per
-        question, so an ensemble never mixes the two kinds of member; percentile members keep the
-        median on both platforms, and binary and MC questions are untouched.
+        question, so an ensemble never mixes the two kinds of member. Production's CONDITIONAL_STACKING
+        does not reach this: it pools every CDF question by MEAN (``_conditional_stacking_base_strategy``),
+        so the rule matters only under an explicit MEDIAN strategy, such as a backtest arm.
         """
         if isinstance(question, (NumericQuestion, DateQuestion)) and elicit_per_bin(numeric_view(question)):
             return AggregationStrategy.MEAN
@@ -532,9 +547,10 @@ class AggregationPipeline:
             "Aggregating %s predictions with %s", self._prediction_type_label(first_prediction), self.strategy.value
         )
 
-        effective_strategy = self._numeric_combine_strategy(
-            question,
-            AggregationStrategy.MEDIAN if self.strategy == AggregationStrategy.CONDITIONAL_STACKING else self.strategy,
+        effective_strategy = (
+            self._conditional_stacking_base_strategy(question)
+            if self.strategy == AggregationStrategy.CONDITIONAL_STACKING
+            else self._numeric_combine_strategy(question, self.strategy)
         )
 
         combined = self._combine_by_type(predictions, question, effective_strategy, error_context="aggregation")

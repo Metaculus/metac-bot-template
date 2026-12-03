@@ -333,16 +333,16 @@ def _median_fallback_prediction(
     question: MetaculusQuestion,
     surviving: dict[str, dict],
 ) -> Any:
-    """Return a MEDIAN aggregation of surviving forecaster predictions.
+    """Return production's base combine of surviving forecaster predictions.
 
-    Mirrors ``AggregationPipeline._median_fallback``: when both primary and
-    fallback stackers fail, MEDIAN-aggregate the per-forecaster
-    predictions so the question still gets a publishable forecast.
-    Per question type:
+    Mirrors ``AggregationPipeline._base_combine_fallback``: when both primary and
+    fallback stackers fail, combine the per-forecaster predictions so the question
+    still gets a publishable forecast. The name and the ``median_fallback`` tag
+    predate the numeric MEAN and are kept as data contracts. Per question type:
 
     * Binary: median of probabilities.
     * Multiple choice: per-option median, renormalized.
-    * Numeric: pointwise median of CDFs (via combine_numeric_predictions).
+    * Numeric: pointwise MEAN of CDFs, the equal-weight mixture (via combine_numeric_predictions).
 
     Marks the failure mode in the caller's logs; no internal logging
     here so the surrounding context (qid, arm) appears in one place.
@@ -355,7 +355,7 @@ def _median_fallback_prediction(
     if isinstance(question, MultipleChoiceQuestion):
         return combine_multiple_choice_predictions(deserialized, AggregationStrategy.MEDIAN)
     if isinstance(question, NumericQuestion):
-        return combine_numeric_predictions(deserialized, question, AggregationStrategy.MEDIAN)
+        return combine_numeric_predictions(deserialized, question, AggregationStrategy.MEAN)
     raise ValueError(f"Unsupported question type for median fallback: {type(question).__name__}")
 
 

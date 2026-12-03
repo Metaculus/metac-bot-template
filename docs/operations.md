@@ -882,8 +882,8 @@ worth reading; `docs/agentic_gap_fill.md` has the full env-var table.
 | `NUMERIC_STACKING_ENABLED` | off | `false` | Stacker LLM on numeric questions |
 
 The aggregation strategy is `CONDITIONAL_STACKING` (set in `cli.py`'s `main`), but
-all three stacking flags are `false` in every workflow, so prod effectively runs
-MEDIAN aggregation. The stacker chain stays live for backtests and ablation. The
+all three stacking flags are `false` in every workflow, so prod publishes the MEDIAN of the members for binary and
+multiple choice and the pointwise MEAN of their CDFs for numeric, discrete and date questions. The stacker chain stays live for backtests and ablation. The
 disable is evidence-backed: an n=88 ablation found the stacker hurts numeric
 CRPS and is no better than median on binary.
 
@@ -1357,7 +1357,8 @@ prompts already carried the same wording: `_scoring_sentence` renders in all thr
   Per-bin members are aggregated by the linear opinion pool, the pointwise MEAN of their CDFs,
   because the pointwise median of three sharp members is the middle member's CDF outright and
   the platform floor on the bins the other two believed (about -230 baseline points when one of
-  those resolves; the pool gives each believed bin a third); percentile members keep the MEDIAN.
+  those resolves; the pool gives each believed bin a third); since December 2026 percentile members are pooled by the
+  MEAN as well.
   Telemetry: the `MEMBER_FORECAST` line carries `elicitation=pmf` with the `N + 2` PMF as `raw`
   and `published` (an absent field means percentiles), `NUMERIC_AGGREGATE` ends
   `method=mean|median|stacked|single` (`unrecorded` marks a bug), and `EXTRACTION_RUNG` reads `qtype=pmf` for this ladder.

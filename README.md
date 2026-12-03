@@ -12,7 +12,7 @@
 
 A bot that forecasts questions on [Metaculus](https://www.metaculus.com/) and competes in its
 bot tournaments. For each question it gathers research from several sources, asks an ensemble of large
-language models for forecasts, and publishes the median along with a comment showing
+language models for forecasts, and publishes their combined forecast along with a comment showing
 each model's reasoning. Originally forked from
 [starter template](https://github.com/Metaculus/metac-bot-template), built on the
 [forecasting-tools](https://github.com/Metaculus/forecasting-tools) framework, and it runs
@@ -60,9 +60,10 @@ Every question goes through the same pipeline, which lives in `metaculus_bot/for
    changes as the vendors release new models. Each model writes its forecast in a structured
    block, and the bot reads the value back out, repairing or salvaging a malformed block before
    giving up on that model.
-4. The published forecast is the median of the three. For numeric and date questions the bot
-   converts each model's percentiles to a full probability distribution first and takes the
-   median pointwise. A stacker, a model that rewrites the forecast when the three disagree, is
+4. For yes/no and multiple-choice questions the published forecast is the median of the models'
+   forecasts. For numeric and date questions the bot converts each model's percentiles to a full
+   probability distribution first and publishes their average, which keeps some probability on
+   outcomes that only one model expected. A stacker, a model that rewrites the forecast when the three disagree, is
    in the code but off in production. In an 88-question test it scored no better than the
    median.
 5. A gate checks the question is still open, then the forecast and the comment go to the
