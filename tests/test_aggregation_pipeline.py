@@ -1046,8 +1046,8 @@ class TestConditionalStackingPoolsCdfQuestionsByMean:
     The mean of the CDFs is the CDF of the equal-weight mixture, so at every outcome the published
     density is at least 1/k of each member's. A member that alone saw an outcome coming keeps a
     share of it, which bounds the log loss of the worst misses. The 2026-12 replay tied the median
-    on average score and did better on the worst decile; backlog decision "Pointwise mean of CDFs
-    for numeric and discrete" has the numbers.
+    on average score and did better on the worst decile; backlog decision-40 "Pointwise mean
+    of CDFs for numeric and discrete" has the numbers.
     """
 
     @pytest.mark.parametrize(

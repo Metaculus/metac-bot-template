@@ -502,7 +502,7 @@ class AggregationPipeline:
         The mean of the CDFs is the CDF of the equal-weight mixture, so at every outcome it keeps at
         least 1/k of each member's density, and a member that alone expected the outcome keeps a
         share of it. The replay over resolved questions tied the median on average score and cut
-        the worst misses; the receipt is the backlog decision "Pointwise mean of CDFs for numeric
+        the worst misses; the receipt is backlog decision-40 "Pointwise mean of CDFs for numeric
         and discrete". Per-bin members were already pooled this way (``_numeric_combine_strategy``).
         """
         if isinstance(question, (NumericQuestion, DateQuestion)):

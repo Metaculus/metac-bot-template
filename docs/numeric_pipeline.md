@@ -699,7 +699,7 @@ CDFs (`base_combine` in `aggregation_pipeline.py`, because the default strategy 
 The mean of the CDFs is the CDF of the equal-weight mixture, so at every outcome the published density is at least
 1/k of each member's: a member that alone expected the outcome keeps a share of it, which bounds the log loss of the
 worst misses. The December 2026 replay over resolved questions found it level with the median on average score and
-better on the worst decile (backlog decision "Pointwise mean of CDFs for numeric and discrete"; the tool is
+better on the worst decile (backlog decision-40 "Pointwise mean of CDFs for numeric and discrete"; the tool is
 `make aggregation_replay`). An explicit MEDIAN strategy still takes the median, so backtests can run it as an arm.
 
 **Per-bin members are pooled by the MEAN, on every path.** A member elicited per bin ("Per-bin
