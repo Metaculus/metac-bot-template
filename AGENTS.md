@@ -46,8 +46,8 @@ expected and not worth raising, and the Metaculus Cup workflow is enabled for fa
 **Free, run freely.** `make test`, `test_fast`, `test_e2e`, `lint`, `format`, `typecheck`, `typecheck_ty`, `cov`,
 `audit`, `deps`, `lint_imports`, `precommit*`. The suite is self-contained: `e2e` means full pipeline with MOCKED LLMs,
 and the autouse `_block_network_egress` fixture in `tests/conftest.py` raises on any non-loopback connect. Read-only
-pulls and views: `make sync_all` and its parts, the `performance_analysis` package, `score_ghosts`,
-`close_margin_watch`, `ablation_score`, `supply_probe`, `supply_probe_mantic`, `benchmark_display`, `dispatch_watch`, a
+pulls and views: `make sync_all` and its parts, the `performance_analysis` package, `aggregation_replay`,
+`score_ghosts`, `close_margin_watch`, `ablation_score`, `supply_probe`, `supply_probe_mantic`, `benchmark_display`, `dispatch_watch`, a
 bare `cronjob_dispatch_setup`, `cost_report`, `check_credits`, and `scripts/probes/fetch_diagnostic.py`, which forces
 the paid rung off before probing.
 
@@ -65,7 +65,8 @@ A fork of the Metaculus starter template on the `forecasting-tools` framework. P
 several providers in parallel, runs a small ensemble of frontier LLMs for independent forecasts, combines them, and
 publishes the result as a comment. `--mode mantic` runs the same pipeline against Mantic's Crucible competition, a
 Metaculus fork with the same API shape, through a swapped platform client. Aggregation defaults to
-`CONDITIONAL_STACKING`, but **stacking is disabled in production, so prod publishes the MEDIAN of the raw forecasts.**
+`CONDITIONAL_STACKING`, but **stacking is disabled in production, so prod publishes the MEDIAN of the raw forecasts for
+binary and multiple choice, and the pointwise MEAN of the members' CDFs for numeric, discrete and date questions.**
 
 `main.py` is a shim re-exporting `TemplateForecaster` and invoking the CLI, `backtest.py` scores predictions against real
 resolutions, and `community_benchmark.py` is DEPRECATED apart from `make benchmark_display`. Inside `metaculus_bot/`: the
@@ -91,8 +92,9 @@ Per question, in `forecaster.py:_research_and_make_predictions`. Stage by stage:
    bypasses the sanitizing, PCHIP repair and unit-mismatch guard.
 3. **Min-forecasters guard** (`MIN_FORECASTERS_TO_PUBLISH`): at a floor of 1 a lone survivor publishes and routing
    short-circuits before spread, which needs two predictions. Logs `FORECASTERS_SURVIVED`.
-4. **Aggregation** pointwise in CDF space; MEDIAN in prod since the spread gates are off, except that per-bin Mantic
-   members pool by MEAN and Mantic's open tails are lifted toward 5%. `NUMERIC_AGGREGATE ... method=` records the rule.
+4. **Aggregation**, with the spread gates off in prod: MEDIAN for binary and multiple choice, the pointwise MEAN of the
+   members' CDFs (their equal-weight mixture) for numeric, discrete and date, on both platforms; Mantic's open tails are
+   then lifted toward 5%. `NUMERIC_AGGREGATE ... method=` records the rule.
 5. **Publish behind a close-time gate** (`publish_gate.py`): a question past its window is skipped entirely, prediction
    and comment together, and the skip is alertable.
 

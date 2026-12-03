@@ -1850,3 +1850,28 @@ lands twice or not at all. The one thing that must agree is checked: `_log_pull_
 warns when the local ternary `platform_rescored_pull_tag` distribution departs from the pull's own
 `tag_distribution`. Both sides do read the same quantity for the two shared fields, by different
 route on each end, for the reason the previous section gives.
+
+
+## Aggregation replay
+
+`metaculus_bot.performance_analysis.aggregation_replay` (`make aggregation_replay ARGS="--records A.json [B.json ...] --output-dir DIR"`)
+re-aggregates every resolved question's members under each combining rule and prices each rule against the median. It
+is offline and free. Inputs are round pulls (`perf_<slug>.json`, whose file name supplies the tournament) and tagged
+round files (`perf_all_tagged.json`, whose records carry `source_tournament`); a question id repeated across files takes
+the record from the last file given. A question is eligible when it is resolved and replayable, outside the exclusion
+cohorts, not a confirmed stacker record, and has at least three named members that can each be scored on their own;
+anonymous `Forecaster N` keys are dropped, and every exclusion is counted in the output.
+
+Numeric and discrete questions form one family, compared on the pointwise median of the members' CDFs, the pointwise
+mean (the equal-weight mixture production publishes since December 2026), and the 50/50 average of the two. Binary and
+multiple choice are compared on the median and the mean. Each rule's log score comes from `member_replay`'s
+`replay_subset_score`, and the probability it put on the outcome from `replay_subset_outcome_probability`, which reads
+the same aggregate, so the spot-peer change (`spot_peer_delta`, mean or blend against the median) and the score always
+describe one curve. Summaries never pool research source classes. Within each source class and family there are three
+cuts: every eligible question, the triple era, and the four-member roster. Each cut reports the mean score, the mean of
+the worst 10% of questions and the minimum for every rule, the summed change by where the outcome fell under the median
+(outside the range, the lower or upper 10% tail, or the centre), and the ten worst questions under the median. When a cut
+spans at least two tournaments and twenty questions it also gets the shared hierarchical paired fit
+(`compare_paired`, questions nested in tournaments) with the strict sampler gate; a smaller cut says why it was not
+fitted. Outputs: `per_question.csv`, `summary.json` and `report.md`. `--allow-diagnostics-warnings` with small
+`--draws`/`--tune`/`--chains` is for smoke runs only.

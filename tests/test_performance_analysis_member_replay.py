@@ -19,9 +19,12 @@ from metaculus_bot.performance_analysis.member_replay import (
     mc_median_probs,
     member_cdf,
     member_scoring_inputs,
+    outcome_mass,
     postprocess_replay_cdf,
     record_cdf_size,
     replay_solo_score,
+    replay_subset_cdf,
+    replay_subset_outcome_probability,
     replay_subset_score,
     score_member_cdf,
     theoretical_floor_score,
@@ -391,3 +394,78 @@ def test_solo_and_subset_replay_attribute_stated_tail_to_the_member() -> None:
     cdf = member_cdf(curve, inputs, reasoning=body)
     expected_subset = score_member_cdf(postprocess_replay_cdf(np.asarray(cdf), inputs), inputs)
     assert subset_score == pytest.approx(expected_subset)
+
+
+def test_numeric_median_mean_blend_is_between_the_two_replay_scores() -> None:
+    record = _numeric_record(76.0)
+    members = {"left": _curve(40.0, 18.0), "middle": _curve(50.0, 18.0), "right": _curve(62.0, 18.0)}
+    models = list(members)
+    median_score = replay_subset_score(record, members, models, method="median")
+    mean_score = replay_subset_score(record, members, models, method="mean")
+    blend_score = replay_subset_score(record, members, models, method="median_mean_blend")
+    assert median_score is not None
+    assert mean_score is not None
+    assert blend_score is not None
+    assert min(median_score, mean_score) <= blend_score <= max(median_score, mean_score)
+
+
+@pytest.mark.parametrize("record", [_binary_record(), _mc_record(["a", "b"], "a")])
+def test_median_mean_blend_rejects_binary_and_multiple_choice(record: dict) -> None:
+    members = {"one": 0.5}
+    with pytest.raises(ValueError, match="numeric"):
+        replay_subset_score(record, members, ["one"], method="median_mean_blend")
+
+
+class TestReplaySubsetOutcomeProbability:
+    """The probability on the outcome comes from the same aggregate the score does."""
+
+    def test_numeric_mass_is_the_resolved_bin_of_the_scored_cdf(self) -> None:
+        record = _numeric_record(70.0)
+        members = {"low": _curve(40.0, 10.0), "mid": _curve(50.0, 10.0), "high": _curve(68.0, 20.0)}
+        models = list(members)
+        inputs = member_scoring_inputs(record)
+        assert inputs is not None
+        for method in ("median", "mean", "median_mean_blend"):
+            cdf = replay_subset_cdf(record, members, models, method=method)
+            assert cdf is not None
+            assert replay_subset_score(record, members, models, method=method) == pytest.approx(
+                score_member_cdf(cdf, inputs)
+            )
+            assert replay_subset_outcome_probability(record, members, models, method=method) == pytest.approx(
+                outcome_mass(cdf, inputs)
+            )
+
+    def test_the_mean_keeps_the_dissenters_mass_where_only_it_expected_the_outcome(self) -> None:
+        record = _numeric_record(70.0)
+        members = {"low": _curve(40.0, 10.0), "mid": _curve(42.0, 10.0), "high": _curve(68.0, 20.0)}
+        models = list(members)
+        median = replay_subset_outcome_probability(record, members, models, method="median")
+        mean = replay_subset_outcome_probability(record, members, models, method="mean")
+        inputs = member_scoring_inputs(record)
+        assert inputs is not None
+        assert median is not None
+        assert mean is not None
+        dissenter = outcome_mass(member_cdf(members["high"], inputs), inputs)
+        assert mean > 5 * median
+        assert mean == pytest.approx(dissenter / 3, rel=0.15)
+
+    @pytest.mark.parametrize(("resolution", "expected"), [(True, 0.6), (False, 0.4)])
+    def test_binary_is_the_probability_of_what_happened(self, resolution: bool, expected: float) -> None:
+        members = {"a": 0.2, "b": 0.6, "c": 0.7}
+        probability = replay_subset_outcome_probability(
+            _binary_record(resolution=resolution), members, list(members), method="median"
+        )
+        assert probability == pytest.approx(expected)
+
+    def test_multiple_choice_is_the_renormalized_option_probability(self) -> None:
+        record = _mc_record(["a", "b", "c"], "b")
+        members = {
+            "one": {"a": 0.6, "b": 0.3, "c": 0.1},
+            "two": {"a": 0.5, "b": 0.2, "c": 0.3},
+            "three": {"a": 0.2, "b": 0.7, "c": 0.1},
+        }
+        probability = replay_subset_outcome_probability(record, members, list(members), method="median")
+        probs = mc_median_probs(record, members, list(members))
+        assert probs is not None
+        assert sum(probs) == pytest.approx(1.0)
+        assert probability == pytest.approx(probs[1])
