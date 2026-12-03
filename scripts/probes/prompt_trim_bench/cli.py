@@ -14,6 +14,7 @@ import logging
 import math
 from collections import Counter
 from collections.abc import Sequence
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,6 +22,8 @@ from typing import Any
 
 from metaculus_bot.credit_telemetry import drain_litellm_callbacks, install_role_spend_tracker
 from metaculus_bot.performance_analysis.posterior_summary import DEFAULT_CHAINS, DEFAULT_DRAWS, DEFAULT_TUNE
+from scripts.probes.bench_common.batch_api import BatchBudget, BatchCoordinator
+from scripts.probes.bench_common.batch_run_lock import BatchRunLock
 from scripts.probes.bench_common.cli_support import positive_finite_float, positive_int, run_logging
 from scripts.probes.bench_common.paid_call import (
     CALL_RETRIES,
@@ -35,7 +38,13 @@ from scripts.probes.bench_common.records import STATUS_SCORED
 from scripts.probes.cross_pollination_bench.cli import _model_metadata as cross_pollination_model_metadata
 from scripts.probes.cross_pollination_bench.estimate import RunEstimate, estimate_run
 from scripts.probes.cross_pollination_bench.manifest import QuestionContext, build_contexts, load_manifest
-from scripts.probes.cross_pollination_bench.models import BENCH_MODELS, REASONING, BenchModel, model_by_label
+from scripts.probes.cross_pollination_bench.models import (
+    ALL_BENCH_MODELS,
+    BENCH_MODELS,
+    REASONING,
+    BenchModel,
+    model_by_label,
+)
 from scripts.probes.cross_pollination_bench.request import (
     BenchKeys,
     build_bench_model_call,
@@ -66,9 +75,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--out-root", type=Path, default=DEFAULT_OUT_ROOT)
     parser.add_argument("--questions", type=positive_int, nargs="+")
     parser.add_argument(
-        "--models", nargs="+", choices=[model.label for model in BENCH_MODELS], default=list(DEFAULT_MODEL_LABELS)
+        "--models", nargs="+", choices=[model.label for model in ALL_BENCH_MODELS], default=list(DEFAULT_MODEL_LABELS)
     )
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--batch-api", action="store_true", help="Submit model calls through the OpenRouter Batch API.")
     parser.add_argument("--i-accept-spend", action="store_true")
     parser.add_argument("--max-spend-usd", type=positive_finite_float, default=DEFAULT_CAP_USD)
     parser.add_argument("--output-tokens", type=positive_int, default=6000)
@@ -83,6 +93,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--mcmc-seed", type=int, default=20261201)
     parser.add_argument("--type-weights", nargs="+", metavar="TYPE=WEIGHT")
     args = parser.parse_args(argv)
+    _validate_model_selection(args.models, parser)
     args.type_weights = _parse_type_weights(args.type_weights)
     if args.dry_run and args.i_accept_spend:
         parser.error("--dry-run and --i-accept-spend are mutually exclusive")
@@ -103,6 +114,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     if args.current_arm and args.report:
         parser.error("--current-arm cannot be combined with --report")
     return args
+
+
+def _validate_model_selection(models: Sequence[str], parser: argparse.ArgumentParser) -> None:
+    if len(set(models)) != len(models):
+        parser.error("--models must not contain duplicates")
 
 
 def _parse_type_weights(values: Sequence[str] | None) -> dict[str, float] | None:
@@ -177,7 +193,7 @@ def _report_mode(args: argparse.Namespace) -> int:
     return 0
 
 
-def model_metadata(model: BenchModel) -> dict[str, Any]:
+def model_metadata(model: BenchModel, *, batch_api: bool = False) -> dict[str, Any]:
     return {
         "label": model.label,
         "slug": model.slug,
@@ -187,6 +203,7 @@ def model_metadata(model: BenchModel) -> dict[str, Any]:
         "max_tokens": MAX_COMPLETION_TOKENS,
         "timeout_s": CALL_TIMEOUT_S,
         "retries": CALL_RETRIES,
+        "batch_api": batch_api,
     }
 
 
@@ -238,21 +255,34 @@ def _saved_models(run_dir: Path) -> dict[str, dict[str, Any]]:
     return models if isinstance(models, dict) else {}
 
 
-def _check_resume(run_dir: Path, models: Sequence[BenchModel]) -> None:
+def _check_resume(run_dir: Path, models: Sequence[BenchModel], *, batch_api: bool = False) -> None:
     saved = _saved_models(run_dir)
     for model in models:
-        if model.label in saved and saved[model.label] != model_metadata(model):
+        if model.label in saved and ({"batch_api": False} | saved[model.label]) != model_metadata(
+            model, batch_api=batch_api
+        ):
             raise ValueError(f"cannot resume: {model.label} model configuration changed since the existing run.json")
 
 
-def _check_prompt_trim_models(run_dir: Path, models: Sequence[BenchModel]) -> None:
+def _check_prompt_trim_models(run_dir: Path, models: Sequence[BenchModel], *, batch_api: bool = False) -> None:
     path = run_dir / "run.json"
-    if not path.exists():
-        return
-    saved = json.loads(path.read_text(encoding="utf-8")).get("prompt_trim_models") or {}
+    previous = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    saved = previous.get("prompt_trim_models") or {}
+    cross_models = previous.get("models")
+    cross_modes = (
+        {model["label"]: model.get("batch_api", False) for model in cross_models}
+        if isinstance(cross_models, list)
+        else {}
+    )
+    rows_path = run_dir / "calls.jsonl"
+    row_models = {row.model for row in load_rows(rows_path)} if rows_path.exists() else set()
     for model in models:
-        if model.label in saved and saved[model.label] != model_metadata(model):
+        if model.label in saved and ({"batch_api": False} | saved[model.label]) != model_metadata(
+            model, batch_api=batch_api
+        ):
             raise ValueError("cannot resume: prompt-trim model configuration changed since the existing run.json")
+        if model.label in row_models and model.label not in saved and cross_modes.get(model.label, False) != batch_api:
+            raise ValueError("cannot resume: prompt-trim model configuration uses a different batch mode")
 
 
 def _saved_prompt_trim_models(run_dir: Path) -> dict[str, dict[str, Any]]:
@@ -263,7 +293,7 @@ def _saved_prompt_trim_models(run_dir: Path) -> dict[str, dict[str, Any]]:
 
 
 def _keys(models: Sequence[BenchModel]) -> BenchKeys:
-    """Haiku bills the shared key; every other forecaster and every salvage parser bills the personal key."""
+    """Shared-key models use the shared key; other forecasters and salvage parsers use the personal key."""
     if any(model.key_route == "shared" for model in models):
         return split_key_environment()
     return BenchKeys(shared="", personal=personal_key_only_environment())
@@ -283,32 +313,51 @@ async def _run(
     old_rows = load_rows(calls_path) if calls_path.exists() else []
     saved = saved_replies(old_rows)
     print(f"Reusing {len(saved)} saved replies.")
-    meter = SpendMeter(args.max_spend_usd, prior_usd=sum(row.cost_usd or 0.0 for row in old_rows))
+    run_path = run_dir / "run.json"
+    previous = json.loads(run_path.read_text(encoding="utf-8")) if run_path.exists() else {}
+    prior_parser_usd = float(previous.get("parser_usd", previous.get("parser_usd_this_process", 0.0)))
+    meter = SpendMeter(args.max_spend_usd, prior_usd=sum(row.cost_usd or 0.0 for row in old_rows) + prior_parser_usd)
+    budget = BatchBudget(meter)
+    calls = {
+        model.label: (
+            BatchCoordinator(
+                model,
+                api_key=keys.shared if model.key_route == "shared" else keys.personal,
+                meter=meter,
+                run_dir=run_dir,
+                output_tokens=args.output_tokens,
+                budget=budget,
+            ).call
+            if args.batch_api
+            else build_bench_model_call(model, keys)
+        )
+        for model in models
+    }
     with run_logging(run_dir):
         await run_questions(
             contexts,
             models=tuple(models),
-            calls={model.label: build_bench_model_call(model, keys) for model in models},
+            calls=calls,
             parsers={model.label: build_parser_llm(model.slug) for model in models},
             saved=saved,
             meter=meter,
             config=config,
             on_row=lambda row: append_row(calls_path, row),
-            question_concurrency=args.question_concurrency,
+            question_concurrency=len(contexts) if args.batch_api else args.question_concurrency,
         )
         await drain_litellm_callbacks()
     rows = load_rows(calls_path)
     model_metadata_by_label = _saved_prompt_trim_models(run_dir) | {
-        model.label: model_metadata(model) for model in models
+        model.label: model_metadata(model, batch_api=args.batch_api) for model in models
     }
+    cross_models = cross_pollination_model_metadata(BENCH_MODELS)
+    for model in cross_models:
+        if model["label"] in model_metadata_by_label:
+            model["batch_api"] = model_metadata_by_label[model["label"]]["batch_api"]
     run_meta = {
-        "models": (
-            cross_pollination_model_metadata(BENCH_MODELS)
-            if config == CURRENT_RUN
-            else _saved_models(run_dir) | model_metadata_by_label
-        ),
+        "models": (cross_models if args.current_arm else _saved_models(run_dir) | model_metadata_by_label),
         "prompt_trim_models": model_metadata_by_label,
-        "arm": "current" if config == CURRENT_RUN else "trimmed",
+        "arm": "current" if args.current_arm else "trimmed",
         "config": {"draws": config.draws, "variants": list(config.variants), "peer_order_seed": config.peer_order_seed},
         "cross_pollination_run_dir": str(args.cross_pollination_run_dir),
         "finished_utc": datetime.now(UTC).isoformat(),
@@ -325,6 +374,7 @@ async def _run(
             for label in sorted({r.model for r in rows})
         },
         "parser_usd_this_process": parser_ledger_usd(),
+        "parser_usd": prior_parser_usd + parser_ledger_usd(),
         "stop_reason": meter.stop_reason,
     }
     (run_dir / "run.json").write_text(json.dumps(run_meta, indent=2) + "\n", encoding="utf-8")
@@ -345,7 +395,7 @@ def _forecast_contexts(args: argparse.Namespace) -> tuple[list[QuestionContext],
     cross_dir = args.cross_pollination_run_dir
     manifest = load_manifest(cross_dir / "manifest.json")
     archive_dir = Path(manifest.archive_dir)
-    config = CURRENT_RUN if args.current_arm else TRIMMED_RUN
+    config = replace(CURRENT_RUN if args.current_arm else TRIMMED_RUN, batch_api=args.batch_api)
     render = None if args.current_arm else trimmed_prompt
     production_contexts = build_contexts(manifest, archive_dir)
     contexts = _select(
@@ -364,11 +414,20 @@ def _forecast_contexts(args: argparse.Namespace) -> tuple[list[QuestionContext],
 def _print_estimate(
     contexts: Sequence[QuestionContext], models: Sequence[BenchModel], config: RunConfig, args: argparse.Namespace
 ) -> RunEstimate:
-    estimate = estimate_run(list(contexts), tuple(models), config, output_tokens=args.output_tokens, answer_tokens=0)
+    estimate = estimate_run(
+        list(contexts),
+        tuple(models),
+        config,
+        output_tokens=args.output_tokens,
+        answer_tokens=0,
+        batch_api=args.batch_api,
+    )
     by_type = Counter(context.entry.qtype for context in contexts)
     print(f"Questions: {len(contexts)} ({', '.join(f'{kind}={count}' for kind, count in sorted(by_type.items()))})")
     slugs = ", ".join(model.slug for model in models)
     print(f"{estimate.n_calls} calls to {slugs} ({REASONING}); estimated ${estimate.uncached_usd:.4f}")
+    if args.batch_api:
+        print(f"Batch API: estimated {estimate.n_batches} batches for a fresh run at batch prices")
     print(f"Spend cap: ${args.max_spend_usd:.2f}; salvage-parser calls are not in the estimate.")
     return estimate
 
@@ -390,13 +449,26 @@ def _forecast_mode(args: argparse.Namespace) -> int:
     if not args.i_accept_spend:
         print("Refusing to run: add --i-accept-spend after reviewing the estimate.")
         return 2
-    if estimate.uncached_usd > args.max_spend_usd:
+    existing_run_dir = cross_dir if args.current_arm else args.run_dir
+    recovering_batch = args.batch_api and existing_run_dir is not None and (existing_run_dir / "batches.jsonl").exists()
+    if estimate.uncached_usd > args.max_spend_usd and not recovering_batch:
         print(f"Aborting: estimate ${estimate.uncached_usd:.4f} exceeds the cap ${args.max_spend_usd:.2f}.")
         return 2
     run_dir = cross_dir if args.current_arm else _run_dir(args)
-    _check_resume(run_dir, models)
-    if args.current_arm:
-        _check_prompt_trim_models(run_dir, models)
+    with BatchRunLock(run_dir) if args.batch_api else nullcontext():
+        return _execute_forecast(args, contexts, config, models=models, run_dir=run_dir)
+
+
+def _execute_forecast(
+    args: argparse.Namespace,
+    contexts: list[QuestionContext],
+    config: RunConfig,
+    *,
+    models: list[BenchModel],
+    run_dir: Path,
+) -> int:
+    _check_resume(run_dir, models, batch_api=args.batch_api)
+    _check_prompt_trim_models(run_dir, models, batch_api=args.batch_api)
     old_run_path = run_dir / "run.json"
     if old_run_path.exists():
         previous = json.loads(old_run_path.read_text(encoding="utf-8"))
@@ -404,5 +476,13 @@ def _forecast_mode(args: argparse.Namespace) -> int:
         if previous.get("arm") not in (None, expected_arm):
             raise ValueError(f"cannot resume: run directory contains the {previous['arm']} arm")
     _write_prompts(contexts, run_dir)
+    previous = json.loads(old_run_path.read_text(encoding="utf-8")) if old_run_path.exists() else {}
+    previous["prompt_trim_models"] = _saved_prompt_trim_models(run_dir) | {
+        model.label: model_metadata(model, batch_api=args.batch_api) for model in models
+    }
+    if not args.current_arm:
+        previous["models"] = _saved_models(run_dir) | previous["prompt_trim_models"]
+    previous["arm"] = "current" if args.current_arm else "trimmed"
+    old_run_path.write_text(json.dumps(previous, indent=2) + "\n", encoding="utf-8")
     print(f"Run directory: {run_dir}")
     return asyncio.run(_run(contexts, models, run_dir, args, config=config))

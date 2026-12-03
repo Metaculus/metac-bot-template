@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -86,6 +87,7 @@ class BenchReply:
 
 
 BenchModelCall = Callable[[list[dict[str, Any]], str], Awaitable[BenchReply]]
+bench_call_identity: ContextVar[tuple[int, str, int, str] | None] = ContextVar("bench_call_identity", default=None)
 
 
 def key_alias(model: BenchModel) -> str:

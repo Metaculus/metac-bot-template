@@ -5,8 +5,10 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import httpx
 import pytest
 
+from scripts.probes.bench_common.batch_api import BatchCoordinator
 from scripts.probes.cross_pollination_bench import cli as cross_pollination_cli
 from scripts.probes.cross_pollination_bench import estimate
 from scripts.probes.cross_pollination_bench.manifest import (
@@ -19,7 +21,8 @@ from scripts.probes.cross_pollination_bench.models import BENCH_MODELS
 from scripts.probes.cross_pollination_bench.request import first_messages, message_sha256
 from scripts.probes.cross_pollination_bench.rows import BenchCallRow, load_rows
 from scripts.probes.prompt_trim_bench import cli, report
-from tests.cross_pollination_bench_fakes import FakeBenchModel, write_fake_round
+from tests.cross_pollination_bench_fakes import FakeBenchModel, first_reply, write_fake_round
+from tests.test_batch_api_offline import FakeBatchServer
 
 
 def _current_rows(contexts, *, draws=(1, 2), corrupt: int | None = None) -> list[BenchCallRow]:
@@ -303,3 +306,134 @@ def test_type_weights_flag_rejects_unknown_and_nonpositive_weights() -> None:
         cli.parse_args(
             ["--report", "--run-dir", "trimmed", "--cross-pollination-run-dir", "current", "--type-weights", "other=1"]
         )
+
+
+def test_batch_dry_run_reports_discount_and_batch_count(tmp_path: Path, fake_model: FakeBenchModel, capsys) -> None:
+    cross_dir, _ = _cross_pollination_dir(tmp_path)
+    arguments = ["--cross-pollination-run-dir", str(cross_dir), "--current-arm", "--dry-run"]
+    assert cli.main(arguments) == 0
+    sync_output = capsys.readouterr().out
+    assert cli.main([*arguments, "--batch-api"]) == 0
+    batch_output = capsys.readouterr().out
+    assert "batches" in batch_output
+    assert batch_output != sync_output
+    assert fake_model.counter == 0
+
+
+def test_prompt_trim_refuses_mixing_batch_mode_for_same_model(tmp_path: Path, fake_model: FakeBenchModel) -> None:
+    cross_dir, _ = _cross_pollination_dir(tmp_path)
+    out_dir = tmp_path / "trim_run"
+    arguments = ["--cross-pollination-run-dir", str(cross_dir), "--run-dir", str(out_dir), "--i-accept-spend"]
+    assert cli.main(arguments) == 0
+    with pytest.raises(ValueError, match="model configuration"):
+        cli.main([*arguments, "--batch-api"])
+
+
+def test_batch_current_and_trimmed_arms_use_real_coordinator_and_score_rows(
+    tmp_path: Path, fake_model: FakeBenchModel, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class ScoringBatchServer(FakeBatchServer):
+        def __call__(self, request: httpx.Request) -> httpx.Response:
+            response = super().__call__(request)
+            if request.url.path.endswith("/results") and response.status_code == 200:
+                payload = response.json()
+                for item in payload["data"]:
+                    item["response"]["body"]["choices"][0]["message"]["content"] = first_reply("binary", "fake")
+                return httpx.Response(200, json=payload)
+            return response
+
+    server = ScoringBatchServer()
+
+    def create_coordinator(*args, **kwargs):
+        return BatchCoordinator(
+            *args,
+            **kwargs,
+            client=httpx.AsyncClient(transport=httpx.MockTransport(server)),
+            poll_interval=0,
+            quiet_period=0.01,
+        )
+
+    monkeypatch.setattr(cli, "BatchCoordinator", create_coordinator)
+    cross_dir, question_ids = _cross_pollination_dir(tmp_path)
+    (cross_dir / "calls.jsonl").unlink()
+    base = [
+        "--cross-pollination-run-dir",
+        str(cross_dir),
+        "--questions",
+        str(question_ids[0]),
+        "--batch-api",
+        "--i-accept-spend",
+    ]
+    assert cli.main([*base, "--current-arm"]) == 0
+    current_rows = load_rows(cross_dir / "calls.jsonl")
+    assert len(current_rows) == 2
+    assert all(row.status == "scored" for row in current_rows)
+    assert len(server.batches) == 1
+    assert len(next(iter(server.batches.values()))["requests"]) == 2
+    cross_pollination_cli._validate_resume_models(cross_dir, BENCH_MODELS, batch_api=True)
+    with pytest.raises(ValueError, match="model configuration"):
+        cross_pollination_cli._validate_resume_models(cross_dir, BENCH_MODELS, batch_api=False)
+    trimmed_dir = tmp_path / "trimmed"
+    assert cli.main([*base, "--run-dir", str(trimmed_dir)]) == 0
+    trimmed_rows = load_rows(trimmed_dir / "calls.jsonl")
+    assert len(trimmed_rows) == 1
+    assert trimmed_rows[0].status == "scored"
+    assert set(asdict(current_rows[0])) == set(asdict(trimmed_rows[0]))
+    assert len(server.batches) == 2
+
+
+def test_sonnet_can_be_added_to_existing_current_and_trimmed_runs(
+    tmp_path: Path, fake_models: dict[str, FakeBenchModel], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_models["sonnet"] = FakeBenchModel("sonnet")
+    monkeypatch.setattr(cli, "split_key_environment", object)
+    cross_dir, question_ids = _cross_pollination_dir(tmp_path)
+    (cross_dir / "calls.jsonl").unlink()
+    current = ["--cross-pollination-run-dir", str(cross_dir), "--current-arm", "--i-accept-spend"]
+    assert cli.main(current) == 0
+    assert cli.main([*current, "--models", "sonnet"]) == 0
+    trimmed = [
+        "--cross-pollination-run-dir",
+        str(cross_dir),
+        "--run-dir",
+        str(tmp_path / "trimmed"),
+        "--i-accept-spend",
+    ]
+    assert cli.main(trimmed) == 0
+    assert cli.main([*trimmed, "--models", "sonnet"]) == 0
+    assert fake_models["sonnet"].counter == 3 * len(question_ids)
+
+
+def test_duplicate_models_are_rejected() -> None:
+    with pytest.raises(SystemExit):
+        cli.parse_args(["--cross-pollination-run-dir", "run", "--models", "deepseek", "deepseek"])
+
+
+def test_batch_resume_can_recover_submitted_calls_above_new_cap(
+    tmp_path: Path, fake_model: FakeBenchModel, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cross_dir, _ = _cross_pollination_dir(tmp_path)
+    (cross_dir / "calls.jsonl").unlink()
+    (cross_dir / "batches.jsonl").write_text("{}\n")
+    invoked = []
+
+    async def fake_run(*args, **kwargs):
+        invoked.append(True)
+        return 0
+
+    monkeypatch.setattr(cli, "_run", fake_run)
+    assert (
+        cli.main(
+            [
+                "--cross-pollination-run-dir",
+                str(cross_dir),
+                "--current-arm",
+                "--batch-api",
+                "--i-accept-spend",
+                "--max-spend-usd",
+                "0.000001",
+            ]
+        )
+        == 0
+    )
+    assert invoked == [True]

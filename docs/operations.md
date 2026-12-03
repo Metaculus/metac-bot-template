@@ -1698,16 +1698,36 @@ The paid run is the operator's last step.
   `--i-accept-spend` and stay under the $20 main-run cap (the four-question smoke run uses a $1 cap). `--rescore`
   rebuilds the report from saved calls without network access. `--analyze` runs the hierarchical model and robustness
   checks from `paired_rows.jsonl`, writes `analysis.json`, and updates the decision in the report without provider calls.
-  Haiku uses the shared key and the other models use the
-  personal key. Salvage-parser calls are not included in the estimate. The spend cap is checked before each call, so
-  calls already in flight can take measured spend past the cap by up to the number of concurrent calls multiplied by
-  the per-call cost. The output-token limit remains deliberately generous.
+  Haiku and Sonnet use the shared key; the other models use the
+  personal key. Salvage-parser calls are not included in the estimate. In sync mode the spend cap is checked before
+  each call, so calls already in flight can take measured spend past the cap by up to the number of concurrent calls
+  multiplied by the per-call cost. With `--batch-api`, each asynchronous Batch API batch contains one model and
+  provider route, with prices about half the sync rates. The dry run reports batch-price estimates and the number of
+  batches.
+  Before each submission, the bench checks prior spend plus its expected-token estimate against the spend cap and
+  reports the maximum-token cost. It records submitted batch IDs and custom IDs in `batches.jsonl` before waiting
+  for results; resume polls those batches instead of submitting the same requests again. A run directory rejects
+  mixing sync and batch modes for the same model. Failed or expired batches produce API-error rows and can be retried
+  on a later resume. The bench takes an exclusive `.batch-api.lock` for the run directory, so a concurrent process
+  using that directory fails fast. It fsyncs a submission intent before the create request; if the response is lost
+  or ambiguous, the unresolved intent remains in `batches.jsonl` and resume refuses to resubmit its custom IDs until
+  an operator manually reconciles the outcome. OpenRouter results are available for 30 days after they are written;
+  resume after that retention window can receive HTTP 410. Providers in this lineup cannot cancel a submitted batch,
+  so submission commits the spend.
 - `make prompt_trim_bench`: compares the production forecasting prompt with the trimmed prompt using frozen research.
   First build a question manifest with `--build-manifest`; that mode reads the Metaculus API but makes no model calls.
   `--current-arm` forecasts with the production prompt and appends two reusable `first` draw rows to the manifest
   directory's `calls.jsonl`. The trimmed run uses `--cross-pollination-run-dir <manifest-dir> --run-dir <trimmed-dir>`.
   Both forecasting arms require `--i-accept-spend`; `--dry-run` estimates calls without invoking models. Reports can
-  combine pairs with repeated `--batch <current-dir> <trimmed-dir>` arguments and `--report-dir <output-dir>`.
+  combine pairs with repeated `--batch <current-dir> <trimmed-dir>` arguments and `--report-dir <output-dir>`. Add
+  `--batch-api` to use OpenRouter's asynchronous Batch API at about half the sync rates; the dry run reports the
+  batch-price estimate and batch count. Before each batch submission the bench checks prior spend plus expected-token
+  cost against the cap and reports the maximum-token cost. It appends submitted batch IDs and custom IDs to
+  `batches.jsonl` before waiting. A resumed run polls recorded batches and does not submit their requests again;
+  failed or expired batches become API-error rows and may be retried on a later resume. A submitted batch cannot be
+  cancelled for these providers, so its spend is committed. A run directory rejects mixing sync and batch modes for
+  the same model and is protected by an exclusive `.batch-api.lock`. If the batch-create response is ambiguous, the
+  durable intent blocks resubmission of its custom IDs until manual reconciliation.
 - Any script that invokes a research provider or the ensemble against real
   questions, including one an agent writes on the spot.
 

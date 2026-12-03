@@ -53,6 +53,7 @@ PLATFORM_MANTIC: str = "mantic"
 
 # Model slugs pinned for the offline cross-pollination experiment. Receipt: docs/constants.md "Cross-pollination bench models".
 CROSS_POLLINATION_BENCH_HAIKU_MODEL: str = "anthropic/claude-haiku-5.5"
+CROSS_POLLINATION_BENCH_SONNET_MODEL: str = "anthropic/claude-sonnet-5.5"
 CROSS_POLLINATION_BENCH_DEEPSEEK_MODEL: str = "deepseek/deepseek-v4.1-flash-1017"
 CROSS_POLLINATION_BENCH_GLM_MODEL: str = "z-ai/glm-5.3-flash"
 

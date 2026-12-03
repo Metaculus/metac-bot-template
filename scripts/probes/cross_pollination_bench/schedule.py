@@ -40,6 +40,7 @@ from scripts.probes.cross_pollination_bench.prompts import (
 from scripts.probes.cross_pollination_bench.request import (
     BenchModelCall,
     BenchReply,
+    bench_call_identity,
     first_messages,
     key_alias,
     message_sha256,
@@ -64,6 +65,7 @@ class RunConfig:
     variants: tuple[str, ...]
     peer_order_seed: int
     full_answers_first: bool
+    batch_api: bool = False
 
 
 MAIN_RUN = RunConfig(2, UPDATE_VARIANTS, 0, full_answers_first=False)
@@ -99,6 +101,8 @@ class _QuestionScheduler:
             return None
         if old.prompt_sha256 != digest:
             raise ValueError(f"question {question_id}: prompt changed for {model.label} draw {draw} {stage}")
+        if self.config.batch_api and stage != STAGE_FIRST and old.status == STATUS_API_ERROR:
+            return None
         frozen = any(
             key[0] == question_id
             and key[2] == draw
@@ -136,7 +140,8 @@ class _QuestionScheduler:
             )
 
     def record_reply(self, row: BenchCallRow, reply: BenchReply) -> None:
-        self.meter.add_reply(reply.reply)
+        if not reply.usage.get("batch_previously_recorded", False):
+            self.meter.add_reply(reply.reply)
         tokens = reply.reply.tokens
         row.reply_text, row.cost_usd = reply.reply.text, reply.reply.charged_usd
         row.prompt_tokens, row.completion_tokens = tokens.prompt, tokens.completion
@@ -154,6 +159,7 @@ class _QuestionScheduler:
 
     async def call(self, row: BenchCallRow, model: BenchModel, messages: list[dict[str, Any]]) -> None:
         started = time.monotonic()
+        identity_token = bench_call_identity.set((row.question_id, model.label, row.draw, row.stage))
         try:
             reply = await self.calls[model.label](messages, session_id(row.question_id, model.label))
         except openai.OpenAIError as exc:
@@ -165,6 +171,8 @@ class _QuestionScheduler:
             self.record_reply(row, reply)
             if row.status == STATUS_REPLY_RECEIVED:
                 await self.score(row, model)
+        finally:
+            bench_call_identity.reset(identity_token)
         row.elapsed_s = time.monotonic() - started
 
     async def execute(
@@ -197,7 +205,7 @@ class _QuestionScheduler:
             peer_order=peers,
             key_alias=key_alias(model),
         )
-        if (reason := self.meter.stop_reason) is not None:
+        if not self.config.batch_api and (reason := self.meter.stop_reason) is not None:
             row.status, row.error = STATUS_SKIPPED_SPEND_CAP, reason
         elif skip_no_peers:
             row.status = STATUS_SKIPPED_NO_PEERS
@@ -208,6 +216,15 @@ class _QuestionScheduler:
         return row
 
     async def first_for_model(self, model: BenchModel) -> None:
+        if self.config.batch_api:
+            rows = await asyncio.gather(
+                *(
+                    self.execute(model, draw, STAGE_FIRST, first_messages(self.context.prompt))
+                    for draw in range(1, self.config.draws + 1)
+                )
+            )
+            self.first_rows.update({(model.label, draw): row for draw, row in enumerate(rows, 1)})
+            return
         for draw in range(1, self.config.draws + 1):
             self.first_rows[model.label, draw] = await self.execute(
                 model, draw, STAGE_FIRST, first_messages(self.context.prompt)

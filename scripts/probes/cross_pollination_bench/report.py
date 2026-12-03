@@ -43,15 +43,14 @@ CONTRASTS: tuple[tuple[str, str, str], ...] = (
 )
 
 
-def _token_stats(rows: list[BenchCallRow], model: BenchModel) -> dict[str, Any]:
+def _token_stats(rows: list[BenchCallRow], model: BenchModel, *, batch_api: bool = False) -> dict[str, Any]:
     prompt = sum(row.prompt_tokens for row in rows)
     cached = sum(row.cached_tokens for row in rows)
     writes = sum(row.cache_write_tokens for row in rows)
     billed = sum(row.cost_usd or 0.0 for row in rows)
-    uncached = sum(
-        (row.prompt_tokens * model.input_usd_per_m + row.completion_tokens * model.output_usd_per_m) / 1_000_000
-        for row in rows
-    )
+    input_price = model.batch_input_usd_per_m if batch_api else model.input_usd_per_m
+    output_price = model.batch_output_usd_per_m if batch_api else model.output_usd_per_m
+    uncached = sum((row.prompt_tokens * input_price + row.completion_tokens * output_price) / 1_000_000 for row in rows)
     return {
         "prompt_tokens": prompt,
         "cached_tokens": cached,
@@ -63,12 +62,17 @@ def _token_stats(rows: list[BenchCallRow], model: BenchModel) -> dict[str, Any]:
     }
 
 
-def cache_summary(rows: list[BenchCallRow], models: tuple[BenchModel, ...] | list[BenchModel]) -> dict[str, Any]:
+def cache_summary(
+    rows: list[BenchCallRow], models: tuple[BenchModel, ...] | list[BenchModel], *, batch_api: bool = False
+) -> dict[str, Any]:
     result = {}
     for model in models:
         replied = [row for row in rows if row.model == model.label and row.reply_text is not None]
         updates = [row for row in replied if row.stage in UPDATE_VARIANTS]
-        result[model.label] = {**_token_stats(replied, model), "updates": _token_stats(updates, model)}
+        result[model.label] = {
+            **_token_stats(replied, model, batch_api=batch_api),
+            "updates": _token_stats(updates, model, batch_api=batch_api),
+        }
     return result
 
 
@@ -118,7 +122,12 @@ def failure_counts(rows: list[BenchCallRow], manifest: Manifest) -> dict[str, An
     }
 
 
-def smoke_checks(rows: list[BenchCallRow], models: tuple[BenchModel, ...] | list[BenchModel]) -> list[dict[str, Any]]:
+def smoke_checks(
+    rows: list[BenchCallRow],
+    models: tuple[BenchModel, ...] | list[BenchModel],
+    *,
+    batch_api: bool = False,
+) -> list[dict[str, Any]]:
     checks: list[dict[str, Any]] = []
     by_call = {(row.question_id, row.model, row.draw, row.stage): row for row in rows}
     for model in models:
@@ -138,10 +147,13 @@ def smoke_checks(rows: list[BenchCallRow], models: tuple[BenchModel, ...] | list
                         "minimum": minimum,
                     }
                 )
+                input_price = model.batch_input_usd_per_m if batch_api else model.input_usd_per_m
+                output_price = model.batch_output_usd_per_m if batch_api else model.output_usd_per_m
+                cache_read_price = model.batch_cache_read_usd_per_m if batch_api else model.cache_read_usd_per_m
                 expected = (
-                    (row.prompt_tokens - row.cached_tokens) * model.input_usd_per_m
-                    + row.cached_tokens * model.cache_read_usd_per_m
-                    + row.completion_tokens * model.output_usd_per_m
+                    (row.prompt_tokens - row.cached_tokens) * input_price
+                    + row.cached_tokens * cache_read_price
+                    + row.completion_tokens * output_price
                 ) / 1_000_000
                 actual = row.cost_usd or 0.0
                 valid_cost = any(
@@ -288,8 +300,22 @@ def _spend_summary(rows: list[BenchCallRow]) -> dict[str, Any]:
     }
 
 
-def _smoke_summary(rows: list[BenchCallRow], manifest: Manifest, results: dict[str, Any]) -> None:
-    checks = smoke_checks(rows, BENCH_MODELS)
+def _run_uses_batch_api(run_meta: dict[str, Any]) -> bool:
+    models = run_meta.get("models", [])
+    if isinstance(models, list):
+        modes = {bool(model.get("batch_api", False)) for model in models if isinstance(model, dict)}
+        if len(modes) > 1:
+            raise ValueError("run metadata mixes sync and batch model calls")
+        if modes:
+            return modes.pop()
+    estimate = run_meta.get("estimate")
+    return bool(estimate.get("batch_api", False)) if isinstance(estimate, dict) else False
+
+
+def _smoke_summary(
+    rows: list[BenchCallRow], manifest: Manifest, results: dict[str, Any], *, batch_api: bool = False
+) -> None:
+    checks = smoke_checks(rows, BENCH_MODELS, batch_api=batch_api)
     results["smoke_checks"] = checks
     cost_per_call: dict[str, dict[str, float]] = {}
     for model in sorted({row.model for row in rows}):
@@ -315,6 +341,7 @@ def _smoke_summary(rows: list[BenchCallRow], manifest: Manifest, results: dict[s
 def build_results(
     rows: list[BenchCallRow], manifest: Manifest, run_meta: dict[str, Any], *, event_map: dict[int, str] | None = None
 ) -> dict[str, Any]:
+    batch_api = _run_uses_batch_api(run_meta)
     scores = aggregate_scores(rows, manifest)
     contrasts, paired = _contrast_tables(scores, manifest, rows, event_map)
     member_rows = member_paired_rows(rows, manifest, variant="peers_full", event_map=event_map)
@@ -334,14 +361,14 @@ def build_results(
         "corrections": correction_counts(rows),
         "production_proxy": production_proxy(scores, manifest),
         "per_question": _per_question_rows(scores, manifest),
-        "cache": cache_summary(rows, BENCH_MODELS),
+        "cache": cache_summary(rows, BENCH_MODELS, batch_api=batch_api),
         "spend": _spend_summary(rows),
         "paired_rows": paired,
     }
     result["spend"]["parser_usd"] = run_meta.get("parser_usd", 0.0)
     result["spend"]["measured_total_usd"] = run_meta.get("measured_usd", result["spend"]["measured_usd"])
     if run_meta.get("smoke"):
-        _smoke_summary(rows, manifest, result)
+        _smoke_summary(rows, manifest, result, batch_api=batch_api)
     return result
 
 

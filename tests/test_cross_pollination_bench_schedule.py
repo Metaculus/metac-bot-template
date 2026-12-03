@@ -11,7 +11,7 @@ import pytest
 
 from metaculus_bot import value_extraction
 from scripts.probes.bench_common.paid_call import EMPTY_REPLY_ERROR, SpendMeter
-from scripts.probes.cross_pollination_bench import schedule
+from scripts.probes.cross_pollination_bench import request, schedule
 from scripts.probes.cross_pollination_bench.manifest import build_contexts, build_manifest
 from scripts.probes.cross_pollination_bench.models import BENCH_MODELS
 from scripts.probes.cross_pollination_bench.request import message_sha256
@@ -71,6 +71,22 @@ def test_the_second_first_draw_starts_after_the_first_returns(setup_run):
         assert first[0][4] < first[1][3]
 
 
+def test_calls_expose_distinct_draw_and_stage_identity_without_changing_session(setup_run):
+    contexts, calls, parsers, _ = setup_run
+    identities = []
+    original = calls["haiku"]
+
+    async def capture(messages, session):
+        identities.append((request.bench_call_identity.get(), session))
+        return await original(messages, session)
+
+    calls["haiku"] = capture
+    run(contexts[101], calls, parsers)
+    assert ((101, "haiku", 1, "first"), "xpoll-101-haiku") in identities
+    assert ((101, "haiku", 2, "first"), "xpoll-101-haiku") in identities
+    assert ((101, "haiku", 1, "second_look"), "xpoll-101-haiku") in identities
+
+
 def test_updates_start_after_every_first_call_has_returned(setup_run):
     contexts, calls, parsers, events = setup_run
     run(contexts[101], calls, parsers)
@@ -122,6 +138,26 @@ def test_the_meter_stops_later_calls(setup_run):
     rows = run(contexts[101], calls, parsers, meter=SpendMeter(0))
     assert not events
     assert all(row.status == "skipped_spend_cap" for row in rows)
+
+
+def test_batch_calls_reach_coordinator_even_when_meter_is_at_cap(setup_run):
+    contexts, calls, parsers, events = setup_run
+    config = replace(SMOKE_RUN, batch_api=True)
+    run(contexts[101], calls, parsers, meter=SpendMeter(0), config=config)
+    assert events
+
+
+def test_batch_failed_update_is_returned_to_coordinator_on_resume(setup_run):
+    contexts, calls, parsers, events = setup_run
+    config = replace(SMOKE_RUN, batch_api=True)
+    rows = run(contexts[101], calls, parsers, config=config)
+    failed = next(row for row in rows if row.model == "haiku" and row.stage == "second_look")
+    saved = {call_key(row): row for row in rows}
+    saved[call_key(failed)] = replace(failed, status="api_error", reply_text=None, score=None, forecast=None)
+    events.clear()
+    run(contexts[101], calls, parsers, saved=saved, config=config)
+    assert len(events) == 1
+    assert events[0][0] == "haiku"
 
 
 def test_a_first_call_error_is_final_once_the_draw_has_updates(setup_run):
@@ -472,3 +508,33 @@ def test_fresh_fake_can_send_updates_from_saved_first_rows(setup_run):
     resumed = run(contexts[101], new_calls, parsers, saved=saved, config=SMOKE_RUN)
     assert len(resumed) == 12
     assert all(row.status == "scored" for row in resumed)
+
+
+def test_batch_mode_starts_both_independent_draws_before_waiting(setup_run):
+    contexts, calls, parsers, _ = setup_run
+    first_started = []
+    all_started = asyncio.Event()
+    original = calls["haiku"]
+
+    async def capture(messages, session):
+        first_started.append(request.bench_call_identity.get())
+        if len(first_started) == 2:
+            all_started.set()
+        await asyncio.wait_for(all_started.wait(), timeout=1)
+        return await original(messages, session)
+
+    async def exercise():
+        return await run_question(
+            contexts[101],
+            models=BENCH_MODELS[:1],
+            calls={"haiku": capture},
+            parsers=parsers,
+            saved={},
+            meter=SpendMeter(10),
+            config=schedule.RunConfig(2, (), 0, False, batch_api=True),
+            on_row=lambda row: None,
+        )
+
+    rows = asyncio.run(exercise())
+    assert len(rows) == 2
+    assert {identity[2] for identity in first_started} == {1, 2}

@@ -303,7 +303,7 @@ def test_smoke_cost_check_accepts_the_deepseek_double_price(tmp_path: Path, monk
 
 
 def test_smoke_restates_the_main_run_estimate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(report, "smoke_checks", lambda rows, models: [])
+    monkeypatch.setattr(report, "smoke_checks", lambda rows, models, *, batch_api=False: [])
     result, run_dir, _ = _run_smoke(tmp_path, monkeypatch, fixed_charge=True)
     assert result == 0
     results = json.loads((run_dir / "smoke" / "results.json").read_text())
@@ -345,3 +345,32 @@ def test_build_manifest_writes_a_run_dir_and_prints_the_selection(
     run_dirs = list((tmp_path / "outputs").glob("cross_pollination_bench_*"))
     assert len(run_dirs) == 1
     assert (run_dirs[0] / "manifest.json").exists()
+
+
+def test_batch_resume_can_recover_submitted_calls_above_new_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, _, run_dir = _fake_manifest(tmp_path)
+    (run_dir / "batches.jsonl").write_text("{}\n")
+    monkeypatch.setattr(estimate, "count_tokens", lambda model, prompt: 100)
+    invoked = []
+
+    async def fake_run(run):
+        invoked.append(True)
+        return 0
+
+    monkeypatch.setattr(cli, "run_bench", fake_run)
+    assert (
+        cli.main(
+            [
+                "--run-dir",
+                str(run_dir),
+                "--batch-api",
+                "--i-accept-spend",
+                "--max-spend-usd",
+                "0.000001",
+            ]
+        )
+        == 0
+    )
+    assert invoked == [True]
