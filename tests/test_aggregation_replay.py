@@ -123,6 +123,18 @@ class TestLoadRecords:
         assert record["resolution_parsed"] == 60.0
         assert record["source_tournament"] == "metaculus-cup-fall-2026"
 
+    def test_a_comment_less_stub_from_a_later_pull_does_not_replace_a_full_record(self, tmp_path: Path) -> None:
+        tagged = tmp_path / "perf_all_tagged.json"
+        pull = tmp_path / "perf_fall-futureeval-2026.json"
+        full = numeric_record(1) | {"comment_text": "# SUMMARY ..."}
+        stub = {key: full[key] for key in ("question_id", "post_id", "type", "resolution_parsed", "metaculus_scores")}
+        tagged.write_text(json.dumps([full]))
+        pull.write_text(json.dumps([stub, numeric_record(2) | {"comment_text": "# SUMMARY ..."}]))
+        records = {record["question_id"]: record for record in load_records([tagged, pull])}
+        assert records[1]["comment_text"] == full["comment_text"]
+        assert set(records[1]["per_model_numeric_percentiles"]) == {"low", "mid", "high"}
+        assert records[2]["source_tournament"] == "fall-futureeval-2026"
+
     def test_an_untagged_record_in_an_unrecognized_file_fails_loudly(self, tmp_path: Path) -> None:
         path = tmp_path / "records.json"
         path.write_text(json.dumps([{k: v for k, v in numeric_record(1).items() if k != "source_tournament"}]))

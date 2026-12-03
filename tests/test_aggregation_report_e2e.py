@@ -158,7 +158,7 @@ def _assert_common_report_contract(
 @pytest.mark.asyncio
 @pytest.mark.e2e
 @pytest.mark.timeout(20)
-async def test_numeric_two_report_fanout_produces_exact_pointwise_median_report(
+async def test_numeric_two_report_fanout_produces_exact_pointwise_mean_report(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     question = make_real_numeric_question(
@@ -205,21 +205,18 @@ async def test_numeric_two_report_fanout_produces_exact_pointwise_median_report(
     report = reports[0]
     assert isinstance(report, NumericReport)
     actual_cdf = [point.percentile for point in report.prediction.get_cdf()]
-    expected_cdf = [statistics.median(values) for values in zip(*member_cdfs.values(), strict=True)]
+    # Production pools CDF questions by the pointwise mean of all members, across both reports.
+    expected_cdf = [statistics.mean(values) for values in zip(*member_cdfs.values(), strict=True)]
     assert actual_cdf == pytest.approx(expected_cdf, abs=1e-12)
     assert len(actual_cdf) == PCHIP_CDF_POINTS
     midpoint = PCHIP_CDF_POINTS // 2
-    mean_at_midpoint = statistics.mean(cdf[midpoint] for cdf in member_cdfs.values())
-    report_one_median = statistics.median(
-        cdf[midpoint] for key, cdf in member_cdfs.items() if key[0] == _REPORT_NAMES[0]
-    )
-    report_two_median = statistics.median(
-        cdf[midpoint] for key, cdf in member_cdfs.items() if key[0] == _REPORT_NAMES[1]
-    )
-    assert actual_cdf[midpoint] != pytest.approx(mean_at_midpoint)
+    median_at_midpoint = statistics.median(cdf[midpoint] for cdf in member_cdfs.values())
+    report_one_mean = statistics.mean(cdf[midpoint] for key, cdf in member_cdfs.items() if key[0] == _REPORT_NAMES[0])
+    report_two_mean = statistics.mean(cdf[midpoint] for key, cdf in member_cdfs.items() if key[0] == _REPORT_NAMES[1])
+    assert actual_cdf[midpoint] != pytest.approx(median_at_midpoint)
     assert actual_cdf[midpoint] != pytest.approx(0.5)
-    assert actual_cdf[midpoint] != pytest.approx(report_one_median)
-    assert actual_cdf[midpoint] != pytest.approx(report_two_median)
+    assert actual_cdf[midpoint] != pytest.approx(report_one_mean)
+    assert actual_cdf[midpoint] != pytest.approx(report_two_mean)
     _assert_common_report_contract(bot, report, _NUMERIC_QID, expected_skip_reason="spread_below_threshold")
 
 

@@ -58,7 +58,7 @@ FAMILY_ARMS: dict[str, tuple[str, ...]] = {
     "multiple_choice": (BASE_ARM, "mean"),
 }
 MIN_MEMBERS = 3
-FOUR_MEMBERS = 4
+FOUR_MEMBER_SUBERA = "fall_four_member"
 MIN_ROWS_FOR_PAIRED_FIT = 20
 WORST_SHARE = 0.10
 WORST_QUESTIONS_SHOWN = 10
@@ -79,14 +79,17 @@ class FitOptions:
 
 
 def load_records(paths: list[Path]) -> list[dict[str, Any]]:
-    """Every record in ``paths``, the last file winning on a repeated question id.
+    """Every record in ``paths``, a later file winning on a repeated question id.
 
-    A record keeps its own ``source_tournament`` (a tagged round file carries one); a round pull
-    has none and takes the tournament slug from its ``perf_<slug>.json`` file name.
+    A record without the bot's comment never replaces one that has it: an incremental round pull
+    returns a stub (scores, no comment) for a question an earlier round already holds, and the
+    members are recovered from that comment. A record keeps its own ``source_tournament`` (a
+    tagged round file carries one); a round pull takes the slug from its ``perf_<slug>.json`` name.
     """
     if not paths:
         raise ValueError("at least one records file is required")
     by_question: dict[str, dict[str, Any]] = {}
+    stubs_kept_out = 0
     for path in paths:
         name_match = PERF_FILE.match(path.name)
         for record in load_dataset(str(path)):
@@ -95,7 +98,15 @@ def load_records(paths: list[Path]) -> list[dict[str, Any]]:
                 if name_match is None:
                     raise ValueError(f"{path} has a record with no source_tournament and is not named perf_<slug>.json")
                 tagged["source_tournament"] = name_match["tournament"]
-            by_question[str(tagged["question_id"])] = tagged
+            question_id = str(tagged["question_id"])
+            earlier = by_question.get(question_id)
+            if earlier is not None and earlier.get("comment_text") and not tagged.get("comment_text"):
+                stubs_kept_out += 1
+                continue
+            by_question[question_id] = tagged
+    logger.info(
+        "Loaded %d questions; %d comment-less stubs did not replace an earlier record", len(by_question), stubs_kept_out
+    )
     return list(by_question.values())
 
 
@@ -172,7 +183,7 @@ def _question_row(record: dict[str, Any], members: dict[str, Any]) -> dict[str, 
         "type": record["type"],
         "family": family,
         "tournament": record["source_tournament"],
-        "research_source_class": record.get("research_source_class") or "unknown",
+        "research_source_class": record.get("research_source_class") or "not_recorded",
         "era": era_of(record),
         "fine_subera": triple_subera_fine_of(record),
         "n_members": len(models),
@@ -234,7 +245,7 @@ def summarize(rows: list[dict[str, Any]], exclusions: dict[str, int], fit_option
         cuts = {
             "all": group_rows,
             "triple_era": [row for row in group_rows if row["era"] == TRIPLE_ERA],
-            "four_members": [row for row in group_rows if row["n_members"] == FOUR_MEMBERS],
+            "four_member_roster": [row for row in group_rows if row["fine_subera"] == FOUR_MEMBER_SUBERA],
         }
         sections[f"{source_class} / {family}"] = {
             cut: _cut_summary(cut_rows, arms, family, fit_options) for cut, cut_rows in cuts.items() if cut_rows
