@@ -4,6 +4,7 @@ title: 'Prompt trim: add-back arm for the generic binary steps'
 status: To Do
 assignee: []
 created_date: '2026-12-02 23:55'
+updated_date: '2026-12-03 06:06'
 labels:
   - prompt
   - analysis
@@ -17,3 +18,9 @@ ordinal: 55000
 <!-- SECTION:DESCRIPTION:BEGIN -->
 Follow-up to backlog task-52 (operator: try eventually). The trimmed prompt lost about 1 spot-peer point vs production over 234 questions x 3 cheap models, mostly on binary in the July-August batches. Test one extra arm: trimmed prompt plus the count-process rule plus the generic binary steps it dropped (resolution decomposition and conjunctive clause pricing, anchor on your math, explicit base-rate statement), one draw per model on the same 234 questions, own run directory. About 2.80 USD at sync prices, about half with the batch API. If it closes most of the gap, those steps are what earn the point.
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-03, operator: the arm is the trimmed prompt plus the four incident rules the trim dropped (count-process rule, anchor on your math, conjunctive clause pricing, resolution decomposition) as standalone rules, still without the analysis template, persona and generic best-practice text; the explicit base-rate step is dropped as generic. About 2.50 USD at batch prices for DeepSeek, GLM and Haiku on 234 questions plus Sonnet on 60. Proposed decision rule: adopt if the pooled loss is under 1 point and the MC loss is gone, then confirm on December questions. Waits on task-56 (P0) and runs on the unified framework.
+<!-- SECTION:NOTES:END -->
