@@ -36,7 +36,7 @@ Student-t paired fit (questions nested in tournaments), strict sampler gate pass
 - The 50/50 median-mean blend lands between the two on every measure (triple era posterior +0.8 [-2.0, +3.7]): rejected.
 - Binary, artifact, triple era (n=74): -0.06 per question; posterior +0.6 [-2.4, +3.9], P 0.68. Multiple choice,
   artifact, triple era (n=40): +0.56; posterior -0.3 [-3.9, +3.3], P 0.40. Both ties, so both stay on the median.
-- The current four-member roster has one resolved numeric question so far: no read yet.
+- The current four-member roster (sub-era fall_four_member) has no resolved numeric question in the replay yet: no read.
 
 ## Consequences
 
