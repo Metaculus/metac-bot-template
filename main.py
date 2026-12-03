@@ -40,6 +40,7 @@ from forecasting_tools import (
     clean_indents,
     structure_output,
 )
+from integrations.keenable_searcher import KeenableSearcher
 
 dotenv.load_dotenv()
 logger = logging.getLogger(__name__)
@@ -156,6 +157,8 @@ class FallTemplateBot2026(ForecastBot):
                     use_advanced_filters=False,
                 )
                 research = await searcher.invoke(prompt)
+            elif researcher == "keenable":
+                research = await KeenableSearcher().invoke(question.question_text)
             elif not researcher or researcher == "None" or researcher == "no_research":
                 research = ""
             else:

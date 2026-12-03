@@ -53,6 +53,13 @@ Two extras ship with this template:
 - **[.github/workflows/review_bot.yaml](../.github/workflows/review_bot.yaml)** runs the review weekly and attaches `review.json` and `review.md` to the run. It needs only `METACULUS_TOKEN`. It is off by default: set the repository variable `REVIEW_BOT_ENABLED` to `true` to turn it on (Settings → Secrets and variables → Actions → Variables).
 - **[.claude/skills/review-bot/SKILL.md](../.claude/skills/review-bot/SKILL.md)** drives the whole loop with Claude Code and writes up what it finds. Ask it to review how the bot did on a tournament.
 
+### Keenable
+
+**[keenable_searcher.py](keenable_searcher.py)** - Uses [Keenable](https://docs.keenable.ai) web search as the bot's researcher. It searches the question text and passes the top results (title, URL, snippet) to the forecaster. Nothing extra to install.
+
+1. In `main.py`, pass `llms={"researcher": "keenable"}` to `FallTemplateBot2026(...)` near the bottom (or change the `"researcher"` line if you already set `llms`). Other models keep their defaults.
+2. Optional: add a `KEENABLE_API_KEY` to your `.env` or repository secrets. Without a key, everyone on the same IP address shares a limit of 1,000 requests per hour, so a key is recommended for a bot that runs on a schedule. Keys are free up to 100,000 requests a month (see [Keenable's docs](https://docs.keenable.ai/rate-limits)). Setting the key alone does not switch the researcher.
+
 ## Add your own
 
-Have a tool or SDK that could help with forecasting? Add it here and open a PR!
+Have a tool or SDK that could help with forecasting? Add it here, add a line to the list in the [main README](../README.md#integrations), and open a PR!
