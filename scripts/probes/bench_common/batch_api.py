@@ -28,6 +28,13 @@ POLL_INTERVAL_SECONDS = 60.0
 QUIET_PERIOD_SECONDS = 0.1
 RATE_LIMIT_BACKOFF_SECONDS = 1.0
 MAX_RATE_LIMIT_RETRIES = 5
+# OpenRouter can answer 404 for a batch it accepted moments earlier.
+NOT_FOUND_BACKOFF_SECONDS = 5.0
+MAX_NOT_FOUND_RETRIES = 6
+# Polling can last the whole 24 h completion window, so lookups ride out network blips and 5xx answers.
+LOOKUP_RETRY_BACKOFF_SECONDS = 5.0
+MAX_LOOKUP_RETRIES = 8
+HTTP_TIMEOUT = httpx.Timeout(300.0, connect=30.0)
 BATCH_ENDPOINT = "https://openrouter.ai/api/v1/batches"
 TERMINAL_STATUSES = frozenset({"completed", "failed", "expired", "cancelled"})
 logger = logging.getLogger(__name__)
@@ -50,7 +57,7 @@ class BatchRejected(BatchError):
 class BatchClient:
     def __init__(self, api_key: str, client: httpx.AsyncClient | None = None) -> None:
         self.api_key = api_key
-        self.client = client or httpx.AsyncClient()
+        self.client = client or httpx.AsyncClient(timeout=HTTP_TIMEOUT)
 
     async def _request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
         for attempt in range(MAX_RATE_LIMIT_RETRIES + 1):
@@ -81,8 +88,28 @@ class BatchClient:
             raise BatchError(f"batch submission returned {response.status_code}: {response.text}")
         return response.json()
 
+    async def _lookup(self, url: str, **kwargs: Any) -> httpx.Response:
+        for attempt in range(MAX_LOOKUP_RETRIES + 1):
+            try:
+                response = await self._request("GET", url, **kwargs)
+            except httpx.TransportError:
+                if attempt == MAX_LOOKUP_RETRIES:
+                    raise
+                logger.warning("Batch lookup network error; retrying", exc_info=True)
+            else:
+                if response.status_code < 500 or attempt == MAX_LOOKUP_RETRIES:
+                    return response
+                logger.warning("Batch lookup returned %s; retrying", response.status_code)
+            await asyncio.sleep(LOOKUP_RETRY_BACKOFF_SECONDS * 2**attempt)
+        raise AssertionError("unreachable")
+
     async def get(self, batch_id: str) -> dict[str, Any]:
-        response = await self._request("GET", f"{BATCH_ENDPOINT}/{batch_id}")
+        response = await self._lookup(f"{BATCH_ENDPOINT}/{batch_id}")
+        for attempt in range(MAX_NOT_FOUND_RETRIES):
+            if response.status_code != 404:
+                break
+            await asyncio.sleep(NOT_FOUND_BACKOFF_SECONDS * (attempt + 1))
+            response = await self._lookup(f"{BATCH_ENDPOINT}/{batch_id}")
         if response.status_code != 200:
             raise BatchError(f"batch lookup returned {response.status_code}: {response.text}")
         return response.json()
@@ -94,7 +121,7 @@ class BatchClient:
             params: dict[str, Any] = {"limit": 500}
             if cursor is not None:
                 params["cursor"] = cursor
-            response = await self._request("GET", f"{BATCH_ENDPOINT}/{batch_id}/results", params=params)
+            response = await self._lookup(f"{BATCH_ENDPOINT}/{batch_id}/results", params=params)
             if response.status_code == 409:
                 raise BatchNotReady("batch results are not ready")
             if response.status_code != 200:

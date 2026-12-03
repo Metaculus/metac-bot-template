@@ -15,6 +15,12 @@ from scripts.probes.cross_pollination_bench.models import BENCH_MODELS
 from scripts.probes.cross_pollination_bench.request import BenchReply, bench_call_identity, first_messages
 
 
+@pytest.fixture(autouse=True)
+def no_lookup_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(batch_api, "NOT_FOUND_BACKOFF_SECONDS", 0.0)
+    monkeypatch.setattr(batch_api, "LOOKUP_RETRY_BACKOFF_SECONDS", 0.0)
+
+
 class FakeBatchServer:
     def __init__(self) -> None:
         self.requests: list[httpx.Request] = []
@@ -26,6 +32,8 @@ class FakeBatchServer:
         self.item_cost = False
         self.bad_items = False
         self.polls: dict[str, int] = {}
+        self.not_found_lookups = 0
+        self.transient_lookups = 0
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -41,6 +49,9 @@ class FakeBatchServer:
             self.batches[batch_id] = payload
             return httpx.Response(202, json={"id": batch_id, "status": "validating"})
         batch_id = request.url.path.split("/")[-2 if request.url.path.endswith("/results") else -1]
+        if self.transient_lookups:
+            self.transient_lookups -= 1
+            raise httpx.ConnectTimeout("simulated network blip")
         if self.fail_get:
             raise httpx.ReadError("simulated interruption")
         payload = self.batches[batch_id]
@@ -78,6 +89,9 @@ class FakeBatchServer:
                     "next_cursor": str(offset + 1),
                 },
             )
+        if self.not_found_lookups:
+            self.not_found_lookups -= 1
+            return httpx.Response(404, json={"error": {"code": 404, "message": f"Batch job {batch_id} not found."}})
         if self.failed_batch:
             return httpx.Response(
                 200, json={"id": batch_id, "status": "failed", "error": {"message": "failed upstream"}}
@@ -142,6 +156,27 @@ async def test_rate_limit_is_retried(tmp_path: Path) -> None:
     batch = coordinator(tmp_path, server)
     assert (await invoke(batch, 1)).reply.text == "session-1"
     assert len([request for request in server.requests if request.method == "POST"]) == 2
+
+
+async def test_lookup_right_after_submit_tolerates_not_found(tmp_path: Path) -> None:
+    server = FakeBatchServer()
+    server.not_found_lookups = 2
+    assert (await invoke(coordinator(tmp_path, server), 1)).reply.text == "session-1"
+    assert len([request for request in server.requests if request.method == "POST"]) == 1
+
+
+async def test_lookup_that_stays_not_found_raises(tmp_path: Path) -> None:
+    server = FakeBatchServer()
+    server.not_found_lookups = batch_api.MAX_NOT_FOUND_RETRIES + 1
+    with pytest.raises(BatchError, match="404"):
+        await invoke(coordinator(tmp_path, server), 1)
+
+
+async def test_network_blips_while_polling_are_retried(tmp_path: Path) -> None:
+    server = FakeBatchServer()
+    server.transient_lookups = batch_api.MAX_LOOKUP_RETRIES
+    assert (await invoke(coordinator(tmp_path, server), 1)).reply.text == "session-1"
+    assert len([request for request in server.requests if request.method == "POST"]) == 1
 
 
 async def test_resume_recovers_submitted_batch(tmp_path: Path) -> None:
