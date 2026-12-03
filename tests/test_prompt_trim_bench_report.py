@@ -163,6 +163,21 @@ class TestPromptTrimReport:
             item["reason"] for item in results["ensemble"]["excluded"] if item["question_id"] == 101
         )
 
+    def test_ensemble_token_means_skip_questions_with_a_missing_member(self, manifest: Manifest) -> None:
+        models = ("deepseek", "glm")
+        current = [
+            row(101, "binary", draw, 0.3, model=model, completion_tokens=100) for model in models for draw in (1, 2)
+        ]
+        trimmed = [
+            *(row(101, "binary", 1, 0.3, model=model, completion_tokens=50) for model in models),
+            row(105, "binary", 1, 0.3, model="deepseek", completion_tokens=50),
+        ]
+        results = build_results(manifest=manifest, current_rows=current, trimmed_rows=trimmed, models=list(models))
+        cost = results["ensemble"]["cost"]
+        assert cost["current"]["completion_tokens"]["mean"] == pytest.approx(200)
+        assert cost["trimmed"]["completion_tokens"]["mean"] == pytest.approx(100)
+        assert cost["trimmed"]["n_calls"] == 1
+
     def test_build_results_lists_excluded_questions_and_calculates_binary_metrics(self, manifest: Manifest) -> None:
         current = [row(101, "binary", 1, 0.2), row(101, "binary", 2, 0.4)]
         trimmed = [row(101, "binary", 1, 0.6), row(105, "binary", 1, 0.7)]

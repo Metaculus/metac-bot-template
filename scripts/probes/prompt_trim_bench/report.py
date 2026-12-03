@@ -33,6 +33,7 @@ from scripts.probes.cross_pollination_bench.rows import STAGE_FIRST, BenchCallRo
 logger = logging.getLogger(__name__)
 BOOTSTRAP_RESAMPLES = 5_000
 MAX_INLINE_LIST = 12
+ENSEMBLE_MISSING_STATUS = "missing_or_unscored"
 
 
 def first_rows(rows: Sequence[BenchCallRow], models: Sequence[str]) -> dict[str, dict[int, dict[int, BenchCallRow]]]:
@@ -78,6 +79,8 @@ def _mean_median(values: Sequence[float]) -> dict[str, float | int | None]:
 
 
 def _cost_summary(rows: Sequence[BenchCallRow]) -> dict[str, Any]:
+    # A question the ensemble lacks a member for made no ensemble call; counting it as zero tokens dilutes the means.
+    rows = [row for row in rows if row.status != ENSEMBLE_MISSING_STATUS]
     result: dict[str, Any] = {"n_calls": len(rows)}
     for field in ("prompt_tokens", "completion_tokens", "reasoning_tokens", "elapsed_s"):
         values = [float(getattr(row, field)) for row in rows]
@@ -731,7 +734,7 @@ def _ensemble_row(*, entry: ManifestQuestion, draw: int, rows: Sequence[BenchCal
             model="ensemble_mean",
             draw=draw,
             stage=STAGE_FIRST,
-            status="missing_or_unscored",
+            status=ENSEMBLE_MISSING_STATUS,
             prompt_sha256="ensemble_mean",
             rung="aggregate",
             error=f"missing or unscored models: {', '.join(missing)}",
