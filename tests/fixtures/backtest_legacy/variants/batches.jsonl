@@ -1,0 +1,4 @@
+{"event": "intent", "intent_id": "intent-1", "model_label": "deepseek", "custom_ids": ["call-1"], "estimate": 0.01}
+{"event": "rejected", "intent_id": "intent-2", "model_label": "deepseek"}
+{"event": "failed", "batch_id": "batch-failed", "model_label": "deepseek", "error": "upstream failure"}
+{"event": "completed", "batch_id": "batch-complete", "model_label": "deepseek", "custom_ids": ["call-2"], "cost": 0.02}
