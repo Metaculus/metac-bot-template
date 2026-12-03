@@ -404,6 +404,35 @@ def test_sonnet_can_be_added_to_existing_current_and_trimmed_runs(
     assert fake_models["sonnet"].counter == 3 * len(question_ids)
 
 
+def _strip_batch_api_metadata(run_dir: Path) -> None:
+    run_path = run_dir / "run.json"
+    run = json.loads(run_path.read_text(encoding="utf-8"))
+    for metadata in run["prompt_trim_models"].values():
+        del metadata["batch_api"]
+    run_path.write_text(json.dumps(run), encoding="utf-8")
+
+
+def test_a_model_can_be_added_to_runs_saved_before_batch_support(
+    tmp_path: Path, fake_models: dict[str, FakeBenchModel], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_models["sonnet"] = FakeBenchModel("sonnet")
+    monkeypatch.setattr(cli, "split_key_environment", object)
+    cross_dir, question_ids = _cross_pollination_dir(tmp_path)
+    (cross_dir / "calls.jsonl").unlink()
+    trimmed_dir = tmp_path / "trimmed"
+    current = ["--cross-pollination-run-dir", str(cross_dir), "--current-arm", "--i-accept-spend"]
+    trimmed = ["--cross-pollination-run-dir", str(cross_dir), "--run-dir", str(trimmed_dir), "--i-accept-spend"]
+    assert cli.main(current) == 0
+    assert cli.main(trimmed) == 0
+    _strip_batch_api_metadata(cross_dir)
+    _strip_batch_api_metadata(trimmed_dir)
+    assert cli.main([*current, "--models", "sonnet"]) == 0
+    assert cli.main([*trimmed, "--models", "sonnet"]) == 0
+    saved = json.loads((trimmed_dir / "run.json").read_text(encoding="utf-8"))["prompt_trim_models"]
+    assert {label: metadata["batch_api"] for label, metadata in saved.items()} == dict.fromkeys(saved, False)
+    assert fake_models["sonnet"].counter == 3 * len(question_ids)
+
+
 def test_duplicate_models_are_rejected() -> None:
     with pytest.raises(SystemExit):
         cli.parse_args(["--cross-pollination-run-dir", "run", "--models", "deepseek", "deepseek"])

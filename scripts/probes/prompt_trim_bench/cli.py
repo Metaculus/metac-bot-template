@@ -289,7 +289,9 @@ def _saved_prompt_trim_models(run_dir: Path) -> dict[str, dict[str, Any]]:
     path = run_dir / "run.json"
     if not path.exists():
         return {}
-    return json.loads(path.read_text(encoding="utf-8")).get("prompt_trim_models") or {}
+    saved = json.loads(path.read_text(encoding="utf-8")).get("prompt_trim_models") or {}
+    # Metadata saved before batch support has no batch_api field; those runs were sync.
+    return {label: {"batch_api": False} | metadata for label, metadata in saved.items()}
 
 
 def _keys(models: Sequence[BenchModel]) -> BenchKeys:
