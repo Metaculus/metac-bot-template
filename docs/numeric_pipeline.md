@@ -715,8 +715,8 @@ the median and 0.3308 each under the pool: expected Series 1 score `50 * ln(p / 
 agree. The pool never gives a bin less than a third of the mass any member put there.
 `aggregation_pipeline._numeric_combine_strategy` returns MEAN when `elicit_per_bin` holds for
 the question's numeric view and the configured strategy otherwise; production no longer reaches it, since its base
-combine pools every CDF question by MEAN, so the rule matters only under an explicit MEDIAN strategy. The `NUMERIC_AGGREGATE` marker's trailing `method=` records which rule ran: `mean` (pooled
-per-bin members), `median`, `stacked` or `single`; `unrecorded` means the aggregation never
+combine pools every CDF question by MEAN, so the rule matters only under an explicit MEDIAN strategy. The `NUMERIC_AGGREGATE` marker's trailing `method=` records which rule ran: `mean` (the
+production rule for every CDF question since December 2026, and per-bin members on any strategy), `median`, `stacked` or `single`; `unrecorded` means the aggregation never
 recorded a method and is a bug signal.
 
 ## Step 10: the numeric spread metric

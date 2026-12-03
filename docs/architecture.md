@@ -466,7 +466,7 @@ The default strategy is `CONDITIONAL_STACKING` (set in `cli.py`'s `main`). Conce
   believed bin at least a third of its mass. Since December 2026 production pools percentile
   members by the MEAN too, on both platforms (backlog decision-40 "Pointwise mean of CDFs for numeric
   and discrete"); the per-bin rule still matters under an explicit MEDIAN strategy. On every numeric, discrete or date question the `NUMERIC_AGGREGATE` marker's
-  `method=` records which rule ran: `mean` (pooled per-bin members), `median`, `stacked` or
+  `method=` records which rule ran: `mean` (production's rule for every CDF question since December 2026, and per-bin members on any strategy), `median`, `stacked` or
   `single`; `unrecorded` means the aggregation never recorded a method and is a bug signal.
 - **The Mantic tail floor, last of all**: whichever path produced the aggregate, a Mantic
   numeric, discrete or date distribution then passes through `floor_published_tails`

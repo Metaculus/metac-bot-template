@@ -30,6 +30,15 @@ Student-t paired fit (questions nested in tournaments), strict sampler gate pass
 - Numeric family, artifact class, triple era (n=68): mean change +3.3 per question; posterior +1.4 [-2.4, +5.3],
   P(better) 0.81. Worst-decile mean score -88.8 to -61.0; minimum -220.0 to -104.5. By where the outcome fell under the
   median: outside the range +102.5 summed (17), upper tail +150.1 (5), lower tail +10.6 (3), centre -37.7 (43).
+- The same cut without Lake Mead (n=67): +1.5 per question; worst-decile mean -61.1 to -49.5; minimum -106.8 to
+  -104.5. Upper-tail gains drop from +150.1 to +23.7 summed; the out-of-range and centre rows are unchanged.
+- Tail floor caveat: the replay pins open tails at the 1% grid floor, but production has lifted Metaculus open tails to
+  2% since 2026-11-25 (`floor_published_tails`). Flooring both rules' out-of-range probabilities at 2% cuts the
+  triple-era out-of-range gain from +102.5 to +51.7 summed (two questions go from +15.9 and +15.8 to about +0 and
+  +2.5), so roughly half of that row would not recur under today's config.
+- On the 104 artifact questions the 2026-11-24 replay also scored, the per-question changes agree within one point for
+  95% of them (mean +0.19 then, +0.28 now); the headline moved because of the 27 newer artifact questions, Lake Mead
+  among them.
 - Numeric family, artifact class, all eras (n=131): +1.9 per question; posterior +1.4 [-2.1, +5.3], P 0.83.
 - Numeric family, no recorded research class (pre-flip, five or six members, n=190): +2.9; posterior +0.6 [-2.8, +4.7],
   P 0.67; worst decile -67.1 to -47.8.
