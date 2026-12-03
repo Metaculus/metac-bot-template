@@ -32,4 +32,4 @@ Area labels: research, numeric, aggregation, roster, prompts, ops, mantic, predi
 - Read `backlog task list --plain` and `backlog decision list --plain` before proposing work. `backlog task <id> --plain` and `backlog search <query> --plain` show details.
 - Check the decisions before re-proposing anything: a rejected idea returns only with new evidence, and the decision text says what that evidence is.
 - New levers and parked ideas are tasks (`backlog task create`), with the receipt path, date and numbers in the description. New rejections are decisions (`backlog decision create "<title>" -s rejected`) with the same receipts. Do not rename or delete a decision; add a new one that supersedes it.
-- `.backlog/` is gitignored on purpose (internal notes, like `scratch*/`), so code and docs cite items by id and quoted title, for example `backlog task-17 "Gap-fill v2 driver on gpt-6-luna"`.
+- `.backlog/` is tracked in git (unlike `scratch*/`): commit task and decision changes by path with the work they belong to. Code and docs cite items by id and quoted title, for example `backlog task-17 "Gap-fill v2 driver on gpt-6-luna"`.
