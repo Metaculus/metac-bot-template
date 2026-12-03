@@ -314,6 +314,20 @@ def test_saved_rows_preserve_failed_first_calls_for_draws_with_updates(setup_run
     assert not events
 
 
+def test_a_failed_first_call_stays_retryable_for_a_model_outside_the_update_rounds():
+    rows = [
+        BenchCallRow(101, "binary", "deepseek", 1, "peers_full", "scored", "a", peer_order=["glm"]),
+        BenchCallRow(102, "binary", "haiku", 2, "second_look", "scored", "e"),
+        BenchCallRow(101, "binary", "haiku", 1, "first", "api_error", "b"),
+        BenchCallRow(101, "binary", "deepseek", 1, "first", "api_error", "c"),
+        BenchCallRow(101, "binary", "sonnet", 1, "first", "api_error", "d"),
+    ]
+    saved = saved_replies(rows)
+    assert (101, "haiku", 1, "first") in saved
+    assert (101, "deepseek", 1, "first") in saved
+    assert (101, "sonnet", 1, "first") not in saved
+
+
 def test_peers_come_from_the_same_draw_under_neutral_labels(setup_run):
     contexts, calls, parsers, events = setup_run
     rows = run(contexts[101], calls, parsers)

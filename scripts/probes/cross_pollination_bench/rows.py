@@ -92,6 +92,8 @@ def saved_replies(rows: list[BenchCallRow]) -> dict[CallKey, BenchCallRow]:
         for row in latest.values()
         if row.stage != STAGE_FIRST and row.status not in never_sent_statuses
     }
+    # Only models in the update rounds share a draw's peer set; a model added later for first calls alone stays retryable.
+    update_round_models = {row.model for row in latest.values() if row.stage != STAGE_FIRST}
     # A reply row with no text predates the empty-reply guard and was scored from nothing, so it is sent again.
     return {
         key: row
@@ -102,5 +104,6 @@ def saved_replies(rows: list[BenchCallRow]) -> dict[CallKey, BenchCallRow]:
             row.stage == STAGE_FIRST
             and row.status in {STATUS_API_ERROR, STATUS_SKIPPED_SPEND_CAP}
             and (row.question_id, row.draw) in frozen_draws
+            and row.model in update_round_models
         )
     }
