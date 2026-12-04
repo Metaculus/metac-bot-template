@@ -120,6 +120,10 @@ class TestAnalysisReport:
         meta = {"arms": {"production_prompt": {"draws": 1, "models": {"a": {}, "b": {}}}}}
         result = analyze([AnalysisRun(path.parent, manifest, rows, meta)], min_size=2, max_size=2)
         assert len(result["members"]) == 2
+        matrix = result["correlation_matrices"]
+        assert matrix["members"] == [("production_prompt", "a"), ("production_prompt", "b")]
+        assert matrix["binary_questions"] == [[1, 1], [1, 1]]
+        assert matrix["pearson"] == [[None, None], [None, None]]
         assert result["ensembles"][0]["members"] == [("production_prompt", "a"), ("production_prompt", "b")]
         assert result["ensembles"][0]["questions"] == 1
         assert len(result["leave_one_out"]) == 2

@@ -72,6 +72,7 @@ def analyze(
         "unmatched_tokens": unmatched,
         "members": summaries,
         "correlations": [{"left": left, "right": right, **value} for (left, right), value in matrices.items()],
+        "correlation_matrices": _correlation_matrices(members, matrices),
         "ensembles": candidates[:top],
         "all_members": all_members,
         "per_type": per_type,
@@ -118,3 +119,14 @@ def _leave_one_out(member: tuple, result: dict, all_members: dict) -> dict:
 def _subset_cost(subset: tuple, summaries: list[dict[str, Any]]) -> float | None:
     costs = [item["mean_cost_per_question"] for item in summaries if (item["arm"], item["model"]) in subset]
     return None if any(value is None for value in costs) else sum(costs)
+
+
+def _correlation_matrices(members: list[tuple[str, str]], pairs: dict) -> dict[str, Any]:
+    fields = next(iter(pairs.values())).keys()
+    return {
+        "members": members,
+        **{
+            field: [[pairs[tuple(sorted((left, right)))][field] for right in members] for left in members]
+            for field in fields
+        },
+    }
