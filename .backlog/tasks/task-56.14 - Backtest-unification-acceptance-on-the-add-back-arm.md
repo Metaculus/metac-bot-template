@@ -1,9 +1,10 @@
 ---
 id: TASK-56.14
 title: 'Backtest unification: acceptance on the add-back arm'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-03 06:55'
+updated_date: '2026-12-04 06:14'
 labels:
   - backtest
   - code-quality
@@ -25,6 +26,6 @@ Plan: scratch_docs_and_planning/backtest_unification_plan_2026-12-03.md, "Task 1
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 The arm lands with no change to shared harness code
-- [ ] #2 make backtest plan on the converted first-58 directory prints 174 calls and no production-prompt calls
+- [x] #2 make backtest plan on the converted first-58 directory prints 174 calls and no production-prompt calls
 - [ ] #3 No paid call is made without the operator approving that exact command and cost
 <!-- AC:END -->

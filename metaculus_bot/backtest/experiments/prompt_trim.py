@@ -66,6 +66,18 @@ OUTCOME_TYPE_START = "(9) Outcome type:"
 UNITS_CHECK_START = "- Units: what are the units"
 
 
+STANDALONE_RESOLUTION_DECOMPOSITION_RULE = production_prompts._RESOLUTION_DECOMPOSITION_RULE.replace(
+    "0b) ", ""
+).replace("in step 5b, ", "")
+STANDALONE_CONJUNCTIVE_PRICING_RULE = (
+    production_prompts._CONJUNCTIVE_PRICING_RULE.replace("5b) ", "")
+    .replace(" in 0b", "")
+    .replace(" from 0b", "")
+    .replace(" in step 6", "")
+    .replace("step-2 ", "")
+)
+
+
 def _block(constant: str) -> str:
     return textwrap.dedent(constant).strip()
 
@@ -141,7 +153,7 @@ def _continuous_rules(template: str) -> list[str]:
     return rules
 
 
-def trimmed_prompt(question: MetaculusQuestion, research: str) -> str:
+def trimmed_prompt(question: MetaculusQuestion, research: str, *, incident_rules: bool = False) -> str:
     """The trimmed prompt for this question type over ``research``."""
     head, template, output_format = _split_production(render_prompt(question, research))
     closing = [RATIONALE_INSTRUCTION]
@@ -154,6 +166,12 @@ def trimmed_prompt(question: MetaculusQuestion, research: str) -> str:
         rules = _continuous_rules(template)
     else:
         raise TypeError(f"no trimmed prompt for {type(question).__name__}")
+    if incident_rules:
+        rules.extend([_block(production_prompts._COUNT_PROCESS_RULE), _block(production_prompts._ANCHOR_MATH_RULE)])
+        if isinstance(question, BinaryQuestion):
+            rules.extend(
+                [_block(STANDALONE_RESOLUTION_DECOMPOSITION_RULE), _block(STANDALONE_CONJUNCTIVE_PRICING_RULE)]
+            )
     rules_section = "\n".join([RULES_HEADER, *rules])
     return "\n\n".join([_trimmed_head(head), rules_section, *closing, output_format.strip()]) + "\n"
 
@@ -166,17 +184,26 @@ def _trimmed_request(context: QuestionContext, model: BacktestModel, draw: int, 
     return ArmRequest(first_messages(trimmed_prompt(context.question, context.research)))
 
 
+def _incident_request(context: QuestionContext, model: BacktestModel, draw: int, parents: ParentRows) -> ArmRequest:
+    return ArmRequest(first_messages(trimmed_prompt(context.question, context.research, incident_rules=True)))
+
+
 def production_prompt_arm(draws: int) -> Arm:
     return Arm(PRODUCTION_PROMPT_ARM_NAME, draws, _production_request)
 
 
 PRODUCTION_PROMPT_ARM_NAME = "production_prompt"
 TRIMMED_PROMPT_ARM = Arm("trimmed_prompt", 1, _trimmed_request)
+INCIDENT_RULES_ARM = Arm("trimmed_plus_incident_rules_prompt", 1, _incident_request)
 PROMPT_TRIM = Experiment(
     "prompt_trim",
-    (production_prompt_arm(2), TRIMMED_PROMPT_ARM),
+    (production_prompt_arm(2), TRIMMED_PROMPT_ARM, INCIDENT_RULES_ARM),
     ("deepseek",),
     "mean",
-    (("trimmed_prompt", "production_prompt"),),
+    (
+        ("trimmed_prompt", "production_prompt"),
+        (INCIDENT_RULES_ARM.name, "production_prompt"),
+        (INCIDENT_RULES_ARM.name, "trimmed_prompt"),
+    ),
     write_report,
 )
