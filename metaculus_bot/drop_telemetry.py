@@ -25,6 +25,7 @@ DROP_CAUSE_TIMEOUT_SOFT_DEADLINE = "timeout_soft_deadline"  # per-forecaster FOR
 DROP_CAUSE_ZERO_OUTPUT = "zero_output"  # provider returned no usable content (empty/whitespace body)
 DROP_CAUSE_PARSE_EXTRACTION = "parse_extraction"  # the value-extraction ladder exhausted every rung
 DROP_CAUSE_ERROR_OTHER = "error_other"  # a raised exception outside the classes above
+DROP_CAUSE_CONTINUATION_FALLBACK = "continuation_fallback"
 
 
 class ForecasterDrop(NamedTuple):

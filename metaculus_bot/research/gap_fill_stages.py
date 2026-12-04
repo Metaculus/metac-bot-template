@@ -33,7 +33,7 @@ from metaculus_bot.prompts import GAP_FILL_V1_SECTION_HEADER
 from metaculus_bot.time_budget import QuestionTimeBudget
 
 if TYPE_CHECKING:
-    from metaculus_bot.research.agentic.types import GhostContext, GhostForecast
+    from metaculus_bot.research.agentic.types import ResearchLoopResult
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +54,7 @@ class GapFillOutcome:
     v1_errors: int
     v2_errors: int
     budget_cut: bool
+    v2_result: ResearchLoopResult | None = None
 
 
 def _remaining_research_phase_s(time_budget: QuestionTimeBudget | None) -> float | None:
@@ -90,7 +91,7 @@ async def _run_gap_fill_v1(
         errors += 1
 
     try:
-        from metaculus_bot.research.targeted import (  # noqa: PLC0415  # HARNESS-SCAN-EXEMPT-function-level-import  # import stays inside failure guard
+        from metaculus_bot.research.targeted import (  # noqa: PLC0415 reason: late binding for a patch surface
             run_gap_fill_pass,
         )
 
@@ -125,7 +126,7 @@ async def _run_gap_fill_v2(
     is_benchmarking: bool,
     time_budget: QuestionTimeBudget | None,
     archive_sink: Callable[[dict], None],
-    ghost_context_sink: Callable[[GhostContext], None],
+    result_sink: Callable[[ResearchLoopResult], None],
 ) -> tuple[str, bool, int]:
     """Return ``(findings, budget_cut, errors)``; findings is ``""`` when inactive, cut, or failed.
 
@@ -148,7 +149,7 @@ async def _run_gap_fill_v2(
         errors += 1
 
     try:
-        from metaculus_bot.research.agentic_gap_fill import (  # noqa: PLC0415  # HARNESS-SCAN-EXEMPT-function-level-import  # import stays inside failure guard
+        from metaculus_bot.research.agentic_gap_fill import (  # noqa: PLC0415 reason: late binding for a patch surface
             run_gap_fill_v2,
         )
 
@@ -159,7 +160,7 @@ async def _run_gap_fill_v2(
                 research,
                 is_benchmarking=is_benchmarking,
                 archive_sink=archive_sink,
-                ghost_context_sink=ghost_context_sink,
+                result_sink=result_sink,
                 on_error=_count_error,
             ),
             timeout=_remaining_research_phase_s(time_budget),
@@ -178,52 +179,6 @@ async def _run_gap_fill_v2(
         return "", False, errors + 1
 
 
-async def _run_ghost_v1(
-    question: MetaculusQuestion,
-    context: GhostContext,
-    addendum: str,
-    *,
-    time_budget: QuestionTimeBudget | None,
-) -> GhostForecast | None:
-    """The v1 ghost once both passes have landed: telemetry only, bounded by the phase's remainder, never raises."""
-    remaining_s = _remaining_research_phase_s(time_budget)
-    if remaining_s is not None and remaining_s <= 0.0:
-        return None
-    try:
-        from metaculus_bot.research.agentic_gap_fill import (  # noqa: PLC0415  # HARNESS-SCAN-EXEMPT-function-level-import  # import stays inside failure guard
-            run_gap_fill_v2_ghost_v1,
-        )
-
-        return await asyncio.wait_for(run_gap_fill_v2_ghost_v1(question, context, addendum), timeout=remaining_s)
-    except TimeoutError:
-        logger.warning(
-            "Gap-fill v1 ghost cut for budget: question=%s; research phase ran out of budget",
-            getattr(question, "id_of_question", None),
-        )
-        return None
-    except (
-        Exception
-    ):  # HARNESS-SCAN-EXEMPT-broad-except — telemetry only; a failed v1 ghost must never cost the forecast
-        logger.exception("Gap-fill v1 ghost failed; proceeding without it")
-        return None
-
-
-async def _stamp_v1_ghost(
-    question: MetaculusQuestion,
-    payload: dict | None,
-    ghost_context: GhostContext | None,
-    addendum: str,
-    *,
-    time_budget: QuestionTimeBudget | None,
-) -> None:
-    """Run the v1 ghost when both halves of its pair exist, and write it (or None) onto the archive payload."""
-    ghost_v1: GhostForecast | None = None
-    if addendum and ghost_context is not None:
-        ghost_v1 = await _run_ghost_v1(question, ghost_context, addendum, time_budget=time_budget)
-    if payload is not None:
-        payload["ghost_v1"] = ghost_v1.model_dump() if ghost_v1 is not None else None
-
-
 async def run_gap_fill_passes(
     question: MetaculusQuestion,
     research: str,
@@ -236,9 +191,7 @@ async def run_gap_fill_passes(
 
     v1 and v2 both consume the pre-gap-fill bundle and run CONCURRENTLY in one gather, so the
     research phase's wall clock is max(v1, v2), not the sum, and the v2 driver's brief never
-    sees v1's addendum; v2's section appends after v1's. The v1 ghost, one more driver call on
-    the loop's cached prefix with v1's section added, therefore runs here after the gather and
-    only when both sections exist (docs/agentic_gap_fill.md "The ghost forecast"). Both passes
+    sees v1's addendum; v2's section appends after v1's. Both passes
     are OPTIONAL and the research phase's largest optional cost (v1's configured worst case is
     555s, v2 measures 84s at p50), which is why the fast path drops both.
     """
@@ -263,15 +216,15 @@ async def run_gap_fill_passes(
         return GapFillOutcome(research=research, v2_payload=None, v1_errors=0, v2_errors=0, budget_cut=budget_cut)
 
     gap_fill_v2_payload: dict | None = None
-    ghost_context: GhostContext | None = None
+    v2_result: ResearchLoopResult | None = None
 
     def _capture_gap_fill_v2(payload: dict) -> None:
         nonlocal gap_fill_v2_payload
         gap_fill_v2_payload = payload
 
-    def _capture_ghost_context(context: GhostContext) -> None:
-        nonlocal ghost_context
-        ghost_context = context
+    def _capture_result(result: ResearchLoopResult) -> None:
+        nonlocal v2_result
+        v2_result = result
 
     (addendum, v1_cut, v1_errors), (v2_findings, v2_cut, v2_errors) = await asyncio.gather(
         _run_gap_fill_v1(
@@ -284,7 +237,7 @@ async def run_gap_fill_passes(
             is_benchmarking=is_benchmarking,
             time_budget=time_budget,
             archive_sink=_capture_gap_fill_v2,
-            ghost_context_sink=_capture_ghost_context,
+            result_sink=_capture_result,
         ),
     )
     budget_cut = budget_cut or v1_cut or v2_cut
@@ -293,7 +246,6 @@ async def run_gap_fill_passes(
         v2_telemetry = gap_fill_v2_payload.get("telemetry")
         if isinstance(v2_telemetry, dict) and v2_telemetry.get("error") is not None:
             v2_errors += 1
-    await _stamp_v1_ghost(question, gap_fill_v2_payload, ghost_context, addendum, time_budget=time_budget)
     if addendum:
         research = f"{research}\n\n---\n\n{GAP_FILL_V1_SECTION_HEADER}\n\n{addendum}"
     if v2_findings:
@@ -305,4 +257,5 @@ async def run_gap_fill_passes(
         v1_errors=v1_errors,
         v2_errors=v2_errors,
         budget_cut=budget_cut,
+        v2_result=v2_result,
     )

@@ -8,7 +8,7 @@ import pytest
 from metaculus_bot.research.agentic import llm as agentic_llm
 from metaculus_bot.research.agentic.artifact import detachment_lint
 from metaculus_bot.research.agentic.image_messages import bind_image_materialization, image_reference_message
-from metaculus_bot.research.agentic.loop import run_agentic_loop, run_ghost_v1
+from metaculus_bot.research.agentic.loop import run_agentic_loop
 from metaculus_bot.research.agentic.provenance import _method_to_tier
 from metaculus_bot.research.agentic.types import Finding, ToolOutcome
 from metaculus_bot.research.image_assets import ImageView
@@ -356,7 +356,7 @@ async def test_default_transport_receives_materialized_pixels_without_mutating_r
 
 
 @pytest.mark.asyncio
-async def test_ghost_context_keeps_refs_while_plain_and_v1_ghost_requests_receive_pixels() -> None:
+async def test_continuation_context_keeps_refs_and_transport_receives_pixels() -> None:
     image = _image("https://charts.example/a.png")
 
     async def view_image(**_: Any) -> ToolOutcome:
@@ -378,14 +378,13 @@ async def test_ghost_context_keeps_refs_while_plain_and_v1_ghost_requests_receiv
         [_tool_spec("view_image", view_image)],
         _config(max_conclude_gate_rejections=0),
         llm_call=fake_llm,
-        ghost_prompt="plain ghost",
     )
-    assert result.ghost_context is not None
+    assert result.continuation_context is not None
 
-    await run_ghost_v1(result.ghost_context, "v1 ghost")
+    context = result.continuation_context
+    await context.llm_call([*context.messages, {"role": "user", "content": "forecast"}], context.tools_json)
 
     assert len(_image_blocks(fake_llm.calls[3])) == 1
-    assert len(_image_blocks(fake_llm.calls[4])) == 1
-    assert "image_reference" in repr(result.ghost_context.messages)
-    assert "data:image" not in repr(result.ghost_context.messages)
+    assert "image_reference" in repr(result.continuation_context.messages)
+    assert "data:image" not in repr(result.continuation_context.messages)
     assert "data:image" not in repr(result.transcript)

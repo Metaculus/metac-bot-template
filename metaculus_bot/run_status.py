@@ -127,6 +127,7 @@ STATUS_DROP_CAUSES: frozenset[str] = frozenset(
         "timeout_soft_deadline",
         "zero_output",
         "parse_extraction",
+        "continuation_fallback",
         "error_other",
     }
 )

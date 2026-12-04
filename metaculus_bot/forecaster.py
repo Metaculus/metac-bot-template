@@ -16,6 +16,7 @@ from forecasting_tools import (
     PredictedOptionList,
     ReasonedPrediction,
 )
+from forecasting_tools.ai_models.ai_utils.openai_utils import VisionMessageData
 from forecasting_tools.data_models.data_organizer import DataOrganizer, PredictionTypes
 from forecasting_tools.data_models.forecast_report import ForecastReport, ResearchWithPredictions
 from forecasting_tools.data_models.questions import ConditionalQuestion, DateQuestion
@@ -38,6 +39,7 @@ from metaculus_bot.constants import (
     CONDITIONAL_STACKING_NUMERIC_NORMALIZED_THRESHOLD,
     DEFAULT_MAX_CONCURRENT_RESEARCH,
     FORECASTER_SOFT_DEADLINE,
+    GAP_FILL_V2_REVERT_TO_TERRA_ENV,
     MIN_FORECASTERS_TO_PUBLISH,
     PER_QUESTION_WALL_CLOCK_DEADLINE,
     TIME_BUDGET_MIN_VIABLE_S,
@@ -51,6 +53,7 @@ from metaculus_bot.degradation_counters import (
     format_degradation_summary,
 )
 from metaculus_bot.drop_telemetry import (
+    DROP_CAUSE_CONTINUATION_FALLBACK,
     DROP_CAUSE_TIMEOUT_SOFT_DEADLINE,
     DROP_CAUSE_TIMEOUT_WALL_CLOCK,
     ForecasterDrop,
@@ -64,8 +67,13 @@ from metaculus_bot.forecaster_runners import (
     run_mc_forecast,
     run_numeric_forecast,
 )
+from metaculus_bot.llm_configs import OPUS_FORECASTER
 from metaculus_bot.llm_setup import prepare_llm_config
-from metaculus_bot.member_forecast import NUMERIC_COMBINE_METHOD_UNRECORDED, format_numeric_aggregate_marker
+from metaculus_bot.member_forecast import (
+    NUMERIC_COMBINE_METHOD_UNRECORDED,
+    forecast_method,
+    format_numeric_aggregate_marker,
+)
 from metaculus_bot.numeric.date_axis import numeric_qtype, numeric_view
 from metaculus_bot.numeric.out_of_range_floor import floor_published_tails
 from metaculus_bot.numeric.pchip_processing import log_pchip_summary, reset_pchip_stats
@@ -77,6 +85,8 @@ from metaculus_bot.publish_gate import (
 )
 from metaculus_bot.publish_hardening import publish_attempt_failures, reset_publish_attempt_failures
 from metaculus_bot.question_platform import question_platform
+from metaculus_bot.research.agentic.loop_state import _parse_response_message
+from metaculus_bot.research.agentic.types import ContinuationContext, ResearchLoopResult
 from metaculus_bot.research.orchestrator import ResearchOrchestrator
 from metaculus_bot.research.providers import (
     ResearchCallable,
@@ -92,6 +102,50 @@ from metaculus_bot.time_budget import (
 from metaculus_bot.time_utils import _as_utc
 from metaculus_bot.tool_runner import run_tools_for_forecaster
 from metaculus_bot.utils.logging_utils import CompactLoggingForecastBot
+
+
+class ContinuationForecaster:
+    """Run a forecast on the research driver's conversation and transport."""
+
+    def __init__(self, model: str, context: ContinuationContext) -> None:
+        self.model = model
+        self.context = context
+
+    async def invoke(self, prompt: str | VisionMessageData) -> str:
+        instruction = "Research is over; now forecast the question.\n\n"
+        if isinstance(prompt, VisionMessageData):
+            content: str | list[dict[str, Any]] = [
+                {"type": "text", "text": instruction + prompt.prompt},
+                {
+                    "type": "image_url",
+                    "image_url": {
+                        "url": f"data:image/png;base64,{prompt.b64_image}",
+                        "detail": prompt.image_resolution,
+                    },
+                },
+            ]
+        else:
+            content = instruction + prompt
+        messages = [*self.context.messages, {"role": "user", "content": content}]
+        response = await self.context.llm_call(messages, self.context.tools_json)
+        message = _parse_response_message(response)
+        if message.get("tool_calls"):
+            raise ValueError("Forecast continuation returned tool calls")
+        return cast(str, message["content"])
+
+
+class ContinuationFallbackError(Exception):
+    """Both the continuation and its ordinary forecast failed."""
+
+
+def _can_continue(llm: GeneralLlm, context: ContinuationContext | None) -> bool:
+    if context is None or env_flag_enabled(GAP_FILL_V2_REVERT_TO_TERRA_ENV):
+        return False
+    model = llm.model.removeprefix("openrouter/")
+    return (
+        model == OPUS_FORECASTER.model.removeprefix("openrouter/") == context.driver_model.removeprefix("openrouter/")
+    )
+
 
 logger = logging.getLogger(__name__)
 
@@ -524,8 +578,14 @@ class TemplateForecaster(CompactLoggingForecastBot):
         """Emit this run's per-model drop attribution (see drop_telemetry)."""
         emit_drop_telemetry(self._forecaster_drops)
 
-    async def run_research(self, question: MetaculusQuestion, time_budget: QuestionTimeBudget | None = None) -> str:
-        return await self._research.run_research(question, time_budget=time_budget)
+    async def run_research(
+        self,
+        question: MetaculusQuestion,
+        time_budget: QuestionTimeBudget | None = None,
+        *,
+        result_sink: Callable[[ResearchLoopResult], None] | None = None,
+    ) -> str:
+        return await self._research.run_research(question, time_budget=time_budget, result_sink=result_sink)
 
     def _select_research_providers(self) -> list[tuple[ResearchCallable, str]]:
         return self._research._select_research_providers()
@@ -614,7 +674,11 @@ class TemplateForecaster(CompactLoggingForecastBot):
                     self._record_forecaster_drop(
                         model=task_model.get(task, "unknown"),
                         qid=qid_for_log,
-                        cause=classify_raised_drop_cause(exc),
+                        cause=(
+                            DROP_CAUSE_CONTINUATION_FALLBACK
+                            if isinstance(exc, ContinuationFallbackError)
+                            else classify_raised_drop_cause(exc)
+                        ),
                     )
         exception_group: ExceptionGroup | None = (
             ExceptionGroup(f"Errors: {errors}", cast(list[Exception], exceptions)) if exceptions else None
@@ -676,27 +740,15 @@ class TemplateForecaster(CompactLoggingForecastBot):
 
         notepad = await self._get_notepad(question)
         notepad.total_research_reports_attempted += 1
-        research = await self.run_research(question, time_budget=time_budget)
+        research, tasks = await self._prepare_forecast_tasks(question, time_budget)
 
         # Withheld from every prompt; the router re-appends it to the comment-bound research only.
         diagnostics_block = self._research.pop_provider_diagnostics(question.id_of_question)
-
-        # The stacker never receives chart_b64, so the time-series chart reaches the base models only.
-        chart_b64 = self._pull_research_chart(question.id_of_question)
 
         # A stub: the framework renders both fields, so the full text here doubled the comment past its cap.
         summary_report = "_Full research in the RESEARCH section below._"
 
         qid_for_log = question.id_of_question
-        tasks = cast(
-            list[Coroutine[Any, Any, ReasonedPrediction[Any]]],
-            [
-                self._forecaster_with_soft_deadline(
-                    question, research, llm_instance, qid=qid_for_log, chart_b64=chart_b64
-                )
-                for llm_instance in self._forecaster_llms
-            ],
-        )
         (
             valid_predictions,
             errors,
@@ -857,6 +909,80 @@ class TemplateForecaster(CompactLoggingForecastBot):
             n_used=n_used,
             n_configured=n_configured,
         )
+
+    async def _prepare_forecast_tasks(
+        self,
+        question: MetaculusQuestion,
+        time_budget: QuestionTimeBudget,
+    ) -> tuple[str, list[Coroutine[Any, Any, ReasonedPrediction[Any]]]]:
+        loop_results: list[ResearchLoopResult] = []
+        research = await self.run_research(question, time_budget=time_budget, result_sink=loop_results.append)
+        loop_result = loop_results[0] if loop_results else None
+        context = loop_result.continuation_context if loop_result else None
+        transcript = loop_result.peer_transcript if loop_result else ""
+        member_research = f"{research}\n\n---\n\n{transcript}" if transcript else research
+        chart_b64 = self._pull_research_chart(question.id_of_question)
+        tasks = [
+            self._continuation_with_fallback(
+                question, member_research, llm, context=context, time_budget=time_budget, chart_b64=chart_b64
+            )
+            if _can_continue(llm, context)
+            else self._forecaster_with_soft_deadline(
+                question, member_research, llm, qid=question.id_of_question, chart_b64=chart_b64
+            )
+            for llm in self._forecaster_llms
+        ]
+        return research, cast(list[Coroutine[Any, Any, ReasonedPrediction[Any]]], tasks)
+
+    async def _continuation_with_fallback(
+        self,
+        question: MetaculusQuestion,
+        research: str,
+        llm: GeneralLlm,
+        *,
+        context: ContinuationContext | None,
+        time_budget: QuestionTimeBudget,
+        chart_b64: str | None,
+    ) -> ReasonedPrediction[PredictionTypes]:
+        assert context is not None
+        started = time.monotonic()
+
+        async def attempt(
+            member: GeneralLlm, text: str, method: str, deadline_s: float
+        ) -> tuple[Any, BaseException | None]:
+            async def predict() -> ReasonedPrediction[PredictionTypes]:
+                token = forecast_method.set(method)
+                try:
+                    return await self._make_prediction(question, text, member, chart_b64)
+                finally:
+                    forecast_method.reset(token)
+
+            task = asyncio.create_task(predict())
+            try:
+                done, _ = await asyncio.wait({task}, timeout=max(0.0, deadline_s))
+                if not done:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                    return None, TimeoutError(f"{method} forecast timed out")
+                error = task.exception()
+                return (task.result(), None) if error is None else (None, error)
+            finally:
+                if not task.done():
+                    task.cancel()
+
+        continuation = cast(GeneralLlm, ContinuationForecaster(llm.model, context))
+        pointer = "Research is in the preceding conversation."
+        prediction, error = await attempt(
+            continuation, pointer, "continuation", min(FORECASTER_SOFT_DEADLINE / 2, time_budget.remaining_s())
+        )
+        if error is None:
+            return cast(ReasonedPrediction[PredictionTypes], prediction)
+        logger.warning("Continuation forecast failed for %s: %s; trying a single call", llm.model, error)
+        remaining = min(FORECASTER_SOFT_DEADLINE - (time.monotonic() - started), time_budget.remaining_s())
+        prediction, error = await attempt(llm, research, "fallback", remaining)
+        if error is not None:
+            raise ContinuationFallbackError(f"Continuation and fallback failed for {llm.model}") from error
+        return cast(ReasonedPrediction[PredictionTypes], prediction)
 
     async def _forecaster_with_soft_deadline(
         self,

@@ -27,8 +27,8 @@ incidents behind the design.
 | `BLOCK_FALLBACK` | `value_extraction.py:_run_ladder` | Per-forecast fallback record, only when the winning value came from a candidate other than the first the best-first walk tried. |
 | `GAP_FILL_V2` | `research/agentic/loop.py:_log_completion` | Per-question gap-fill v2 agentic loop completion counters, including image tool calls in `tool_calls`. |
 | `GHOST_PRE` / `GHOST_PRE_JSON` | `research/agentic/loop.py:_set_research_plan_tool` | Pre-research ghost snapshot (the counterpart to `GHOST_FORECAST` taken before research starts) and its JSON companion. |
-| `GHOST_FORECAST` / `GHOST_FORECAST_JSON` | `research/agentic/loop.py:_run_ghost_phase` | Concluding ghost-forecast summary and its full-fidelity JSON companion. |
-| `GHOST_FORECAST_V1` / `GHOST_FORECAST_V1_JSON` | `research/agentic/loop.py:run_ghost_v1`, issued from `research/gap_fill_stages.py` | The same ghost re-asked with gap-fill v1's section in its brief, once both passes have landed; the plain ghost's shapes under a `_V1` token. |
+| `GHOST_FORECAST` / `GHOST_FORECAST_JSON` | `research/agentic/loop.py:_run_ghost_phase` | Historical concluding ghost-forecast summary and its full-fidelity JSON companion (retired). |
+| `GHOST_FORECAST_V1` / `GHOST_FORECAST_V1_JSON` | `research/agentic/loop.py:run_ghost_v1`, issued from `research/gap_fill_stages.py` | Historical v1 ghost with the plain ghost shapes under a `_V1` token (retired). |
 | `AGENTIC_FETCH_THROTTLED` | `research/agentic/tools.py:_throttled_fetch_outcome` | Per-fetch: a host answered the gap-fill v2 ladder with a rate-limit interstitial under HTTP 200. |
 | `AGENTIC_FETCH_LOCAL_DOC` | `research/agentic/local_document.py:log_local_document_read` | Per-document: the gap-fill v2 loop served held PDF or page text locally instead of paying for a Gemini `url_context` call. |
 | `AGENTIC_URLCONTEXT_ROBOTS_SKIP` | `research/agentic/tools.py` | Per-URL: the gap-fill v2 paid document read was skipped before spending anything, because robots.txt disallows `Google-Extended`. |
@@ -829,6 +829,7 @@ ref (it aggregates a whole run), so `qid_kind` stays None. `detail` is a compact
 model-to-cause-to-count JSON blob captured verbatim (it is in `_RAW_FIELDS`) so the `/`-laden
 OpenRouter slugs and nested counts survive; `systematic` is a comma-joined model list (or the
 "none" sentinel, coercing to None).
+`continuation_fallback` records a member whose continuation and subsequent single-call fallback both failed.
 
 ### SYSTEMATIC_FORECASTER_FAILURE
 
@@ -896,6 +897,7 @@ cut can then split the two regimes without a join. `raw` and `clamped` are `%.4f
 ### MEMBER_FORECAST
 
 Per-value record of every forecast that leaves a runner (`member_forecast.py:format_member_forecast_marker`):
+`forecast_method` is `continuation`, `single_call`, or `fallback` on member forecasts; older records omit it.
 `raw` is what the extraction ladder read off the rationale, `published` what the runner returned
 after its clamp (binary), clamp-and-renormalise (MC), or sanitise (numeric). `role` is `member`
 for an ensemble forecaster and `stacker` for the meta-forecaster, whose numeric line is emitted by

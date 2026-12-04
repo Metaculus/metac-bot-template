@@ -207,8 +207,6 @@ class TestPersistImageViews:
             findings_markdown="findings",
             transcript=transcript,
             telemetry=LoopTelemetry(),
-            ghost=None,
-            ghost_context=None,
             image_views=[image_view],
             image_sources={_PNG_SHA256: ["https://source.test/chart", "https://cdn.test/chart"]},
             image_observations={_PNG_SHA256: [image_view.metadata()]},

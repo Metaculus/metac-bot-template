@@ -188,10 +188,7 @@ class TestRunGapFillV2Seam:
         assert "> The unemployment rate was 4.1 percent in June." in result
         messages = [record.getMessage() for record in caplog.records]
         assert any("GAP_FILL_V2:" in m for m in messages)
-        assert any("GHOST_FORECAST:" in m for m in messages)
-        # The block must parse (non-empty summary): a broken parse degrades to qtype=unknown with summary="".
-        ghost_lines = [m for m in messages if "GHOST_FORECAST:" in m]
-        assert any("qtype=binary" in m and "summary=posterior_prob=0.1200" in m for m in ghost_lines)
+        assert not any("GHOST_FORECAST:" in m for m in messages)
         # log_prefix carries the question reference on the marker lines.
         assert any(f"question={question.page_url}" in m for m in messages if "GAP_FILL_V2:" in m)
 
@@ -296,15 +293,10 @@ class TestRunGapFillV2Seam:
         roles = [message["role"] for message in payload["transcript"]]
         assert roles[0] == "system"
         assert "tool" in roles
-        # Archived as a dict, not a GhostForecast, so the payload stays an opaque JSON blob.
-        ghost = payload["ghost"]
-        assert isinstance(ghost, dict)
-        assert ghost["qtype"] == "binary"
-        assert ghost["parsed_summary"] == "posterior_prob=0.1200"
-        assert _GHOST_BLOCK.split("\n", 1)[1].rsplit("\n", 1)[0] in ghost["raw_text"]
+        assert "ghost" not in payload
 
     @pytest.mark.asyncio
-    async def test_archive_sink_ghost_none_when_ghost_phase_absent(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_archive_sink_has_no_ghost_after_loop(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """No ghost turn (loop concludes without an explicit conclude call that
         triggers the ghost phase) → payload carries ghost=None, not a missing key."""
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
@@ -326,8 +318,7 @@ class TestRunGapFillV2Seam:
                 archive_sink=captured.append,
             )
         assert len(captured) == 1
-        assert "ghost" in captured[0]
-        assert captured[0]["ghost"] is None
+        assert "ghost" not in captured[0]
 
 
 class TestDriverSystemPromptBaseRateTriage:
@@ -737,9 +728,7 @@ class TestOrchestratorBothFlags:
         provider = AsyncMock(return_value="research prose")
         trace = {"transcript": [{"role": "system", "content": "x"}], "telemetry": {"steps": 2}}
 
-        async def _fake_v2(
-            question, bundle, *, is_benchmarking, archive_sink=None, ghost_context_sink=None, on_error=None
-        ):
+        async def _fake_v2(question, bundle, *, is_benchmarking, archive_sink=None, result_sink=None, on_error=None):
             if archive_sink is not None:
                 archive_sink(trace)
             return "## Agentic Research Findings\n\nClaim: something."
@@ -883,9 +872,7 @@ class TestGapFillV2CrashCounter:
         orch = ResearchOrchestrator(default_llm=mock_llm, summarizer_llm=mock_llm)
         provider = AsyncMock(return_value="research prose")
 
-        async def _fake_v2(
-            question, bundle, *, is_benchmarking, archive_sink=None, ghost_context_sink=None, on_error=None
-        ):
+        async def _fake_v2(question, bundle, *, is_benchmarking, archive_sink=None, result_sink=None, on_error=None):
             """Mirrors the loop's soft-fail: swallows the crash, stamps telemetry.error, archives the payload, returns ""."""
             if archive_sink is not None:
                 archive_sink(
@@ -936,9 +923,7 @@ class TestGapFillV2CrashCounter:
         orch = ResearchOrchestrator(default_llm=mock_llm, summarizer_llm=mock_llm)
         provider = AsyncMock(return_value="research prose")
 
-        async def _fake_v2(
-            question, bundle, *, is_benchmarking, archive_sink=None, ghost_context_sink=None, on_error=None
-        ):
+        async def _fake_v2(question, bundle, *, is_benchmarking, archive_sink=None, result_sink=None, on_error=None):
             if archive_sink is not None:
                 archive_sink({"transcript": [], "telemetry": {"steps": 0, "error": None}, "ghost": None})
             return ""  # nothing to research — a legitimate empty run, not a crash

@@ -27,6 +27,7 @@ from metaculus_bot import api_preflight, cli
 from metaculus_bot import forecaster as forecaster_module
 from metaculus_bot.api_preflight import ApiIdentityError, ApiUnreachableError
 from metaculus_bot.constants import DONATED_OPENROUTER_KEY_ENABLED_ENV, MANTIC_TOKEN_ENV
+from metaculus_bot.llm_configs import FORECASTER_LLMS
 from metaculus_bot.research.market_retrieval.venues import POLYMARKET_MAX_ATTEMPTS
 from metaculus_bot.run_status import RUN_STATUS
 from tests import mantic_e2e_harness as mantic
@@ -57,10 +58,11 @@ def _install_cli_harness(
     offline._install_env(monkeypatch)
     monkeypatch.setenv(DONATED_OPENROUTER_KEY_ENABLED_ENV, "false")
     offline._install_llm_router(monkeypatch)
+    monkeypatch.setattr(cli, "mantic_forecasters", lambda: [*FORECASTER_LLMS, FORECASTER_LLMS[0]])
 
     if not full_research:
 
-        async def stub_research(self: Any, question: Any, time_budget: Any = None) -> str:
+        async def stub_research(self: Any, question: Any, time_budget: Any = None, *, result_sink: Any = None) -> str:
             del self, question, time_budget
             return "## Research Summary\n\nOffline end-to-end fixture research.\n"
 

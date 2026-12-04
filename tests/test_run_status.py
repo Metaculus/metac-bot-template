@@ -346,3 +346,10 @@ def test_snapshot_fills_legacy_cause_gaps_without_repeating_source_failures() ->
             "http_status": None,
         },
     ]
+
+
+def test_continuation_fallback_drop_keeps_its_cause() -> None:
+    status = RunStatus()
+    status.record_model_attempt(1)
+    status.record_model_drop("continuation_fallback")
+    assert status.payload()["models"]["drop_causes"] == {"continuation_fallback": 1}

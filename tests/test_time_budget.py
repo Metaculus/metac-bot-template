@@ -898,7 +898,7 @@ class TestThinWindowThroughThePipeline:
         ]
         seen_budgets = []
 
-        async def capture_research(_question, time_budget=None):
+        async def capture_research(_question, time_budget=None, *, result_sink=None):
             seen_budgets.append(time_budget)
             return "Canned research"
 
@@ -936,7 +936,7 @@ class TestThinWindowThroughThePipeline:
         ]
         seen_budgets = []
 
-        async def capture_research(_question, time_budget=None):
+        async def capture_research(_question, time_budget=None, *, result_sink=None):
             seen_budgets.append(time_budget)
             return "Canned research"
 
@@ -1008,7 +1008,7 @@ class TestThinWindowThroughThePipeline:
         ]
         seen_budgets = []
 
-        async def capture_research(_question, time_budget=None):
+        async def capture_research(_question, time_budget=None, *, result_sink=None):
             await asyncio.sleep(0)
             seen_budgets.append(time_budget)
             return "Canned research"

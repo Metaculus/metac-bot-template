@@ -40,3 +40,11 @@ class TestContinuationContext:
             "tool_call_id": "fetch1",
             "content": "Tool call cancelled.",
         }
+
+    @pytest.mark.asyncio
+    async def test_step_limit_does_not_end_with_an_unanswered_nudge(self) -> None:
+        result = await run_agentic_loop(
+            "system", "brief", [], loop_config(max_steps=1), llm_call=FakeLlm([response(content="thinking")])
+        )
+        assert result.continuation_context is not None
+        assert result.continuation_context.messages[-1] == {"role": "assistant", "content": "thinking"}

@@ -111,12 +111,6 @@ class Finding(BaseModel):
         return self
 
 
-class GhostForecast(BaseModel):
-    qtype: str
-    raw_text: str
-    parsed_summary: str = ""
-
-
 class PlannedGap(BaseModel):
     """One ranked research gap the driver commits to in set_research_plan (W1).
 
@@ -219,19 +213,6 @@ class LoopTelemetry:
 
 
 @dataclass(slots=True)
-class GhostContext:
-    """What a second ghost needs to branch off the loop's cached prefix without seeing the first ghost.
-
-    ``messages`` is the transcript up to, not including, the plain ghost's prompt; ``tools_json``
-    is the tool list the last research turn offered; ``llm_call`` is the transport the loop used.
-    """
-
-    messages: list[dict[str, Any]]
-    tools_json: list[dict[str, Any]]
-    llm_call: LlmCall
-
-
-@dataclass(slots=True)
 class ContinuationContext:
     messages: list[dict[str, Any]]
     tools_json: list[dict[str, Any]]
@@ -240,13 +221,19 @@ class ContinuationContext:
 
 
 @dataclass(slots=True)
+class ResearchLoopResult:
+    driver_model: str
+    exit_cause: str
+    findings: str
+    peer_transcript: str
+    continuation_context: ContinuationContext | None
+
+
+@dataclass(slots=True)
 class LoopResult:
     findings_markdown: str
-    ghost: GhostForecast | None
     telemetry: LoopTelemetry
     transcript: list[dict[str, Any]]
-    # Present only when the plain ghost ran, so every v1 ghost has its pair.
-    ghost_context: GhostContext | None = None
     continuation_context: ContinuationContext | None = None
     # Unique pixel payloads plus all source/final URL aliases needed by the asset manifest.
     image_views: list[ImageView] = field(default_factory=list)

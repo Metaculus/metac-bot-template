@@ -1,4 +1,4 @@
-"""The gap-fill v2 driver loop: the turn loop, its internal tool handlers, and the ghost phase.
+"""The gap-fill v2 driver loop: the turn loop, its internal tool handlers, and its completion marker.
 
 ``run_agentic_loop`` is the entry point and ``_run_loop_body`` the turn loop;
 between them they own message management, the soft-fail/timeout wrapper, and the
@@ -17,8 +17,7 @@ What stays here rather than moving out is load-bearing, not leftover:
   ``...agentic.loop`` logger, so relocating them would silently re-key them.
 * The per-CALL handler dispatch, which reaches those handlers (moving it to
   ``dispatch`` would close an import cycle).
-* The ghost phase and ``_summarize_ghost``, whose ``parse_structured_block``
-  binding is a monkeypatch surface read through this module's globals.
+* The pre-research forecast parser used by the ``GHOST_PRE`` marker.
 """
 
 from __future__ import annotations
@@ -91,8 +90,6 @@ from metaculus_bot.research.agentic.types import (
     ContinuationContext,
     Finding,
     FindingSupport,
-    GhostContext,
-    GhostForecast,
     LoopConfig,
     LoopResult,
     LoopTelemetry,
@@ -112,11 +109,6 @@ from metaculus_bot.structured_output_schema import (
 logger = logging.getLogger(__name__)
 
 _NUDGE = "call conclude or use tools"
-
-# The two ghost markers; the v1 ghost's pair mirrors the plain ghost's shapes so one scorer reads both.
-_GHOST_MARKER = "GHOST_FORECAST"
-_GHOST_V1_MARKER = "GHOST_FORECAST_V1"
-_GHOST_TIMEOUT_S = 60.0
 
 
 def _materialize_text_proposal(raw: dict[str, Any], state: _LoopState) -> tuple[dict[str, Any] | None, str | None]:
@@ -461,8 +453,6 @@ async def _execute_tool_batch(
 def _freeze_result(
     state: _LoopState,
     findings_markdown: str,
-    ghost: GhostForecast | None,
-    ghost_context: GhostContext | None = None,
 ) -> LoopResult:
     state.telemetry.findings_count = len(state.findings)
     state.telemetry.pending_leads_count = len(state.pending_leads)
@@ -470,10 +460,8 @@ def _freeze_result(
     state.telemetry.wall_s = max(0.0, state.telemetry.wall_s)
     return LoopResult(
         findings_markdown=findings_markdown,
-        ghost=ghost,
         telemetry=state.telemetry,
         transcript=copy.deepcopy(state.messages),
-        ghost_context=ghost_context,
         image_views=list(state.image_views_by_id.values()),
         image_sources={image_id: sorted(sources) for image_id, sources in state.image_sources_by_id.items()},
         image_observations=copy.deepcopy(state.image_observations_by_id),
@@ -583,92 +571,6 @@ def _summarize_ghost(raw_text: str) -> tuple[str, str, dict[str, Any] | None]:
     return "unknown", "", None
 
 
-async def _run_ghost_phase(
-    *,
-    state: _LoopState,
-    ghost_prompt: str,
-    tools_json: list[dict[str, Any]],
-    llm_call: LlmCall,
-    log_prefix: str,
-) -> GhostForecast | None:
-    """Log the driver's post-research dry-run forecast (telemetry only, never published).
-
-    Interpretation guardrail (the retired design log (git history), "Score the archived gap-fill v2 ghost
-    forecasts"): the ghost is a SAME-MODEL (terra-low driver) counterfactual, NOT a
-    panel proxy. It measures whether the v2 findings alone, forecast by one cheap
-    model, land near truth — scored OFFLINE against resolution by
-    ``scripts/score_ghosts.py``. It genuinely diverges from the published ensemble
-    median (measured 2026-08-24 on 39 triple-era binaries: |ghost - panel| median
-    8 pp, non-zero on 37 of 39) but with NO systematic confidence direction — the
-    ghost-minus-panel confidence delta was -3.13 pp mean, CI95 [-6.37, +0.25], so the
-    old "a single low-effort model is over-decisive by construction" prediction is
-    unsupported and a negative ghost delta must not be explained away as expected
-    over-decisiveness. Either way, ghost-vs-published divergence is NOT an alarm
-    signal and must not gate a run — score it against resolution, not the panel.
-    """
-    state.messages.append({"role": "user", "content": ghost_prompt})
-    assistant_message = await _complete_ghost(
-        state.messages, tools_json, llm_call, log_prefix, phase="Ghost phase", telemetry=state.telemetry
-    )
-    if assistant_message is None:
-        return None
-    state.messages.append(assistant_message)
-    return _log_ghost(assistant_message, log_prefix, _GHOST_MARKER)
-
-
-async def _complete_ghost(
-    messages: list[dict[str, Any]],
-    tools_json: list[dict[str, Any]],
-    llm_call: LlmCall,
-    log_prefix: str,
-    *,
-    phase: str,
-    telemetry: LoopTelemetry | None = None,
-) -> dict[str, Any] | None:
-    """One tool-forbidden ghost completion on the research turns' tool list, or None on timeout or failure."""
-    try:
-        # Same tool list as the last research turn, tools forbidden via tool_choice: the cached prefix keeps matching.
-        response = await asyncio.wait_for(llm_call(messages, tools_json, tool_choice="none"), timeout=_GHOST_TIMEOUT_S)
-        if telemetry is not None:
-            _accumulate_cache_usage(telemetry, response)
-        return _parse_response_message(response)
-    except TimeoutError:
-        logger.warning("%s%s timed out after %.0fs", log_prefix, phase, _GHOST_TIMEOUT_S)
-        return None
-    except Exception as exc:  # noqa: BLE001  # HARNESS-SCAN-EXEMPT-broad-except  # telemetry-only phase: a failed ghost must never cost the run its banked findings
-        logger.warning("%s%s failed: %s: %s", log_prefix, phase, type(exc).__name__, exc)
-        return None
-
-
-def _log_ghost(assistant_message: dict[str, Any], log_prefix: str, marker: str) -> GhostForecast:
-    """Parse a ghost answer once and log its lossy summary line plus the additive full-fidelity JSON companion."""
-    raw_text = assistant_message["content"]
-    qtype, parsed_summary, forecast = _summarize_ghost(raw_text)
-    ghost = GhostForecast(qtype=qtype, raw_text=raw_text, parsed_summary=parsed_summary)
-    logger.info("%s%s: qtype=%s summary=%s", log_prefix, marker, ghost.qtype, ghost.parsed_summary)
-    if forecast is not None:
-        logger.info("%s%s_JSON: %s", log_prefix, marker, json.dumps(forecast, separators=(",", ":")))
-    return ghost
-
-
-async def run_ghost_v1(context: GhostContext, ghost_prompt: str, *, log_prefix: str = "") -> GhostForecast | None:
-    """The v1 ghost: the plain ghost's brief plus gap-fill v1's section, branched off the pre-ghost transcript.
-
-    Sends the loop's transcript up to, not including, the plain ghost's prompt, so the driver
-    answers without seeing its own first ghost, on the same tool list with ``tool_choice="none"``
-    so the cached prefix keeps matching. Telemetry only, never published, never raises; logs
-    ``GHOST_FORECAST_V1`` and ``GHOST_FORECAST_V1_JSON`` in the plain ghost's shapes. What the
-    pair measures: docs/agentic_gap_fill.md "The ghost forecast".
-    """
-    messages = [*context.messages, {"role": "user", "content": ghost_prompt}]
-    assistant_message = await _complete_ghost(
-        messages, context.tools_json, context.llm_call, log_prefix, phase="v1 ghost phase"
-    )
-    if assistant_message is None:
-        return None
-    return _log_ghost(assistant_message, log_prefix, _GHOST_V1_MARKER)
-
-
 def _accumulate_cache_usage(telemetry: LoopTelemetry, response: Any) -> None:
     usage = _get_field(response, "usage")
     details = _get_field(usage, "prompt_tokens_details")
@@ -689,7 +591,6 @@ async def _run_loop_body(
     tools: list[ToolSpec],
     config: LoopConfig,
     llm_call: LlmCall,
-    ghost_prompt: str | None,
     log_prefix: str,
     now: Callable[[], float],
 ) -> LoopResult:
@@ -726,19 +627,8 @@ async def _run_loop_body(
     state.telemetry.wall_s = now() - state.started_at_s
     findings_markdown = render_findings(state.findings, state.pending_leads)
     continuation_context = _continuation_context(state, offered_tools, llm_call, config)
-    ghost: GhostForecast | None = None
-    ghost_context: GhostContext | None = None
-    if ghost_prompt is not None and state.explicit_conclude:
-        # Captured before the ghost turn, so a second ghost branches off the same cached prefix without seeing the first.
-        ghost_context = GhostContext(
-            messages=copy.deepcopy(state.messages), tools_json=offered_tools, llm_call=llm_call
-        )
-        ghost = await _run_ghost_phase(
-            state=state, ghost_prompt=ghost_prompt, tools_json=offered_tools, llm_call=llm_call, log_prefix=log_prefix
-        )
-
     _log_completion(state, log_prefix)
-    result = _freeze_result(state, findings_markdown, ghost, ghost_context if ghost is not None else None)
+    result = _freeze_result(state, findings_markdown)
     result.continuation_context = continuation_context
     return result
 
@@ -749,6 +639,8 @@ def _continuation_context(
     if not state.telemetry.steps:
         return None
     messages = copy.deepcopy(state.messages)
+    if messages[-1] == {"role": "user", "content": _NUDGE}:
+        messages.pop()
     answered = {message.get("tool_call_id") for message in messages if message.get("role") == "tool"}
     for message in list(messages):
         for call in message.get("tool_calls", []):
@@ -769,7 +661,7 @@ def _finalize_loop_exit(state: _LoopState, now_fn: Callable[[], float], log_pref
     state.telemetry.wall_s = now_fn() - state.started_at_s
     findings_markdown = render_findings(state.findings, state.pending_leads)
     _log_completion(state, log_prefix)
-    return _freeze_result(state, findings_markdown, None)
+    return _freeze_result(state, findings_markdown)
 
 
 async def run_agentic_loop(
@@ -779,7 +671,6 @@ async def run_agentic_loop(
     config: LoopConfig,
     *,
     llm_call: LlmCall | None = None,
-    ghost_prompt: str | None = None,
     log_prefix: str = "",
     now: Callable[[], float] | None = None,
 ) -> LoopResult:
@@ -811,7 +702,6 @@ async def run_agentic_loop(
                 tools=tools,
                 config=config,
                 llm_call=call,
-                ghost_prompt=ghost_prompt,
                 log_prefix=log_prefix,
                 now=now_fn,
             ),
@@ -845,4 +735,4 @@ async def run_agentic_loop(
         temporary_directory.cleanup()
 
 
-__all__ = ["LlmCall", "run_agentic_loop", "run_ghost_v1"]
+__all__ = ["LlmCall", "run_agentic_loop"]

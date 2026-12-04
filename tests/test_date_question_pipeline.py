@@ -159,7 +159,7 @@ class TestTheRunner:
 
         (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("MEMBER_FORECAST:")]
         assert " qtype=date " in line
-        assert line.endswith(" oor_low=0.000000 oor_high=0.000000")
+        assert line.endswith(" oor_low=0.000000 oor_high=0.000000 forecast_method=single_call")
         assert f"question={q651.id_of_question} " in line
 
     def test_parse_notes_read_as_dates_and_forbid_ambiguous_forms(self, q651: DateQuestion, q500: DateQuestion) -> None:
@@ -211,7 +211,7 @@ class TestTheRunner:
         assert 0.3 < 1.0 - heights[-1] <= 0.999
         (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("MEMBER_FORECAST:")]
         assert " qtype=date " in line
-        oor_high = float(line.rsplit("oor_high=", 1)[1])
+        oor_high = float(line.rsplit("oor_high=", 1)[1].split()[0])
         assert oor_high == pytest.approx(1.0 - heights[-1], abs=1e-6)
 
     def test_every_percentile_on_one_day_publishes_with_the_mass_in_that_day(
@@ -575,7 +575,7 @@ class TestThePerBinRunner:
         (member_line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("MEMBER_FORECAST:")]
         assert f"question={q651_on_mantic.id_of_question} " in member_line
         assert " qtype=date " in member_line
-        assert member_line.endswith(" oor_low=0.000000 oor_high=0.000000 elicitation=pmf")
+        assert member_line.endswith(" oor_low=0.000000 oor_high=0.000000 elicitation=pmf forecast_method=single_call")
         raw = json.loads(member_line.split(" raw=", 1)[1].split(" ", 1)[0])
         published = json.loads(member_line.split(" published=", 1)[1].split(" ", 1)[0])
         assert len(raw) == len(published) == 14

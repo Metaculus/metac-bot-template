@@ -96,6 +96,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from contextvars import ContextVar
 
 from forecasting_tools import NumericDistribution, Percentile, PredictedOptionList
 
@@ -103,6 +104,7 @@ from metaculus_bot.question_types import QuestionType
 
 MEMBER_FORECAST_ROLE_MEMBER = "member"
 MEMBER_FORECAST_ROLE_STACKER = "stacker"
+forecast_method: ContextVar[str] = ContextVar("forecast_method", default="single_call")
 
 # The one ``elicitation`` token: a per-bin member. Percentile members carry no field at all.
 ELICITATION_PMF = "pmf"
@@ -172,6 +174,8 @@ def format_member_forecast_marker(
         line += _out_of_range_suffix(out_of_range)
     if elicitation is not None:
         line += f" elicitation={elicitation}"
+    if role == MEMBER_FORECAST_ROLE_MEMBER:
+        line += f" forecast_method={forecast_method.get()}"
     return line
 
 

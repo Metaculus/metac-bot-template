@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from typing import Any, Literal
 
@@ -429,7 +428,6 @@ async def test_deadline_mid_tool_still_returns_banked_findings() -> None:
 
     assert "The statute took effect in 2025." in result.findings_markdown
     assert result.telemetry.deadline_hit is True
-    assert result.ghost is None
 
 
 @pytest.mark.asyncio
@@ -796,21 +794,6 @@ class TestStepCapForcesConclusion:
         # After turn 3 only one turn is left, so the line must say so before the driver spends it.
         assert "you must conclude now" in budget_lines[2]
 
-    async def test_ghost_phase_runs_after_a_step_cap_conclusion(self) -> None:
-        driver = _ResearchUntilForcedDriver(ghost_text='```json\n{"question_type":"binary","posterior_prob":0.3}\n```')
-
-        result = await run_agentic_loop(
-            "system",
-            "user",
-            [_tool_spec("search_web", _search_ok)],
-            _config(max_steps=3, max_tool_calls=100, wall_deadline_s=100.0),
-            llm_call=driver,
-            ghost_prompt="ghost now",
-        )
-
-        assert result.ghost is not None
-        assert result.ghost.parsed_summary == "posterior_prob=0.3000"
-
     async def test_step_forced_conclusion_bypasses_the_conclude_gate(self) -> None:
         """The forced final turn is a budget-exhaustion conclusion, which the W2 gate must never block."""
         driver = _ResearchUntilForcedDriver()
@@ -1061,7 +1044,6 @@ async def test_soft_fail_preserves_banked_findings_on_broken_llm_response() -> N
     )
 
     assert "The agency released the bulletin." in result.findings_markdown
-    assert result.ghost is None
 
 
 @pytest.mark.asyncio
@@ -1084,99 +1066,6 @@ async def test_soft_fail_returns_empty_result_on_injected_loop_bug(monkeypatch: 
     )
 
     assert result.findings_markdown == ""
-    assert result.ghost is None
-
-
-@pytest.mark.asyncio
-async def test_ghost_phase_runs_after_conclude_and_logs_marker(caplog: pytest.LogCaptureFixture) -> None:
-    caplog.set_level(logging.INFO, logger="metaculus_bot.research.agentic.loop")
-    ghost_text = 'analysis\n```json\n{"question_type":"binary","posterior_prob":0.42}\n```'
-    fake_llm = FakeLlm(
-        [
-            _response(tool_calls=[_tool_call("done1", "conclude")]),
-            _response(content=ghost_text),
-        ]
-    )
-
-    result = await run_agentic_loop(
-        "system", "user", [], _config(max_conclude_gate_rejections=0), llm_call=fake_llm, ghost_prompt="ghost now"
-    )
-
-    assert result.ghost is not None
-    assert result.ghost.qtype == "binary"
-    assert result.ghost.parsed_summary == "posterior_prob=0.4200"
-    assert any("GHOST_FORECAST:" in record.getMessage() for record in caplog.records)
-
-
-def _ghost_json_payload(caplog: pytest.LogCaptureFixture) -> dict:
-    """Extract and parse the single GHOST_FORECAST_JSON marker line from captured logs."""
-    lines = [record.getMessage() for record in caplog.records if "GHOST_FORECAST_JSON:" in record.getMessage()]
-    assert len(lines) == 1, f"expected exactly one GHOST_FORECAST_JSON line, got {lines}"
-    blob = lines[0].split("GHOST_FORECAST_JSON:", 1)[1].strip()
-    return json.loads(blob)
-
-
-@pytest.mark.asyncio
-async def test_ghost_phase_emits_full_fidelity_json_marker_binary(caplog: pytest.LogCaptureFixture) -> None:
-    caplog.set_level(logging.INFO, logger="metaculus_bot.research.agentic.loop")
-    ghost_text = 'analysis\n```json\n{"question_type":"binary","posterior_prob":0.42}\n```'
-    fake_llm = FakeLlm([_response(tool_calls=[_tool_call("d", "conclude")]), _response(content=ghost_text)])
-
-    await run_agentic_loop(
-        "system", "user", [], _config(max_conclude_gate_rejections=0), llm_call=fake_llm, ghost_prompt="ghost now"
-    )
-
-    payload = _ghost_json_payload(caplog)
-    assert payload == {"qtype": "binary", "prob": 0.42}
-
-
-@pytest.mark.asyncio
-async def test_ghost_phase_emits_full_fidelity_json_marker_mc(caplog: pytest.LogCaptureFixture) -> None:
-    caplog.set_level(logging.INFO, logger="metaculus_bot.research.agentic.loop")
-    ghost_text = 'analysis\n```json\n{"question_type":"multiple_choice","option_probs":{"Blue":0.3,"Red":0.7}}\n```'
-    fake_llm = FakeLlm([_response(tool_calls=[_tool_call("d", "conclude")]), _response(content=ghost_text)])
-
-    await run_agentic_loop(
-        "system", "user", [], _config(max_conclude_gate_rejections=0), llm_call=fake_llm, ghost_prompt="ghost now"
-    )
-
-    payload = _ghost_json_payload(caplog)
-    assert payload == {"qtype": "multiple_choice", "option_probs": {"Blue": 0.3, "Red": 0.7}}
-
-
-@pytest.mark.asyncio
-async def test_ghost_phase_emits_full_fidelity_json_marker_numeric(caplog: pytest.LogCaptureFixture) -> None:
-    caplog.set_level(logging.INFO, logger="metaculus_bot.research.agentic.loop")
-    ghost_text = (
-        'analysis\n```json\n{"question_type":"numeric","declared_percentiles":{"0.1":10.0,"0.5":20.5,"0.9":30.0}}\n```'
-    )
-    fake_llm = FakeLlm([_response(tool_calls=[_tool_call("d", "conclude")]), _response(content=ghost_text)])
-
-    await run_agentic_loop(
-        "system", "user", [], _config(max_conclude_gate_rejections=0), llm_call=fake_llm, ghost_prompt="ghost now"
-    )
-
-    payload = _ghost_json_payload(caplog)
-    # JSON serializes float keys as strings; the full percentile set survives round-trip.
-    assert payload == {
-        "qtype": "numeric",
-        "declared_percentiles": {"0.1": 10.0, "0.5": 20.5, "0.9": 30.0},
-        "median": 20.5,
-    }
-
-
-@pytest.mark.asyncio
-async def test_ghost_phase_suppresses_json_marker_when_unparseable(caplog: pytest.LogCaptureFixture) -> None:
-    caplog.set_level(logging.INFO, logger="metaculus_bot.research.agentic.loop")
-    fake_llm = FakeLlm([_response(tool_calls=[_tool_call("d", "conclude")]), _response(content="no block here")])
-
-    await run_agentic_loop(
-        "system", "user", [], _config(max_conclude_gate_rejections=0), llm_call=fake_llm, ghost_prompt="ghost now"
-    )
-
-    # Legacy marker still fires (qtype=unknown); the JSON companion is suppressed.
-    assert any("GHOST_FORECAST:" in r.getMessage() for r in caplog.records)
-    assert not any("GHOST_FORECAST_JSON:" in r.getMessage() for r in caplog.records)
 
 
 class TestSummarizeGhost:
@@ -1261,25 +1150,6 @@ class TestSummarizeGhost:
         assert result_qtype == qtype
         mismatch_warns = [r for r in caplog.records if "question_type mismatch" in r.getMessage()]
         assert mismatch_warns == []
-
-
-@pytest.mark.asyncio
-async def test_ghost_phase_numeric_emits_no_qtype_mismatch_warnings(caplog: pytest.LogCaptureFixture) -> None:
-    """End-to-end guard: a numeric ghost run through the full loop leaves no
-    question_type-mismatch WARN in the structured_output_schema logger."""
-    caplog.set_level(logging.WARNING, logger="metaculus_bot.structured_output_schema")
-    ghost_text = (
-        'analysis\n```json\n{"question_type":"numeric","declared_percentiles":{"0.1":10.0,"0.5":20.5,"0.9":30.0}}\n```'
-    )
-    fake_llm = FakeLlm([_response(tool_calls=[_tool_call("d", "conclude")]), _response(content=ghost_text)])
-
-    result = await run_agentic_loop(
-        "system", "user", [], _config(max_conclude_gate_rejections=0), llm_call=fake_llm, ghost_prompt="ghost now"
-    )
-
-    assert result.ghost is not None
-    assert result.ghost.qtype == "numeric"
-    assert [r for r in caplog.records if "question_type mismatch" in r.getMessage()] == []
 
 
 class TestHarvestVerificationTiers:

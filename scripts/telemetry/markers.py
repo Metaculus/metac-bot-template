@@ -467,6 +467,7 @@ MARKER_SPECS: list[MarkerSpec] = [
             r"\s+qtype=(?P<qtype>\S+)\s+raw=(?P<raw>\S+)\s+published=(?P<published>\S+)"
             r"(?:\s+oor_low=(?P<oor_low>\S+)\s+oor_high=(?P<oor_high>\S+))?"
             r"(?:\s+elicitation=(?P<elicitation>\S+))?"
+            r"(?:\s+forecast_method=(?P<forecast_method>\S+))?"
         ),
         qid_kind=QID_KIND_QUESTION_ID,  # every emitter passes question.id_of_question
         raw_fields=frozenset({"raw", "published"}),

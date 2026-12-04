@@ -9,7 +9,6 @@ read its notes, tool calls, tool results and findings (plan:
 - ``build_user_brief(question, bundle_markdown)`` — the frozen-prefix per-question
   brief: question fields, resolution criteria, fine print, forecasting
   window, the real per-qtype forecasting template skeleton, and the full bundle.
-- ``build_ghost_prompt()`` — the post-freeze ghost-forecast instruction (§3).
 
 The user brief is the prompt-cache prefix: the whole thing is frozen before the
 loop starts, and the loop only ever appends (see plan doc §3.6). The numeric and
@@ -24,7 +23,6 @@ from forecasting_tools.data_models.questions import DateQuestion
 from metaculus_bot.numeric.date_axis import as_epoch_question, format_epoch
 from metaculus_bot.numeric.utils import bound_messages, nominal_bounds
 from metaculus_bot.prompts import (
-    GAP_FILL_V1_SECTION_HEADER,
     MARKET_SNAPSHOT_SECTION_HEADER,
     _forecasting_window_str,
     binary_prompt,
@@ -280,25 +278,6 @@ RULES FOR FINDINGS (strictly enforced; violating findings are rejected):
 Today's date is {today}. Forecasts are made as of this date.
 """
 
-_GHOST_PROMPT = """\
-The research phase is closed; your findings are final and will be delivered
-as-is. Now, separately and privately — this will NOT be shown to the other
-forecasters — complete the forecast yourself using the forecasting template
-above, applying your findings. Output only the template's STRUCTURED FORECAST block.
-"""
-
-_GHOST_V1_PROMPT = """\
-The research phase is closed; your findings are final and will be delivered
-as-is. A second, independent research pass ran alongside yours; its section
-follows, exactly as the other forecasters will read it beside your findings.
-
-{v1_section}
-
-Now, separately and privately — this will NOT be shown to the other forecasters —
-complete the forecast yourself using the forecasting template above, applying
-your findings AND the section above. Output only the template's STRUCTURED FORECAST block.
-"""
-
 # Every type the bot forecasts has a template here; a date brief renders its bounds as dates, never epoch floats.
 SupportedQuestion = BinaryQuestion | MultipleChoiceQuestion | NumericQuestion | DateQuestion
 
@@ -320,16 +299,6 @@ def build_system_prompt(today: str) -> str:
         _DELIVER_COMPUTED_TABLE_RULE=_DELIVER_COMPUTED_TABLE_RULE,
         _NO_FORECAST_DURING_RESEARCH_RULE=_NO_FORECAST_DURING_RESEARCH_RULE,
     )
-
-
-def build_ghost_prompt() -> str:
-    """Return the ghost-forecast instruction appended after findings freeze."""
-    return _GHOST_PROMPT
-
-
-def build_ghost_v1_prompt(v1_addendum: str) -> str:
-    """The plain ghost instruction plus gap-fill v1's section, under the header the bundle gives it."""
-    return _GHOST_V1_PROMPT.format(v1_section=f"{GAP_FILL_V1_SECTION_HEADER}\n\n{v1_addendum}")
 
 
 def _question_header(question: SupportedQuestion) -> str:
@@ -399,8 +368,6 @@ def build_user_brief(question: SupportedQuestion, bundle_markdown: str) -> str:
 
 __all__ = [
     "SupportedQuestion",
-    "build_ghost_prompt",
-    "build_ghost_v1_prompt",
     "build_system_prompt",
     "build_user_brief",
 ]
