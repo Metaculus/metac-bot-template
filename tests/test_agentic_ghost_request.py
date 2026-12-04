@@ -21,7 +21,6 @@ from typing import Any
 import pytest
 
 from metaculus_bot.research.agentic.loop import run_agentic_loop, run_ghost_v1
-from metaculus_bot.research.agentic.tool_schemas import _INTERNAL_TOOL_NAMES
 from metaculus_bot.research.agentic.types import ToolOutcome
 from tests.agentic_fakes import FakeLlm
 from tests.agentic_fakes import gap_accounting as _accounting
@@ -80,9 +79,8 @@ async def test_ghost_request_reuses_the_last_turns_tools_and_forbids_tool_use(ca
 
 
 @pytest.mark.asyncio
-async def test_ghost_request_after_a_forced_conclude_reuses_the_internal_only_list() -> None:
-    """When the tool budget forces conclude, the last turn offered only the internal tools; the
-    ghost re-sends exactly that list, since that is the prefix the cache holds."""
+async def test_ghost_request_after_a_forced_conclude_reuses_all_tools() -> None:
+    """The ghost reuses the full tool list after a budget-forced conclusion."""
     fake_llm = FakeLlm(
         [
             _response(tool_calls=[_plan_call()]),
@@ -103,7 +101,7 @@ async def test_ghost_request_after_a_forced_conclude_reuses_the_internal_only_li
 
     assert result.ghost is not None
     conclude_turn, ghost_call = fake_llm.calls[-2:]
-    assert set(_tool_names(conclude_turn["tools"])) == set(_INTERNAL_TOOL_NAMES)
+    assert conclude_turn["tools"] == fake_llm.calls[0]["tools"]
     assert ghost_call["tools"] == conclude_turn["tools"]
     assert ghost_call["tool_choice"] == "none"
 

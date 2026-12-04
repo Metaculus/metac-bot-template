@@ -11,7 +11,8 @@ tests/test_fallback_openrouter.py.
 
 from __future__ import annotations
 
-from typing import Any
+import json
+from typing import Any, Literal
 from unittest.mock import AsyncMock
 
 import litellm.exceptions as litellm_exc
@@ -20,6 +21,7 @@ import pytest
 from metaculus_bot import fallback_openrouter
 from metaculus_bot.credit_telemetry import DONATED_KEY_ALIAS, PERSONAL_KEY_ALIAS, llm_call_metadata
 from metaculus_bot.research.agentic import llm as agentic_llm
+from metaculus_bot.research.agentic.loop import run_agentic_loop
 from metaculus_bot.research.agentic.types import LoopConfig
 
 _DONATED = "sk-donated"
@@ -414,3 +416,89 @@ class TestTransientRetry:
 
         assert result == {"ok": True}
         assert acompletion.await_count == 2
+
+
+class TestAnthropicCaching:
+    @pytest.mark.asyncio
+    async def test_breakpoints_advance_without_mutating_transcript(self, acompletion: AsyncMock) -> None:
+        call = agentic_llm.build_default_llm_call(_config(model="anthropic/claude-test"))
+        messages = _messages()
+        await call(messages, None)
+        first = _last_kwargs(acompletion)["messages"]
+        assert first[0]["content"][-1]["cache_control"] == {"type": "ephemeral"}
+        assert first[-1]["content"][-1]["cache_control"] == {"type": "ephemeral"}
+        assert messages == _messages()
+        messages.append({"role": "user", "content": "next"})
+        await call(messages, None)
+        second = _last_kwargs(acompletion)["messages"]
+        assert second[1]["content"] == "brief"
+        assert second[-1]["content"][-1]["cache_control"] == {"type": "ephemeral"}
+        assert _last_kwargs(acompletion)["extra_body"]["provider"] == {"only": ["anthropic"], "allow_fallbacks": False}
+
+    @pytest.mark.asyncio
+    async def test_direct_route_falls_back_and_strips_only_old_thinking(
+        self, acompletion: AsyncMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("PERSONAL_ANT_KEY", "direct-key")
+        monkeypatch.setenv("OPENROUTER_API_KEY", _PERSONAL)
+        monkeypatch.setattr(agentic_llm, "should_retry_with_general_key", lambda exc: True)
+        error = litellm_exc.AuthenticationError(message="invalid key", model="x", llm_provider="anthropic")
+        acompletion.side_effect = [error, {"ok": True}, {"ok": True}]
+        call = agentic_llm.build_default_llm_call(LoopConfig(model="anthropic/claude-test", route="anthropic"))
+        messages = [*_messages(), {"role": "assistant", "content": "old", "thinking_blocks": [{"signature": "sig"}]}]
+        await call(messages, None)
+        assert acompletion.await_args_list[0].kwargs["model"] == "anthropic/claude-test"
+        assert acompletion.await_args_list[0].kwargs["api_key"] == "direct-key"
+        assert acompletion.await_args_list[1].kwargs["model"] == "openrouter/anthropic/claude-test"
+        assert "thinking_blocks" not in acompletion.await_args_list[1].kwargs["messages"][2]
+        messages += [
+            {"role": "assistant", "content": "new", "reasoning_details": [{"signature": "new"}]},
+            {"role": "user", "content": "continue"},
+        ]
+        await call(messages, None)
+        assert _last_kwargs(acompletion)["messages"][3]["reasoning_details"] == [{"signature": "new"}]
+        assert "thinking_blocks" in messages[2]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("route", "field"), [("openrouter", "reasoning_details"), ("anthropic", "thinking_blocks")]
+    )
+    async def test_loop_replays_signed_blocks_in_next_transport_request(
+        self,
+        route: Literal["openrouter", "anthropic"],
+        field: str,
+        acompletion: AsyncMock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("PERSONAL_ANT_KEY", "direct-key")
+        monkeypatch.setenv("OPENROUTER_API_KEY", _PERSONAL)
+        signed = [{"type": "thinking", "thinking": "private", "signature": "signature"}]
+        call = {
+            "id": "toolu_123",
+            "type": "function",
+            "function": {"name": "set_research_plan", "arguments": '{"gaps": [{"id": "g1", "question": "why"}]}'},
+        }
+        acompletion.side_effect = [
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [call],
+                            "provider_specific_fields": {field: signed},
+                        }
+                    }
+                ],
+                "usage": {"cache_read_input_tokens": 19, "cache_creation_input_tokens": 29},
+            },
+            {"choices": [{"message": {"role": "assistant", "content": "done"}}]},
+            {"choices": [{"message": {"role": "assistant", "content": "done"}}]},
+        ]
+        config = LoopConfig(model="anthropic/claude-test", route=route, max_steps=3, wall_deadline_s=30)
+        result = await run_agentic_loop("system", "user", [], config)
+        replay = acompletion.await_args_list[1].kwargs["messages"][2]
+        assert replay == {"role": "assistant", "content": None, "tool_calls": [call], field: signed}
+        assert json.dumps(replay[field]).encode() == json.dumps(signed).encode()
+        assert result.telemetry.cache_read_tokens == 19
+        assert result.telemetry.cache_write_tokens == 29

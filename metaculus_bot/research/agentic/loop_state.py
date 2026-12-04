@@ -149,6 +149,35 @@ def _parse_response_message(response: Any) -> dict[str, Any]:
     return assistant
 
 
+def _replay_response_message(response: Any) -> dict[str, Any]:
+    message = _get_field(_get_field(response, "choices")[0], "message")
+    if isinstance(message, dict):
+        raw = message
+    elif hasattr(message, "model_dump"):
+        raw = message.model_dump(exclude_none=True)
+    else:
+        raw = {"content": _get_field(message, "content"), "tool_calls": _get_field(message, "tool_calls")}
+    replay: dict[str, Any] = {"role": "assistant", "content": raw.get("content")}
+    calls = raw.get("tool_calls")
+    if calls:
+        replay["tool_calls"] = [
+            call
+            if isinstance(call, dict)
+            else {
+                "id": call.id,
+                "type": "function",
+                "function": {"name": call.function.name, "arguments": call.function.arguments},
+            }
+            for call in calls
+        ]
+    fields = raw.get("provider_specific_fields") or {}
+    for key in ("reasoning_details", "thinking_blocks"):
+        value = raw.get(key) or fields.get(key)
+        if value:
+            replay[key] = value
+    return replay
+
+
 def _normalize_tool_call(raw: Any, index: int) -> dict[str, Any]:
     function = _get_field(raw, "function")
     name = _get_field(function, "name")
@@ -156,12 +185,16 @@ def _normalize_tool_call(raw: Any, index: int) -> dict[str, Any]:
     if not isinstance(name, str) or not name:
         raise ValueError(f"assistant tool call {index} missing function.name")
     call_id = _get_field(raw, "id")
+    if not isinstance(call_id, str) or not call_id:
+        raise ValueError(f"assistant tool call {index} missing id")
+    if not isinstance(arguments, str):
+        raise ValueError(f"assistant tool call {index} arguments was not a string")
     normalized: dict[str, Any] = {
-        "id": call_id if isinstance(call_id, str) and call_id else f"tool_{index}",
+        "id": call_id,
         "type": "function",
         "function": {
             "name": name,
-            "arguments": arguments if isinstance(arguments, str) else "{}",
+            "arguments": arguments,
         },
     }
     return normalized

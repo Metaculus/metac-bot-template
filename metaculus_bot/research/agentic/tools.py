@@ -26,10 +26,13 @@ Detail: ``docs/agentic_gap_fill.md`` "The fetch ladder".
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
+import mimetypes
 import os
 from collections.abc import Sequence
 from dataclasses import replace
+from pathlib import Path
 from time import monotonic
 from urllib.parse import urlparse
 
@@ -45,7 +48,7 @@ from metaculus_bot.constants import (
     RESOLUTION_SOURCE_URL_CONTEXT_MAX_ATTEMPTS,
 )
 from metaculus_bot.research import document_cache, document_text, fetch_markers, source_presentation
-from metaculus_bot.research.agentic import ladder_adapter, local_document
+from metaculus_bot.research.agentic import ladder_adapter, local_document, python_tool
 from metaculus_bot.research.agentic.dispatch import tool_content_body_budget
 from metaculus_bot.research.agentic.fetch_outcomes import (
     DOCUMENT_NEEDED_METHOD,
@@ -70,10 +73,12 @@ from metaculus_bot.research.agentic.tool_descriptions import (
     _VIEW_IMAGE_PARAMETERS,
     FETCH_DESCRIPTION,
     READ_DOCUMENT_DESCRIPTION,
+    RUN_PYTHON_DESCRIPTION,
     SEARCH_NEWS_DESCRIPTION,
     SEARCH_WEB_DESCRIPTION,
     VIEW_IMAGE_DESCRIPTION,
 )
+from metaculus_bot.research.agentic.tool_schemas import RUN_PYTHON_PARAMETERS
 from metaculus_bot.research.agentic.types import EvidencePagination, EvidencePassage, ToolOutcome, ToolSpec
 from metaculus_bot.research.fetch_ladder import run_cache
 from metaculus_bot.research.fetch_ladder.context import LadderContext, LocalReadReceipt, QuestionRungBudget
@@ -1241,6 +1246,32 @@ def question_ladder_context(*, session: object | None = None) -> LadderContext:
     return LadderContext(shared=QuestionRungBudget(), host_sems=_FETCH_HOST_SEMAPHORES, session=session)
 
 
+def _attach_local_file(url: str, outcome: ToolOutcome) -> ToolOutcome:
+    current_workspace = python_tool.workspace.get(None)
+    if current_workspace is not None:
+        artifact = run_cache.source_read_for(url)
+        if artifact is not None:
+            body = artifact.source.body if isinstance(artifact, run_cache.ImageRead) else artifact.body
+            content_type = (
+                artifact.source.content_type if isinstance(artifact, run_cache.ImageRead) else artifact.content_type
+            )
+            if body:
+                suffix = (
+                    Path(urlparse(url).path).suffix
+                    or mimetypes.guess_extension((content_type or "").split(";")[0])
+                    or ".bin"
+                )
+                filename = hashlib.sha256(url.encode()).hexdigest()[:16] + suffix
+                (current_workspace.path / filename).write_bytes(body)
+                current_workspace.sources[filename] = url
+                outcome.local_file = filename
+            else:
+                outcome.local_file = "unavailable"
+        else:
+            outcome.local_file = "unavailable (source may have been read remotely)"
+    return outcome
+
+
 def build_gap_fill_tools(question_topic: str, *, ctx: LadderContext | None = None) -> list[ToolSpec]:
     """The four tools the driver sees, in the order it sees them.
 
@@ -1258,7 +1289,7 @@ def build_gap_fill_tools(question_topic: str, *, ctx: LadderContext | None = Non
         sheet: str | None = None,
     ) -> ToolOutcome:
         """``fetch`` with the question-scoped ladder and image state bound."""
-        return await fetch(
+        outcome = await fetch(
             url,
             start_char,
             member,
@@ -1266,6 +1297,17 @@ def build_gap_fill_tools(question_topic: str, *, ctx: LadderContext | None = Non
             question_topic=question_topic,
             ctx=ctx,
             image_state=image_state,
+        )
+        return _attach_local_file(url, outcome)
+
+    async def _run_python(code: str, input_files: list[str]) -> ToolOutcome:
+        current_workspace = python_tool.workspace.get()
+        return await python_tool.run_python(
+            code,
+            current_workspace.path,
+            current_workspace.sources,
+            input_files,
+            max_output_chars=current_workspace.max_result_chars,
         )
 
     async def _read_document_public(
@@ -1280,7 +1322,8 @@ def build_gap_fill_tools(question_topic: str, *, ctx: LadderContext | None = Non
         merely invented — ``ladder_exhausted: true`` would skip the free ladder. Resolves
         ``read_document`` as a module attribute at call time, so the suite's patches still land.
         """
-        return await read_document(url, ask, member, sheet, ctx=ctx, image_state=image_state)
+        outcome = await read_document(url, ask, member, sheet, ctx=ctx, image_state=image_state)
+        return _attach_local_file(url, outcome)
 
     async def _acquire_image(url: str) -> PlainFetchResult:
         return await _fetch_via_ladder(url, query=question_topic, pol=GAP_FILL_FETCH_POLICY, ctx=ctx)
@@ -1289,6 +1332,13 @@ def build_gap_fill_tools(question_topic: str, *, ctx: LadderContext | None = Non
         return await view_image(url, crop, state=image_state, acquire=_acquire_image)
 
     tools = [
+        ToolSpec(
+            name="run_python",
+            description=RUN_PYTHON_DESCRIPTION,
+            parameters=RUN_PYTHON_PARAMETERS,
+            handler=_run_python,
+            timeout_s=python_tool.PYTHON_TIMEOUT_S + 5,
+        ),
         ToolSpec(
             name="search_news",
             description=SEARCH_NEWS_DESCRIPTION,

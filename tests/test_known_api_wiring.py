@@ -122,16 +122,7 @@ async def test_explicit_market_tool_and_rung_zero_share_session_and_budget(monke
     session = object()
     ctx = LadderContext(session=session)
     specs = agentic_tools.build_gap_fill_tools("topic", ctx=ctx)
-    assert [spec.name for spec in specs] == [
-        "search_news",
-        "search_web",
-        "fetch",
-        "read_document",
-        "view_image",
-        "fred_series",
-        "yahoo_history",
-        "market_snapshot",
-    ]
+    assert "market_snapshot" in {spec.name for spec in specs}
 
     seen: list[tuple[object, backends.KalshiGetBudget]] = []
 

@@ -140,3 +140,5 @@ _VIEW_IMAGE_PARAMETERS = {
     "required": ["url"],
     "additionalProperties": False,
 }
+
+RUN_PYTHON_DESCRIPTION = "Run Python on files delivered by fetch. Supply code and input_files; print the result and supporting rows, then cite the delivered evidence reference."

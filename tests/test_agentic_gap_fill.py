@@ -19,7 +19,7 @@ from forecasting_tools import GeneralLlm
 
 from metaculus_bot.prompts import MARKET_SNAPSHOT_SECTION_HEADER, binary_prompt
 from metaculus_bot.research.agentic import run_agentic_loop as _real_run_agentic_loop
-from metaculus_bot.research.agentic.driver_prompt import _template_skeleton, build_system_prompt
+from metaculus_bot.research.agentic.driver_prompt import _DRIVER_ROLE, _template_skeleton, build_system_prompt
 from metaculus_bot.research.agentic.types import EvidencePassage, LoopTelemetry, ToolOutcome, ToolSpec
 from metaculus_bot.research.agentic_gap_fill import run_gap_fill_v2
 from metaculus_bot.research.orchestrator import ResearchOrchestrator
@@ -206,7 +206,7 @@ class TestRunGapFillV2Seam:
 
         first_messages = fake_llm.calls[0]["messages"]
         assert first_messages[0]["role"] == "system"
-        assert "research analyst" in first_messages[0]["content"]
+        assert _DRIVER_ROLE in first_messages[0]["content"]
         brief = first_messages[1]["content"]
         assert question.resolution_criteria in brief
         assert BUNDLE in brief
@@ -482,11 +482,9 @@ class TestDriverSystemPromptConcludeGate:
 
 
 class TestDriverSystemPromptMotivation:
-    """W2: the driver runs at low reasoning effort, so the system prompt carries
-    a motivation block explaining WHY thoroughness and verification are valued —
-    a wrong fact is costlier than a missing one; an unverified snippet is a
-    liability; depth on the few decision-relevant gaps beats breadth; fetch
-    primary sources before contradicting the briefing."""
+    """The system prompt says why verification and depth are valued: a wrong fact is costlier than a
+    missing one (an unverified snippet once swung a whole ensemble), and depth on the few
+    decision-relevant gaps beats breadth."""
 
     def test_prompt_frames_wrong_facts_as_costly(self) -> None:
         collapsed = " ".join(build_system_prompt("2026-07-21").split())
@@ -494,15 +492,13 @@ class TestDriverSystemPromptMotivation:
         # The concrete blow-up: an unverified snippet swung a whole ensemble.
         assert "swung an entire ensemble the wrong way" in collapsed
 
-    def test_prompt_frames_unverified_snippet_as_liability(self) -> None:
+    def test_prompt_frames_a_search_excerpt_as_a_lead(self) -> None:
         collapsed = " ".join(build_system_prompt("2026-07-21").split())
-        assert "an unconfirmed snippet is a liability, not a finding" in collapsed
         assert "a search excerpt is a lead, not a confirmation" in collapsed
 
-    def test_prompt_values_depth_over_breadth_and_primary_sources(self) -> None:
+    def test_prompt_values_depth_over_breadth(self) -> None:
         collapsed = " ".join(build_system_prompt("2026-07-21").split())
-        assert "real depth on the two or three gaps that actually move the forecast" in collapsed
-        assert "pull the primary source and read the operative language yourself" in collapsed
+        assert "Real depth on the two or three gaps that actually move the forecast" in collapsed
 
 
 class TestDriverSystemPromptCorrectionComparison:

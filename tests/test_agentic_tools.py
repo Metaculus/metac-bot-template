@@ -283,7 +283,7 @@ def _reset_tool_state() -> None:
 
 def test_tool_schemas_round_trip_for_public_tools() -> None:
     tools = agentic_tools.build_gap_fill_tools("topic")
-    schemas = _tool_schemas(tools, must_conclude=False)
+    schemas = _tool_schemas(tools)
 
     by_name = {entry["function"]["name"]: entry["function"] for entry in schemas}
     assert by_name["search_news"]["parameters"]["required"] == ["query"]

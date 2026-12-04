@@ -62,6 +62,7 @@ _METHOD_TO_TIER: dict[str, str] = {
     "llm_extractive": "fetched",
     "known_api": "fetched",
     "image_local": "fetched",
+    "run_python": "fetched",
     "local": "fetched",
     "search": "snippet",
     "news": "snippet",

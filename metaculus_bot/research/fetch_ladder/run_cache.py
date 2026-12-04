@@ -126,6 +126,11 @@ class HtmlRead:
     links: tuple[str, ...]
     routing_body: bytes
     image_leads: tuple[ImageLead, ...] = ()
+    body: bytes = b""
+
+    @property
+    def retained_bytes(self) -> int:
+        return len(self.body)
 
     def _prepare(self, policy: LadderPolicy, *, route: FetchRoute) -> tuple[HtmlVerdict, bool] | FetchResult | None:
         if policy.verdict.body_route(self.content_type or "", self.routing_body, self.url) != "html":
@@ -312,6 +317,11 @@ class TextRead:
     content_type: str | None
     lead: str = ""
     routing_body: bytes = b""
+    body: bytes = b""
+
+    @property
+    def retained_bytes(self) -> int:
+        return len(self.body)
 
     def present(self, policy: LadderPolicy, *, query: str, route: FetchRoute, now: datetime) -> FetchResult | None:
         del query, now
@@ -352,6 +362,11 @@ class PdfRead:
     url: str
     http_status: int
     content_type: str | None
+    body: bytes = b""
+
+    @property
+    def retained_bytes(self) -> int:
+        return len(self.body)
 
     def present(self, policy: LadderPolicy, *, query: str, route: FetchRoute, now: datetime) -> FetchResult | None:
         del now
@@ -380,10 +395,11 @@ class SourceRead:
     http_status: int
     content_type: str | None
     source: ParsedSource
+    body: bytes = b""
 
     @property
     def retained_bytes(self) -> int:
-        return self.source.retained_bytes
+        return self.source.retained_bytes + len(self.body)
 
     def present(self, policy: LadderPolicy, *, query: str, route: FetchRoute, now: datetime) -> FetchResult:
         del now
@@ -488,6 +504,10 @@ class WaybackRead:
     live_failure_class: str | None
     live_exc: str | None
     live_server: str | None
+
+    @property
+    def retained_bytes(self) -> int:
+        return getattr(self.artifact, "retained_bytes", 0)
 
     def present(self, policy: LadderPolicy, *, query: str, route: FetchRoute, now: datetime) -> FetchResult | None:
         uncapped_policy = replace(policy, per_url_max_chars=None)
@@ -697,6 +717,16 @@ def local_source_for(url: str) -> ParsedSource | None:
     _CACHE.move_to_end(url)
     _ENTRIES.move_to_end(entry.sequence)
     return entry.artifact.source
+
+
+def source_read_for(url: str) -> SourceRead | HtmlRead | TextRead | PdfRead | ImageRead | None:
+    entry = _CACHE.get(url)
+    if entry is None:
+        return None
+    artifact = entry.artifact
+    if isinstance(artifact, WaybackRead):
+        artifact = artifact.artifact
+    return artifact if isinstance(artifact, (SourceRead, HtmlRead, TextRead, PdfRead, ImageRead)) else None
 
 
 def image_source_for(url: str) -> ImageSource | None:

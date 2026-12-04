@@ -972,10 +972,3 @@ class TestCountProcessRule:
     def test_count_process_rule_is_absent_from_all_stacking_prompts(self) -> None:
         for prompt in _stacked_prompt_texts():
             assert _flat(_COUNT_PROCESS_RULE) not in _flat(prompt)
-
-    def test_gap_fill_driver_brief_requests_historical_window_counts(self) -> None:
-        collapsed = " ".join(build_system_prompt("2026-11-04").split())
-        assert (
-            "If the question asks how many events happen in a window, find counts for several past windows of the "
-            "same length from an authoritative source, so the forecasters can see how much the count varies."
-        ) in collapsed

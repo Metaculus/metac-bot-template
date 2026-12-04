@@ -27,8 +27,10 @@ import asyncio
 import copy
 import json
 import logging
+import tempfile
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, Literal, get_args
 
 from pydantic import ValidationError
@@ -36,6 +38,7 @@ from pydantic import ValidationError
 from metaculus_bot.constants import GAP_FILL_V2_EVIDENCE_FINDING_MAX_CHARS
 from metaculus_bot.numeric.date_axis import format_epoch, to_epoch
 from metaculus_bot.question_types import QuestionType
+from metaculus_bot.research.agentic import python_tool
 from metaculus_bot.research.agentic.artifact import detachment_lint, render_findings
 from metaculus_bot.research.agentic.dispatch import (
     _absorb_tool_results,
@@ -62,9 +65,11 @@ from metaculus_bot.research.agentic.llm import LlmCall, build_default_llm_call
 from metaculus_bot.research.agentic.loop_state import (
     _budget_line,
     _extract_tool_calls,
+    _get_field,
     _LoopState,
     _must_conclude,
     _parse_response_message,
+    _replay_response_message,
     _ToolCall,
     _ToolExecutionResult,
 )
@@ -89,6 +94,7 @@ from metaculus_bot.research.agentic.types import (
     GhostForecast,
     LoopConfig,
     LoopResult,
+    LoopTelemetry,
     ResearchPlan,
     ToolOutcome,
     ToolSpec,
@@ -126,6 +132,8 @@ def _materialize_text_proposal(raw: dict[str, Any], state: _LoopState) -> tuple[
         return None, (
             f"cited evidence exceeds {GAP_FILL_V2_EVIDENCE_FINDING_MAX_CHARS} characters; choose a smaller adequate set"
         )
+    if raw.get("evidence_kind") == "run_python" and any(item.retrieval_method != "run_python" for item in evidence):
+        return None, "run_python findings require computed evidence"
     source_url = raw.get("source_url")
     if source_url is not None and source_url != evidence[0].source_url:
         return None, "source_url disagrees with cited evidence_ref source"
@@ -196,7 +204,7 @@ def _validate_findings_payload(
         if not isinstance(raw_finding, dict):
             rejected.append(f"{label}[{index}] invalid: expected an object")
             continue
-        if raw_finding.get("evidence_kind", "text") == "text":
+        if raw_finding.get("evidence_kind", "text") in ("text", "run_python"):
             proposal, reason = _materialize_text_proposal(raw_finding, state)
             if reason is not None:
                 provenance_rejections += 1
@@ -432,8 +440,9 @@ async def _execute_tool_batch(
     state: _LoopState,
     config: LoopConfig,
     now: Callable[[], float],
+    must_conclude: bool,
 ) -> None:
-    admitted = _admit_tool_calls(tool_calls, state, config)
+    admitted = _admit_tool_calls(tool_calls, state, config, must_conclude=must_conclude)
     results = await asyncio.gather(
         *[_execute_one_tool_call(tool_call, tools_by_name, state, config, now=now) for tool_call in admitted.accepted]
     )
@@ -597,7 +606,9 @@ async def _run_ghost_phase(
     signal and must not gate a run — score it against resolution, not the panel.
     """
     state.messages.append({"role": "user", "content": ghost_prompt})
-    assistant_message = await _complete_ghost(state.messages, tools_json, llm_call, log_prefix, phase="Ghost phase")
+    assistant_message = await _complete_ghost(
+        state.messages, tools_json, llm_call, log_prefix, phase="Ghost phase", telemetry=state.telemetry
+    )
     if assistant_message is None:
         return None
     state.messages.append(assistant_message)
@@ -611,11 +622,14 @@ async def _complete_ghost(
     log_prefix: str,
     *,
     phase: str,
+    telemetry: LoopTelemetry | None = None,
 ) -> dict[str, Any] | None:
     """One tool-forbidden ghost completion on the research turns' tool list, or None on timeout or failure."""
     try:
         # Same tool list as the last research turn, tools forbidden via tool_choice: the cached prefix keeps matching.
         response = await asyncio.wait_for(llm_call(messages, tools_json, tool_choice="none"), timeout=_GHOST_TIMEOUT_S)
+        if telemetry is not None:
+            _accumulate_cache_usage(telemetry, response)
         return _parse_response_message(response)
     except TimeoutError:
         logger.warning("%s%s timed out after %.0fs", log_prefix, phase, _GHOST_TIMEOUT_S)
@@ -654,6 +668,20 @@ async def run_ghost_v1(context: GhostContext, ghost_prompt: str, *, log_prefix: 
     return _log_ghost(assistant_message, log_prefix, _GHOST_V1_MARKER)
 
 
+def _accumulate_cache_usage(telemetry: LoopTelemetry, response: Any) -> None:
+    usage = _get_field(response, "usage")
+    details = _get_field(usage, "prompt_tokens_details")
+    telemetry.cache_read_tokens += (
+        _get_field(details, "cached_tokens") or _get_field(usage, "cache_read_input_tokens") or 0
+    )
+    telemetry.cache_write_tokens += (
+        _get_field(details, "cache_write_tokens")
+        or _get_field(details, "cache_creation_tokens")
+        or _get_field(usage, "cache_creation_input_tokens")
+        or 0
+    )
+
+
 async def _run_loop_body(
     *,
     state: _LoopState,
@@ -665,18 +693,26 @@ async def _run_loop_body(
     now: Callable[[], float],
 ) -> LoopResult:
     tools_by_name = {tool.name: tool for tool in tools}
-    offered_tools: list[dict[str, Any]] = []
+    offered_tools = _tool_schemas(tools)
 
     while not state.stop_loop and state.telemetry.steps < config.max_steps:
-        offered_tools = _tool_schemas(tools, _must_conclude(state, config, now))
         response = await llm_call(state.messages, offered_tools)
+        must_conclude = _must_conclude(state, config, now)
         assistant_message = _parse_response_message(response)
-        state.messages.append(assistant_message)
+        state.messages.append(_replay_response_message(response))
+        _accumulate_cache_usage(state.telemetry, response)
         state.telemetry.steps += 1
 
         tool_calls = _extract_tool_calls(assistant_message)
         if tool_calls:
-            await _execute_tool_batch(tool_calls, tools_by_name=tools_by_name, state=state, config=config, now=now)
+            await _execute_tool_batch(
+                tool_calls,
+                tools_by_name=tools_by_name,
+                state=state,
+                config=config,
+                now=now,
+                must_conclude=must_conclude,
+            )
             continue
 
         if state.nudged_for_no_action:
@@ -745,6 +781,11 @@ async def run_agentic_loop(
     # Briefing URLs ground non-discrepancy findings only: docs/agentic_gap_fill.md "The findings gates".
     state.briefing_urls = set(_iter_normalized_urls(user_brief))
 
+    temporary_directory = tempfile.TemporaryDirectory(prefix="agentic-python-")
+
+    workspace_token = python_tool.workspace.set(
+        python_tool.PythonWorkspace(Path(temporary_directory.name), max_result_chars=config.max_result_chars)
+    )
     try:
         return await asyncio.wait_for(
             _run_loop_body(
@@ -775,6 +816,9 @@ async def run_agentic_loop(
         # error= is the only field separating a crash from an idle run; sanitize for the marker regex.
         state.telemetry.error = repr(exc).replace("\n", " ")
         return _finalize_loop_exit(state, now_fn, log_prefix)
+    finally:
+        python_tool.workspace.reset(workspace_token)
+        temporary_directory.cleanup()
 
 
 __all__ = ["LlmCall", "run_agentic_loop", "run_ghost_v1"]

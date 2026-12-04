@@ -63,6 +63,7 @@ class ToolOutcome(BaseModel):
     image_views: list[ImageView] = Field(default_factory=list)
     evidence_passages: list[EvidencePassage] = Field(default_factory=list)
     evidence_pagination: EvidencePagination | None = None
+    local_file: str | None = None
 
     model_config = {"arbitrary_types_allowed": True}
 
@@ -90,7 +91,7 @@ class Finding(BaseModel):
     derivation: str | None = None
     # Code-stamped from the cited observations for new findings, never driver-claimed.
     verification_tier: Literal["fetched", "snippet"] | None = None
-    evidence_kind: Literal["text", "image"] = "text"
+    evidence_kind: Literal["text", "image", "run_python"] = "text"
     image_id: str | None = None
     visual_observation: str | None = None
     finding_id: str | None = None
@@ -100,7 +101,7 @@ class Finding(BaseModel):
 
     @model_validator(mode="after")
     def validate_evidence(self) -> Finding:
-        if self.evidence_kind == "text" and not self.quote and not self.evidence_refs:
+        if self.evidence_kind != "image" and not self.quote and not self.evidence_refs:
             raise ValueError("text evidence requires quote")
         if self.evidence_kind == "image":
             if not self.image_id:
@@ -174,6 +175,7 @@ class LoopConfig:
 
     model: str
     reasoning_effort: str = "medium"
+    route: Literal["openrouter", "anthropic"] = "openrouter"
     max_tool_calls: int = GAP_FILL_V2_MAX_TOOL_CALLS
     wall_deadline_s: float = GAP_FILL_V2_WALL_DEADLINE
     conclude_threshold_s: float = GAP_FILL_V2_CONCLUDE_THRESHOLD
@@ -195,6 +197,8 @@ class LoopTelemetry:
 
     model: str = ""
     steps: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
     tool_calls: int = 0
     per_tool_counts: dict[str, int] = field(default_factory=dict)
     rendered_fetches: int = 0

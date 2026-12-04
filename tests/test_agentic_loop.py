@@ -7,7 +7,13 @@ from typing import Any, Literal
 
 import pytest
 
-from metaculus_bot.research.agentic.loop import _summarize_ghost, run_agentic_loop
+from metaculus_bot.research.agentic.loop import (
+    _actions_cite_fetch,
+    _harvest_verification_tiers,
+    _normalize_url,
+    _summarize_ghost,
+    run_agentic_loop,
+)
 from metaculus_bot.research.agentic.types import EvidencePassage, ToolOutcome
 from metaculus_bot.structured_output_schema import NumericStructured
 from tests.agentic_fakes import FakeLlm
@@ -336,7 +342,7 @@ async def test_parallel_tool_calls_execute_concurrently_and_append_budget_line()
 
 
 @pytest.mark.asyncio
-async def test_budget_threshold_switches_to_conclude_mode_and_shrinks_tools() -> None:
+async def test_budget_threshold_switches_to_conclude_mode_and_keeps_tools() -> None:
     clock = FakeClock()
 
     async def search_web(**_: Any) -> ToolOutcome:
@@ -364,9 +370,8 @@ async def test_budget_threshold_switches_to_conclude_mode_and_shrinks_tools() ->
     # [1]) advances the clock to 5s remaining, tipping into must-conclude mode.
     # The default plan's gap id trails as the W1 work-list suffix.
     assert "[budget: 5s remaining — you must conclude now plan_gaps=[g1]]" in _tool_messages(result)[1]["content"]
-    # calls[2] is the conclude turn — the first LLM call made after the clock
-    # crossed the threshold, so its tool schema is shrunk to internals only.
-    assert _tool_names(fake_llm.calls[2]["tools"]) == ["set_research_plan", "record_findings", "conclude"]
+    # The concluding turn keeps the same tool list.
+    assert fake_llm.calls[2]["tools"] == fake_llm.calls[0]["tools"]
 
 
 @pytest.mark.asyncio
@@ -418,7 +423,7 @@ async def test_deadline_mid_tool_still_returns_banked_findings() -> None:
             _tool_spec("source_tool", source_tool),
             _tool_spec("slow_tool", slow_tool, timeout_s=1.0),
         ],
-        _config(wall_deadline_s=0.05, max_steps=3),
+        _config(wall_deadline_s=0.05, conclude_threshold_s=0.001, max_steps=4),
         llm_call=fake_llm,
     )
 
@@ -689,8 +694,7 @@ async def test_cap_exhaustion_restricts_next_step_to_internal_tools() -> None:
     async def search_web(**_: Any) -> ToolOutcome:
         return ToolOutcome(content_markdown="done", method="search")
 
-    # Budget of 2: the plan call (1) plus one external search (2) exhaust it, so
-    # the conclude turn's tool schema shrinks to internals only.
+    # The plan and search exhaust the budget before the concluding turn.
     fake_llm = FakeLlm(
         [
             _response(tool_calls=[_plan_call()]),
@@ -707,8 +711,8 @@ async def test_cap_exhaustion_restricts_next_step_to_internal_tools() -> None:
         llm_call=fake_llm,
     )
 
-    # calls[2] is the conclude turn — offered only internal tools once the cap hit.
-    assert _tool_names(fake_llm.calls[2]["tools"]) == ["set_research_plan", "record_findings", "conclude"]
+    # The concluding turn keeps the same tools.
+    assert fake_llm.calls[2]["tools"] == fake_llm.calls[0]["tools"]
     assert result.telemetry.tool_calls == 3
 
 
@@ -716,7 +720,7 @@ class _ResearchUntilForcedDriver:
     """A driver that researches whenever external tools are offered and concludes only when forced.
 
     It plans on turn one, then searches on every turn that offers ``search_web``, and calls
-    ``conclude`` as soon as the schema shrinks to internal tools. This is the shape of the
+    ``conclude`` when the budget line says to conclude. This is the shape of the
     2026-09-22 smoke (Q14333): a diligent driver that never volunteers a conclusion, so the
     loop's own budget signals are the only thing that can make it wrap up.
     """
@@ -738,7 +742,7 @@ class _ResearchUntilForcedDriver:
         turn = len(self.calls)
         if turn == 1:
             return _response(tool_calls=[_plan_call()])
-        if "search_web" in _tool_names(tools):
+        if not any("you must conclude now" in str(message.get("content")) for message in messages[-1:]):
             return _response(tool_calls=[_tool_call(f"search{turn}", "search_web", {"query": f"q{turn}"})])
         return _response(tool_calls=[_tool_call(f"done{turn}", "conclude", {"gap_accounting": _accounting("g1")})])
 
@@ -769,7 +773,7 @@ class TestStepCapForcesConclusion:
 
         assert result.telemetry.steps == max_steps
         assert result.telemetry.concluded_early is True
-        assert _tool_names(driver.calls[-1]["tools"]) == ["set_research_plan", "record_findings", "conclude"]
+        assert driver.calls[-1]["tools"] == driver.calls[0]["tools"]
         assert all("search_web" in _tool_names(call["tools"]) for call in driver.calls[:-1])
 
     async def test_budget_line_counts_turns_and_announces_the_final_turn(self) -> None:
@@ -1285,8 +1289,6 @@ class TestHarvestVerificationTiers:
     failed/blocked outcome or a non-retrieval method grants no tier at all."""
 
     def test_fetched_class_methods_tier_argument_urls_fetched(self) -> None:
-        from metaculus_bot.research.agentic.loop import _harvest_verification_tiers
-
         # pdf_local and digest_local belong in this class because both mean we decoded the bytes
         # the host served (pypdf text, then a deterministic passage selection), which is a
         # stronger claim than "document" — a model's reading of a URL we never saw ourselves.
@@ -1301,8 +1303,6 @@ class TestHarvestVerificationTiers:
     def test_fetched_class_does_not_tier_body_or_link_urls(self) -> None:
         """A fetch's outbound links and in-body URLs are leads, not pages we
         read — only the requested URL earns the fetched tier from this call."""
-        from metaculus_bot.research.agentic.loop import _harvest_verification_tiers
-
         tiers = _harvest_verification_tiers(
             "fetch",
             {"url": "https://x.example/a"},
@@ -1318,8 +1318,6 @@ class TestHarvestVerificationTiers:
         """F1: read_document takes a free-text ``ask``. A URL the driver types
         into ``ask`` (e.g. "compare with https://other") was never retrieved —
         only the ``url`` page was — so only ``url`` earns the fetched tier."""
-        from metaculus_bot.research.agentic.loop import _harvest_verification_tiers
-
         tiers = _harvest_verification_tiers(
             "read_document",
             {"url": "https://x.example/a", "ask": "how does this compare to https://other.example/b?"},
@@ -1328,8 +1326,6 @@ class TestHarvestVerificationTiers:
         assert tiers == {"https://x.example/a": "fetched"}
 
     def test_search_class_methods_tier_all_surfaced_urls_snippet(self) -> None:
-        from metaculus_bot.research.agentic.loop import _harvest_verification_tiers
-
         for method in ("search", "news"):
             tiers = _harvest_verification_tiers(
                 "search_web",
@@ -1345,8 +1341,6 @@ class TestHarvestVerificationTiers:
     def test_failed_outcome_grants_no_tier(self) -> None:
         """The 131.3 mechanism: a fetch that 403s (status != ok) confers no
         authority, so a later search snippet of the same fact stays snippet."""
-        from metaculus_bot.research.agentic.loop import _harvest_verification_tiers
-
         tiers = _harvest_verification_tiers(
             "fetch",
             {"url": "https://x.example/a"},
@@ -1355,8 +1349,6 @@ class TestHarvestVerificationTiers:
         assert tiers == {}
 
     def test_internal_tool_and_unknown_method_grant_no_tier(self) -> None:
-        from metaculus_bot.research.agentic.loop import _harvest_verification_tiers
-
         assert (
             _harvest_verification_tiers("record_findings", {}, ToolOutcome(content_markdown="ok", method="internal"))
             == {}
@@ -1377,8 +1369,6 @@ class TestActionsCiteFetch:
     both cleared the floor with zero real retrievals."""
 
     def test_narration_words_containing_read_do_not_clear(self) -> None:
-        from metaculus_bot.research.agentic.loop import _actions_cite_fetch
-
         for phrase in (
             "already covered by the briefing",
             "spread the estimates across scenarios",
@@ -1389,8 +1379,6 @@ class TestActionsCiteFetch:
             assert _actions_cite_fetch(phrase) is False, phrase
 
     def test_failed_or_attempted_fetch_note_does_not_clear(self) -> None:
-        from metaculus_bot.research.agentic.loop import _actions_cite_fetch
-
         for phrase in (
             "could not fetch the primary source",
             "tried to fetch but it 403'd",
@@ -1399,8 +1387,6 @@ class TestActionsCiteFetch:
             assert _actions_cite_fetch(phrase) is False, phrase
 
     def test_real_fetch_read_mentions_clear(self) -> None:
-        from metaculus_bot.research.agentic.loop import _actions_cite_fetch
-
         for phrase in (
             "read the PDF and confirmed the figure",
             "fetched the release",
@@ -1460,20 +1446,77 @@ class TestFetchFloorCountsSuccessfulRetrievals:
 
 class TestNormalizeUrl:
     def test_lowercases_scheme_and_host_only(self) -> None:
-        from metaculus_bot.research.agentic.loop import _normalize_url
-
         assert _normalize_url("HTTPS://Example.COM/Path") == "https://example.com/Path"
 
     def test_strips_trailing_slash_fragment_and_trackers(self) -> None:
-        from metaculus_bot.research.agentic.loop import _normalize_url
-
         assert (
             _normalize_url("https://example.com/report/?utm_source=x&id=7&gclid=abc#frag")
             == "https://example.com/report?id=7"
         )
 
     def test_rejects_non_http_scheme(self) -> None:
-        from metaculus_bot.research.agentic.loop import _normalize_url
-
         assert _normalize_url("ftp://example.com/file") is None
         assert _normalize_url("not a url") is None
+
+
+class TestTransportReplay:
+    @pytest.mark.parametrize("field", ["reasoning_details", "thinking_blocks"])
+    async def test_provider_thinking_and_tool_arguments_survive_next_turn(self, field: str) -> None:
+        signed = [{"type": "reasoning.text", "text": "thinking", "signature": "signed.value"}]
+        original_call = {
+            "id": "toolu_original",
+            "type": "function",
+            "function": {"name": "set_research_plan", "arguments": '{ "gaps": [{"id":"g1", "question":"Why?"}] }'},
+        }
+        response = {
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [original_call],
+                        "provider_specific_fields": {field: signed},
+                    }
+                }
+            ],
+            "usage": {"prompt_tokens_details": {"cached_tokens": 12, "cache_write_tokens": 34}},
+        }
+        fake = FakeLlm([response, _response(tool_calls=[_tool_call("done", "conclude")])])
+        result = await run_agentic_loop("system", "user", [], _config(max_conclude_gate_rejections=0), llm_call=fake)
+        replay = fake.calls[1]["messages"][2]
+        assert replay == {"role": "assistant", "content": None, "tool_calls": [original_call], field: signed}
+        assert result.telemetry.cache_read_tokens == 12
+        assert result.telemetry.cache_write_tokens == 34
+
+    @pytest.mark.parametrize("trigger", ["deadline", "calls", "steps"])
+    async def test_research_calls_are_rejected_when_conclusion_is_required(self, trigger: str) -> None:
+        clock = FakeClock()
+        invoked: list[str] = []
+
+        async def search_web(**_: Any) -> ToolOutcome:
+            invoked.append("search")
+            if trigger == "deadline":
+                clock.advance(95)
+            return ToolOutcome(content_markdown="result")
+
+        responses = [_response(tool_calls=[_plan_call()])]
+        if trigger != "steps":
+            responses.append(_response(tool_calls=[_tool_call("first", "search_web")]))
+        responses.append(_response(tool_calls=[_tool_call("rejected", "search_web")]))
+        if trigger != "steps":
+            responses.append(_response(tool_calls=[_tool_call("done", "conclude")]))
+        fake = FakeLlm(responses)
+        config = _config(
+            wall_deadline_s=100,
+            conclude_threshold_s=10,
+            max_steps=2 if trigger == "steps" else 4,
+            max_tool_calls=2 if trigger == "calls" else 100,
+        )
+        result = await run_agentic_loop(
+            "system", "user", [_tool_spec("search_web", search_web)], config, llm_call=fake, now=clock
+        )
+        rejected = next(message for message in _tool_messages(result) if message["tool_call_id"] == "rejected")
+        assert "status: error" in rejected["content"]
+        assert "conclude" in rejected["content"]
+        assert len(invoked) == (0 if trigger == "steps" else 1)
+        assert all(call["tools"] == fake.calls[0]["tools"] for call in fake.calls)

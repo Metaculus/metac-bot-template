@@ -8,7 +8,7 @@ provenance. That tuple is the single authority for the membership test, which
 provenance harvesting, the per-gap research floor and batch admission all key
 off; a second copy would drift. Second, the JSON-schema builders for the tool
 list advertised on every LLM turn (internal tools always, the research tools
-only until the driver must conclude).
+through the concluding turn).
 
 ``_tool_schemas`` is a monkeypatch surface for the loop's soft-fail test, so
 ``loop.py`` imports it and calls it through its own module global.
@@ -19,6 +19,13 @@ from __future__ import annotations
 from typing import Any
 
 from metaculus_bot.research.agentic.types import ToolSpec
+
+RUN_PYTHON_PARAMETERS = {
+    "type": "object",
+    "properties": {"code": {"type": "string"}, "input_files": {"type": "array", "items": {"type": "string"}}},
+    "required": ["code", "input_files"],
+    "additionalProperties": False,
+}
 
 _INTERNAL_TOOL_TIMEOUT_S = 5.0
 _INTERNAL_TOOL_NAMES = ("set_research_plan", "record_findings", "conclude")
@@ -48,7 +55,7 @@ def _internal_tool_schemas() -> list[dict[str, Any]]:
                         "source_url": {"type": "string"},
                         "evidence_refs": {"type": "array", "items": {"type": "string"}, "minItems": 1},
                         "replaces_finding_id": {"type": "string"},
-                        "evidence_kind": {"type": "string", "enum": ["text", "image"], "default": "text"},
+                        "evidence_kind": {"type": "string", "enum": ["text", "image", "run_python"], "default": "text"},
                         "image_id": {
                             "type": "string",
                             "description": "For image evidence, the image_id delivered by a preceding tool result.",
@@ -187,8 +194,5 @@ def _internal_tool_schemas() -> list[dict[str, Any]]:
     ]
 
 
-def _tool_schemas(tools: list[ToolSpec], must_conclude: bool) -> list[dict[str, Any]]:
-    internal = _internal_tool_schemas()
-    if must_conclude:
-        return internal
-    return internal + [_tool_schema(tool.name, tool.description, tool.parameters) for tool in tools]
+def _tool_schemas(tools: list[ToolSpec]) -> list[dict[str, Any]]:
+    return _internal_tool_schemas() + [_tool_schema(tool.name, tool.description, tool.parameters) for tool in tools]
