@@ -16,6 +16,7 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.ticker import NullFormatter
+from matplotlib.transforms import Bbox
 
 BACKGROUND = "#15171c"
 INK = "#e8eaee"
@@ -137,7 +138,7 @@ def ability_forest(
     _horizontal_grid(ax)
     _vendor_legend(ax, [v for v in VENDOR_COLORS if v in set(ordered["vendor"])])
     fig.tight_layout(rect=(0, 0.06, 1, 1))
-    note = " Shaded, bold rows: the latest members." if len(highlight) else ""
+    note = " Shaded, bold rows: the current members." if len(highlight) else ""
     _caption(fig, INTERVAL_NOTE + " n is the number of scored forecasts." + note)
     return fig
 
@@ -343,8 +344,9 @@ def grouped_intervals(
     `table` has columns label, group, estimate, low and high; rows keep their first-seen order, top to bottom.
     """
     labels = list(dict.fromkeys(table["label"]))
-    fig, ax = plt.subplots(figsize=(9, 0.5 * len(labels) + 1.8))
-    offsets = np.linspace(-0.18, 0.18, len(groups)) if len(groups) > 1 else np.zeros(1)
+    height = 0.5 * len(labels) + 2.2
+    fig, ax = plt.subplots(figsize=(9, height))
+    offsets = np.linspace(0.18, -0.18, len(groups)) if len(groups) > 1 else np.zeros(1)
     base = {label: len(labels) - 1 - index for index, label in enumerate(labels)}
     for offset, group, color in zip(offsets, groups, PALETTE, strict=False):
         rows = table[table["group"] == group]
@@ -357,8 +359,10 @@ def grouped_intervals(
     ax.set_xlabel(xlabel)
     fig.suptitle(title, x=0.01, ha="left", fontweight="bold", fontsize=13)
     _horizontal_grid(ax)
-    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.12), ncol=len(groups))
-    fig.tight_layout(rect=(0, 0.06, 1, 1))
+    fig.legend(
+        *ax.get_legend_handles_labels(), loc="lower center", bbox_to_anchor=(0.5, 0.3 / height), ncol=len(groups)
+    )
+    fig.tight_layout(rect=(0, 0.75 / height, 1, 1))
     _caption(fig, caption)
     return fig
 
@@ -375,10 +379,6 @@ def ability_by_release(table: pd.DataFrame, trend: pd.DataFrame, *, title: str) 
         color = VENDOR_COLORS[str(vendor)]
         ax.vlines(group["released"], group["ability_low_90"], group["ability_high_90"], color=color, lw=1.2, alpha=0.8)
         ax.scatter(group["released"], group["ability"], color=color, s=30, zorder=3)
-    for row in table.itertuples(index=False):
-        ax.annotate(
-            str(row.model), (row.released, row.ability), xytext=(4, 3), textcoords="offset points", fontsize=7.5
-        )
     ax.axhline(0, color=MUTED_INK, lw=0.8, ls="--")
     ax.xaxis.set_major_formatter(mdates.DateFormatter("%b %Y"))
     ax.set_xlabel("Release date")
@@ -386,6 +386,7 @@ def ability_by_release(table: pd.DataFrame, trend: pd.DataFrame, *, title: str) 
     ax.set_title(title)
     _vendor_legend(ax, [vendor for vendor in VENDOR_COLORS if vendor in set(table["vendor"])], below=-0.1)
     fig.tight_layout(rect=(0, 0.05, 1, 1))
+    _place_point_labels(ax, mdates.date2num(table["released"]), table["ability"].to_numpy(), table["model"].tolist())
     _caption(
         fig,
         "Bars: 90% intervals. Gray line and band: the shared release-date trend (mean, 90%), centered on the fitted models.",
@@ -417,3 +418,46 @@ def type_ability_grid(table: pd.DataFrame, *, title: str, type_names: Mapping[st
     fig.tight_layout(rect=(0, 0.05, 1, 1))
     _caption(fig, INTERVAL_NOTE)
     return fig
+
+
+LABEL_OFFSETS = ((4, 3), (4, -11), (4, 13), (4, -21), (4, 23), (4, -31), (-4, 3), (-4, -11), (-4, 13), (-4, -21))
+
+
+def _place_point_labels(ax: Axes, xs: np.ndarray, ys: np.ndarray, labels: list[str]) -> None:
+    """Label each point at the first nearby offset whose text box overlaps no label placed before it.
+
+    A label moved off the default spot gets a thin leader line to its point; if every spot collides, the default wins.
+    """
+    renderer = ax.figure.canvas.get_renderer()  # pyright: ignore[reportAttributeAccessIssue]
+    label_boxes: list[Bbox] = []
+    leader = {"arrowstyle": "-", "color": MUTED_INK, "lw": 0.5}
+    for index in np.argsort(-np.asarray(ys)):
+        point = (float(xs[index]), float(ys[index]))
+        offset = next(
+            (
+                spot
+                for spot in LABEL_OFFSETS
+                if not any(_label_box(ax, point, labels[index], offset=spot).overlaps(box) for box in label_boxes)
+            ),
+            LABEL_OFFSETS[0],
+        )
+        text = ax.annotate(
+            labels[index],
+            point,
+            xytext=offset,
+            textcoords="offset points",
+            fontsize=7.5,
+            ha="left" if offset[0] > 0 else "right",
+            arrowprops=None if offset == LABEL_OFFSETS[0] else leader,
+        )
+        label_boxes.append(text.get_window_extent(renderer))
+
+
+def _label_box(ax: Axes, point: tuple[float, float], label: str, *, offset: tuple[int, int]) -> Bbox:
+    """The display box a label would take at `offset` from `point`, slightly padded."""
+    text = ax.annotate(
+        label, point, xytext=offset, textcoords="offset points", fontsize=7.5, ha="left" if offset[0] > 0 else "right"
+    )
+    box = text.get_window_extent(ax.figure.canvas.get_renderer()).expanded(1.05, 1.15)  # pyright: ignore[reportAttributeAccessIssue]
+    text.remove()
+    return box

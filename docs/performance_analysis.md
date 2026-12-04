@@ -829,10 +829,15 @@ per-item term that absorbs difficulty, sum-to-zero identification and wide abili
 because the response here is a continuous score per model and question rather than a benchmark accuracy.
 
 `make model_ability` reads `backtests/trace_index/` (build it with `make trace_index`) and writes `ability.csv`,
-`pairwise.csv`, `linking.csv` and `summary.json` to `scratch/model_ability/`. It is free and offline. The results
-notebook is `notebooks/model_ability.py` (marimo, not a project dependency):
-`uv run --with marimo marimo edit notebooks/model_ability.py`. It saves its fits under `scratch/model_ability/fits/`, one
-folder per index build, so the first run on a new build takes about 40 minutes and later runs about two.
+`ability_by_type.csv`, `period_deviations.csv`, `spreads.csv`, `pairwise.csv`, `linking.csv` and `summary.json` to
+`scratch/model_ability/` (`ARGS="--spec pooled"` fits the earlier one-ability-per-model specification). It is free
+and offline. One fit takes about two minutes: chains run in parallel, one per CPU device, which the module requests
+from JAX at import (`numpyro.set_host_device_count`), so import it before anything else starts JAX. The review notebook
+is `notebooks/model_ability_review.py` (marimo, not a project dependency:
+`uv run --with marimo marimo edit notebooks/model_ability_review.py`); it compares the two specifications, explains
+the same-model gaps across periods and exports dark SVG and PNG figures to `scratch/model_ability/figures/`. The
+longer `notebooks/model_ability.py` documents the pooled specification. Both save fits and tables under
+`scratch/model_ability/fits/`, one folder per index build.
 
 **The response is the member's own score, never a peer score.** `own_score` in `members.parquet` is the Metaculus
 baseline log score of the member's declared forecast scored alone (`member_replay.replay_solo_score`). It is
@@ -841,13 +846,26 @@ recomputed from `prob_on_outcome` with the 2% and 98% clamp, because comment val
 1% and 99% before the widening flip. Numeric scores at the grid's floor (`score_censored`) are kept as observed: the
 floor is what such a forecast earns.
 
-**The model.** `score[q, m] = offset[q] + ability[m] + noise`, with normal noise whose scale is one value per
-question type times one multiplier per model. The question offset has a flat prior and is integrated out in closed
-form, so the fit has about 60 parameters and samples in a few minutes under the strict gate in
-`posterior_summary.py`. Ability is in score points per question relative to the mean of the fitted models, so the
-difference between two abilities is the expected difference in their scores on the same question. Comparisons across
-eras rest on chains of shared questions; `linking_table` reports each pair's direct overlap, hops and weakest link,
-and the preparation step raises if the model graph is disconnected.
+**The model.** `score[q, m] = offset[q] + ability[m, type(q)] + deviation[m, period(q)] + noise`, with normal noise
+whose scale is one value per question type times one multiplier per model. The question offset has a flat prior and
+is integrated out in closed form; a proper prior would let which questions a model saw leak into its ability. The
+ability is `vendor effect + trend(release date) + tier effect + model deviation + model-by-type deviation`. The trend
+is one natural cubic spline in release date shared by all vendors, with knots at Harrell's 5th, 35th, 65th and 95th
+percentiles of the fitted models' dates; the tier effect separates small or fast models (Sonnet, Flash, the fast Grok
+variants) from flagships; dates and tiers live in `constants.MODEL_RELEASES` (receipt in `docs/constants.md`). Each
+deviation (vendor, model, model by type, model by period) is a unit normal times a learned spread with a half-normal
+prior of scale `SPREAD_PRIOR_SD` (5 points), non-centered. Periods are the config eras, so a model whose scores drift
+with a pipeline change gets a deviation in that period, and the drift widens its interval instead of moving its
+ability. OpenRouter's free route of a model is fitted as the same model plus a route term coded plus or minus one
+half, so the ability is the average of the routes; for grok-4-fast the route term is aliased with its weeks, since
+the two routes never overlapped. Abilities are centered across the fitted models within each type, and the headline
+averages them with `PRODUCTION_TYPE_MIX` (Metaculus since May 2026: binary 0.497, numeric 0.214, multiple choice
+0.169, discrete 0.12, from backlog task-52). The earlier specification (`Spec.POOLED`) has one ability per model with
+a zero-sum normal prior of sd 20 and no period or type terms. On the 2026-12-03 build the hierarchical fit predicts
+held-out questions about as well in random cross-validation and much better for questions after 1 October 2026
+fitted on earlier ones, where the newest models have few or no rows; the review notebook has the numbers.
+Comparisons across eras still rest on chains of shared questions; `linking_table` reports each pair's direct
+overlap, hops and weakest link, and the preparation step raises if the model graph is disconnected.
 
 **Why the noise scale is not per question.** A per-question scale (with or without a discrimination term tying ability
 gaps to it) was tried in prototypes on 2026-12-03 and rejected. Those prototype fits did not pass the strict sampler
@@ -864,21 +882,25 @@ estimable. `canonical_model_name` merges `claude-4.6-opus` into `claude-opus-4.6
 (version-first) and a new slug; the notebook refits without the merge as a check. The research record classes
 (artifact, comment backfill, log backfill) do not split member scores, which come from the published comment.
 
-**Checks** (`model_ability_checks.py`, run by the notebook): recovery of known abilities simulated from the model on
-the real model-by-question pattern; recovery when binary forecasts with per-model sharpness and noise are simulated and
+**Checks** (`model_ability_checks.py`, run by the notebooks): held-out scoring with whole questions left out
+(`kfold_by_question`, `held_out_scores`, and PSIS-LOO by question in `loo_by_question`, whose Pareto k exceeds 0.7 on
+about a dozen heavy-tailed questions, so the K-fold numbers are the primary comparison); recovery of known abilities
+simulated from either specification on the real model-by-question pattern; recovery when binary forecasts with per-model sharpness and noise are simulated and
 scored by the real rule, which tests the mean-points estimand on skewed scores; prior and posterior predictive checks
 per model and per type; and refits with `gemini-3.1-pro-preview` split by config era. The normal noise does not
 reproduce the lower tail of each model's scores, which are more often close to their co-members and occasionally much
 further away; the recovery checks show the ability intervals hold up under scores like that.
 
-**Reading rules.** Ability is one number per model, pooled over question types on the score scale. Within a model each
-type is weighted by its rows over its noise variance (`type_weights`), so multiple choice, whose member scores differ
-least, counts for more per row than binary (on the 2026-12-03 build, 42% of the weight from 13% of the rows); the
-notebook shows the shares. A model id run at another reasoning effort is treated as the same model. Same-model
-contrasts across periods (gemini-3.1-pro-preview before and after the widening flip, grok-4-fast on the free and paid
-routes) came out near 9 to 10 points, as large as many between-model gaps, so cross-era comparisons are conditional
-on stable bridge models and the within-era contrasts are the firmer result. The score is a member's
-forecast scored alone, not its contribution to the published aggregate.
+**Reading rules.** The headline is the production-mix average of per-type abilities; in the pooled specification each
+type was instead weighted by its rows over its noise variance (`type_weights`), which gave multiple choice 42% of the
+weight from 13% of the rows. A model id run at another reasoning effort is treated as the same model. The newest
+members' estimates lean on the vendor and trend structure, because none of them shares many questions with older
+models; their narrower intervals come from that structure, not from new links. Two same-model gaps from the pooled
+fit are explained in the review notebook: grok-4-fast's free and paid routes (the OpenAI co-members, not grok, moved
+between the two windows, and the free window's 50 questions held almost no large misses), and
+gemini-3.1-pro-preview between 18 May and 21 July 2026 (near misses just past its outer numeric percentiles took the
+minimum score under that period's narrower numeric tails). The score is a member's forecast scored alone, not its
+contribution to the published aggregate.
 
 ## Building a round's cluster structure
 
