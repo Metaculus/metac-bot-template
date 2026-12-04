@@ -4,7 +4,7 @@ title: Port the Benchmarker-only analysis tools to run-directory format 2
 status: Done
 assignee: []
 created_date: '2026-12-03 06:55'
-updated_date: '2026-12-04 19:54'
+updated_date: '2026-12-04 20:08'
 labels:
   - backtest
   - code-quality
@@ -40,4 +40,6 @@ Nothing produces benchmarks/*.jsonl any more. Operator (2026-12-04): every tool 
 2026-12-04: Metaculus fetch completed for all 188 historical questions. Conversion of 72 JSONL files produced zero scored rows: 2,264 missing resolutions and two annulled report occurrences. The requested analysis runs but contains no scores or correlations. Keep legacy tools until historical analysis has a replacement; stage 4 remains open. Converter reports unanchored resolution log scores separately when usable resolutions exist.
 
 2026-12-04: Lead retired historical community-baseline scoring and directed forecast-only conversion. Converted all 72 Benchmarker JSONL files with 2,266 forecast rows and no errors. Largest file: 445 rows, 32 questions, non-null forecast correlations. Removed the superseded legacy analysis and community-scoring modules; run-directory analysis and viewer retain forecast access. Targeted tests, lint, typecheck, and import-linter passed; full suite not rerun per instruction.
+
+2026-12-04 lead review: shared anchored_peer_points between report and analysis; dropped the unanchored-score path; stacking runs in converted Benchmarker files kept as <model>_stacking members; per-member draw counts; ensemble ranking on the shared question set. Acceptance runs read by the lead (November, pooled three directories, largest converted Benchmarker file); numbers in the plan Progress section. Retired as superseded: community-baseline scoring of the 2025 files (Metaculus returns no resolutions for them, the project ranks on resolution spot peer, 635 of 2,266 reports lack the community prediction, all models retired); the legacy mixed correlation that counted a binary question only on exactly equal probabilities.
 <!-- SECTION:NOTES:END -->
