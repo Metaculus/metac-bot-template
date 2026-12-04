@@ -2389,7 +2389,9 @@ ensembles. Repeat `--run-dir` to pool runs with disjoint question IDs. Use `--ar
 `--max-size`, `--max-cost` and `--top` to limit the ensemble search; `--json-output <file>` saves the tables.
 Scores use resolved outcomes and the saved published forecast's spot-peer score; questions without that anchor
 are listed and excluded from score summaries. Unknown call costs are listed and cannot satisfy a finite cost limit.
-Draws are averaged within questions, and simulated ensembles use draw indices shared by all members.
+Correlations average each member's draws within a question. Simulated ensembles use the draw indices all their
+members share, and every candidate is scored on the questions all selected members answered, so the ranking compares
+like with like; exclude a member with sparse coverage to rank on more questions.
 
 `make backtest_view` starts a local Streamlit app. Enter one or more comma-separated run directories to compare
 members and inspect forecasts, replies, errors, costs and saved prompts. The viewer does not call models.
@@ -2404,8 +2406,10 @@ changes the source, and it refuses a source with an unresolved intent, an unfini
 replies are not all saved.
 
 Convert historical Benchmarker files with `make backtest ARGS="convert-legacy --benchmarker benchmarks --out <dir>"`.
-The converter writes one run directory per JSONL file. Historical forecasts have no usable resolutions, so their
-correlations are available but resolution scores and spot-peer scores are not. The former community-baseline scoring
+The converter writes one run directory per JSONL file, labels a stacking bot `<model>_stacking` so it stays apart
+from the single-model run, and records each member's own draw count. The Metaculus API returns no resolution for these
+2025 questions to our account (checked 2026-12-04), so their correlations are available but resolution scores and
+spot-peer scores are not. The former community-baseline scoring
 is retired; it used a community prediction that many archived reports lack.
 
 ## Comment privacy
