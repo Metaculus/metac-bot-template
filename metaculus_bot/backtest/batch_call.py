@@ -8,7 +8,7 @@ import logging
 import math
 import os
 import uuid
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -168,10 +168,23 @@ def _recorded_batch_ids(path: Path) -> dict[str, str]:
     return recorded
 
 
+def _validate_journal_record(record: dict[str, Any]) -> None:
+    is_submission = record.get("event") == "intent" or ("estimate" in record and "batch_id" in record)
+    if not is_submission:
+        return
+    if (
+        not record.get("calls")
+        or {item.get("custom_id") for item in record["calls"]} != set(record["custom_ids"])
+        or any(not item.get("key") or not item.get("prompt_sha256") for item in record["calls"])
+    ):
+        raise BatchError("batch journal lacks call identities; manual reconciliation is required")
+
+
 def recoverable_ids(path: Path) -> frozenset[str]:
     unresolved: dict[str, list[str]] = {}
     batches: dict[str, list[str]] = {}
     for record in _read_records(path):
+        _validate_journal_record(record)
         if record.get("event") == "intent":
             unresolved[record["intent_id"]] = record["custom_ids"]
         elif record.get("event") == "rejected":
@@ -212,8 +225,11 @@ class BatchCoordinator:
         self.path = run_dir / "batches.jsonl"
         self.poll_interval = poll_interval
         self.recovery: dict[str, str] = {}
+        self.recovery_keys: dict[CallKey, tuple[str, str]] = {}
         self.unresolved: dict[str, list[str]] = {}
+        self.on_results: Callable[[dict[CallKey, CallReply | BatchError]], Awaitable[None]] | None = None
         for record in _read_records(self.path):
+            _validate_journal_record(record)
             if record.get("model_label") != model.label:
                 continue
             if record.get("event") == "intent":
@@ -226,11 +242,15 @@ class BatchCoordinator:
                 self.unresolved.pop(record.get("intent_id", ""), None)
                 for item_id in record["custom_ids"]:
                     self.recovery[item_id] = record["batch_id"]
+                for item in record.get("calls", []):
+                    key = CallKey(**item["key"])
+                    self.recovery_keys[key] = (item["prompt_sha256"], item["custom_id"])
 
         recorded = _recorded_batch_ids(self.path)
         self.recovery = {
             item_id: batch_id for item_id, batch_id in self.recovery.items() if recorded.get(item_id) != batch_id
         }
+        self.recovery_keys = {key: value for key, value in self.recovery_keys.items() if value[1] in self.recovery}
 
     def _validate_calls(self, calls: Sequence[PlannedCall]) -> dict[str, PlannedCall]:
         if self.model.batch_input_usd_per_m is None or self.model.batch_output_usd_per_m is None:
@@ -249,12 +269,30 @@ class BatchCoordinator:
         ids = self._validate_calls(calls)
         if self.unresolved:
             raise BatchError("an earlier batch submission has an unknown outcome; manual reconciliation is required")
+        for call in calls:
+            prior = self.recovery_keys.get(call.key)
+            if prior is not None and prior[0] != call.prompt_sha256:
+                raise ValueError(f"question {call.key.question_id}: prompt changed for {call.key.arm}")
         results: dict[str, CallReply | BatchError] = {}
-        for batch_id in {self.recovery[item_id] for item_id in ids if item_id in self.recovery}:
-            results.update(await self._finish(batch_id))
-        pending = [(item_id, call) for item_id, call in ids.items() if item_id not in self.recovery]
+        recovered = {item_id for item_id in ids if item_id in self.recovery}
+        for batch_id in {self.recovery[item_id] for item_id in recovered}:
+            finished = await self._finish(batch_id)
+            results.update(finished)
+            if self.on_results is not None:
+                await self.on_results(
+                    {ids[item_id].key: finished[item_id] for item_id in recovered if item_id in finished}
+                )
+        pending = [(item_id, call) for item_id, call in ids.items() if item_id not in recovered]
         for group in self._split_groups(pending):
-            results.update(await self._submit_group(group))
+            try:
+                finished = await self._submit_group(group)
+            except BatchError as exc:
+                if self.budget.refusal is None or self.on_results is None:
+                    raise
+                finished = {item_id: exc for item_id, _ in group}
+            results.update(finished)
+            if self.on_results is not None:
+                await self.on_results({call.key: finished[item_id] for item_id, call in group})
         return {call.key: results[item_id] for item_id, call in ids.items()}
 
     def _split_groups(self, calls: list[tuple[str, PlannedCall]]) -> list[list[tuple[str, PlannedCall]]]:
@@ -279,6 +317,7 @@ class BatchCoordinator:
         assert input_price is not None
         assert output_price is not None
         prompt_tokens = sum(count_tokens(self.model.slug, json.dumps(call.messages)) for _, call in group)
+        # output_tokens is the documented expected completion size, not the request maximum.
         expected = (prompt_tokens * input_price + len(group) * self.output_tokens * output_price) / 1_000_000
         requests = [
             {
@@ -306,6 +345,10 @@ class BatchCoordinator:
                     "intent_id": intent_id,
                     "model_label": self.model.label,
                     "custom_ids": item_ids,
+                    "calls": [
+                        {"key": vars(call.key), "prompt_sha256": call.prompt_sha256, "custom_id": item_id}
+                        for item_id, call in group
+                    ],
                     "estimate": expected,
                 },
             )
@@ -330,6 +373,10 @@ class BatchCoordinator:
                     "model_label": self.model.label,
                     "slug": self.model.slug,
                     "custom_ids": item_ids,
+                    "calls": [
+                        {"key": vars(call.key), "prompt_sha256": call.prompt_sha256, "custom_id": item_id}
+                        for item_id, call in group
+                    ],
                     "submitted_utc": datetime.now(UTC).isoformat(),
                     "estimate": expected,
                     "intent_id": intent_id,
@@ -362,9 +409,11 @@ class BatchCoordinator:
                 if value == batch_id:
                     del self.recovery[key]
             return {key: BatchError(f"batch {batch_id}: {error}") for key in self._batch_ids(batch_id)}
-        cost = _reported_charge(batch["usage"])
-        if cost is None:
-            raise BatchError(f"completed batch {batch_id} reports no cost")
+        usage = batch["usage"]
+        missing_upstream = (
+            usage.get("is_byok") is True and (usage.get("cost_details") or {}).get("upstream_inference_cost") is None
+        )
+        cost = None if missing_upstream else _reported_charge(usage)
         ids = self._batch_ids(batch_id)
         _append_record(
             self.path,
@@ -376,7 +425,7 @@ class BatchCoordinator:
                 "cost": cost,
             },
         )
-        if batch_id in self.budget.pending_usd:
+        if batch_id in self.budget.pending_usd and cost is not None:
             self.budget.pending_usd[batch_id] = cost
         while True:
             try:
@@ -388,10 +437,14 @@ class BatchCoordinator:
         if len(returned) != len(set(returned)) or set(returned) != set(ids):
             raise BatchError("batch results do not match submitted request IDs")
         replies = _build_replies(rows, cost, self.model, batch)
+        self.budget.unpriced_calls += sum(
+            isinstance(reply, CallReply) and bool(reply.pricing_error) for reply in replies.values()
+        )
         async with self.budget.lock:
             if batch_id in self.budget.pending_usd:
                 self.budget.pending_usd.pop(batch_id)
-                self.budget.spent_usd += cost
+                if cost is not None:
+                    self.budget.spent_usd += cost
         return replies
 
     def _batch_ids(self, batch_id: str) -> list[str]:
@@ -440,16 +493,37 @@ def _allocate_batch_cost(missing: list[dict[str, Any]], unallocated: float, mode
     }
 
 
-def _build_replies(
-    rows: list[dict[str, Any]], cost: float, model: BacktestModel, batch: dict[str, Any]
-) -> dict[str, CallReply | BatchError]:
+def _batch_charges(
+    rows: list[dict[str, Any]], cost: float | None, model: BacktestModel
+) -> tuple[dict[str, float | None], dict[str, float], str | None]:
     good = [row for row in rows if not row.get("error") and (row.get("response") or {}).get("status_code") == 200]
-    item_charges = {row["custom_id"]: _reported_charge(row["response"]["body"]["usage"]) for row in good}
+    item_unpriced = any(
+        (usage := row["response"]["body"]["usage"]).get("is_byok") is True
+        and (usage.get("cost_details") or {}).get("upstream_inference_cost") is None
+        for row in good
+    )
+    pricing_error = "batch usage has no measurable charge" if cost is None or item_unpriced else None
+    item_charges: dict[str, float | None] = (
+        {row["custom_id"]: _reported_charge(row["response"]["body"]["usage"]) for row in good}
+        if pricing_error is None
+        else {row["custom_id"]: None for row in good}
+    )
     explicit = sum(charge for charge in item_charges.values() if charge is not None)
     missing = [row for row in good if item_charges[row["custom_id"]] is None]
-    allocations = _allocate_batch_cost(missing, cost - explicit, model)
-    if explicit > cost + 1e-9 or (not missing and abs(explicit - cost) > 1e-9):
+    allocations = _allocate_batch_cost(missing, cost - explicit, model) if cost is not None else {}
+    if (
+        pricing_error is None
+        and cost is not None
+        and (explicit > cost + 1e-9 or (not missing and abs(explicit - cost) > 1e-9))
+    ):
         raise BatchError("batch cost cannot be allocated across successful rows")
+    return item_charges, allocations, pricing_error
+
+
+def _build_replies(
+    rows: list[dict[str, Any]], cost: float | None, model: BacktestModel, batch: dict[str, Any]
+) -> dict[str, CallReply | BatchError]:
+    item_charges, allocations, pricing_error = _batch_charges(rows, cost, model)
     result: dict[str, CallReply | BatchError] = {}
     for row in rows:
         custom_id = row["custom_id"]
@@ -464,9 +538,12 @@ def _build_replies(
         usage["batch_id"] = str(batch["id"])
         charge = item_charges[custom_id]
         present = charge is not None
-        if charge is None:
+        if charge is None and custom_id in allocations:
             charge = allocations[custom_id]
         usage["cost_source"] = "item" if present else "batch_allocation"
+        if pricing_error:
+            usage["cost_source"] = "pricing_error"
+            usage["batch_usage"] = batch["usage"]
         prompt_details = usage.get("prompt_tokens_details") or {}
         completion_details = usage.get("completion_tokens_details") or {}
         tokens = TokenCounts(
@@ -483,5 +560,6 @@ def _build_replies(
             body.get("id") or response.get("request_id"),
             _timestamp(batch["created_at"]),
             _timestamp(batch["finalized_at"]),
+            pricing_error=pricing_error,
         )
     return result

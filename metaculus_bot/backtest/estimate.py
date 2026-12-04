@@ -34,6 +34,7 @@ class _Inputs:
     saved: Mapping[CallKey, CallRow]
     recovered_ids: frozenset[str]
     answer_tokens: int
+    frozen: frozenset[tuple[int, str, int]]
 
 
 def _tokens_for_call(
@@ -41,7 +42,9 @@ def _tokens_for_call(
 ) -> tuple[int | None, bool]:
     key = CallKey(context.entry.question_id, arm.name, model.label, draw)
     row = inputs.saved.get(key)
-    if row and runner._kept(key, row, inputs.saved, inputs.arms):
+    if row is None and (key.question_id, key.arm, key.draw) in inputs.frozen:
+        return None, True
+    if row and runner._kept(key, row, inputs.saved, inputs.arms, frozen=inputs.frozen):
         return None, True
     parents = runner._parents(context, arm, draw, inputs.models, saved=inputs.saved)
     if any((parent, model.label) not in parents for parent in arm.depends_on):
@@ -65,10 +68,11 @@ def estimate_plan(
     batch_api: bool,
     recovered_ids: frozenset[str] = frozenset(),
     selected_names: frozenset[str] | None = None,
+    frozen: frozenset[tuple[int, str, int]] = frozenset(),
 ) -> PlanEstimate:
     costs = {model.label: 0.0 for model in models}
     n_calls = reused = n_batches = 0
-    inputs = _Inputs(models, arms, saved, recovered_ids, answer_tokens)
+    inputs = _Inputs(models, arms, saved, recovered_ids, answer_tokens, frozen)
     for round_arms in runner.arm_rounds(arms):
         active = [arm for arm in round_arms if selected_names is None or arm.name in selected_names]
         for model in models:

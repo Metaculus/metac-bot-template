@@ -161,6 +161,7 @@ class CallReply:
     response_id: str | None
     started_utc: str
     finished_utc: str
+    pricing_error: str | None = None
 
 
 def key_alias(model: BacktestModel) -> str:
@@ -196,14 +197,26 @@ async def sync_call(
     finished_utc = datetime.now(UTC).isoformat()
     usage = response.usage.model_dump()
     prompt_details = usage.get("prompt_tokens_details") or {}
+    parsed_usage = _openrouter_call_usage(response)
+    pricing_error = (
+        "BYOK usage reports no upstream inference cost"
+        if parsed_usage.is_byok and parsed_usage.byok_upstream_usd is None
+        else None
+    )
+    reply = (
+        ModelReply(response.choices[0].message.content or "", parsed_usage.tokens, None)
+        if pricing_error
+        else reply_from_response(response)
+    )
     return CallReply(
-        reply=reply_from_response(response),
+        reply=reply,
         usage=usage,
         cache_write_tokens=prompt_details.get("cache_write_tokens") or 0,
         upstream_provider=getattr(response, "provider", None),
         response_id=getattr(response, "id", None),
         started_utc=started_utc,
         finished_utc=finished_utc,
+        pricing_error=pricing_error,
     )
 
 

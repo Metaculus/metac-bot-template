@@ -33,6 +33,7 @@ from metaculus_bot.backtest.model_call import (
     sync_call,
 )
 from metaculus_bot.backtest.models import BacktestModel
+from metaculus_bot.backtest.prompting import count_tokens
 from metaculus_bot.backtest.reply_scoring import score_reply
 from metaculus_bot.backtest.run_dir import (
     CallRow,
@@ -44,7 +45,7 @@ from metaculus_bot.backtest.run_dir import (
     run_logging,
     write_run_meta,
 )
-from metaculus_bot.backtest.spend import InvocationBudget, build_parser_llm, parser_ledger_usd
+from metaculus_bot.backtest.spend import InvocationBudget, _read_records, build_parser_llm, parser_ledger_usd
 from metaculus_bot.credit_telemetry import drain_litellm_callbacks, install_role_spend_tracker
 from metaculus_bot.exceptions import UnitMismatchError, ValueExtractionError
 
@@ -118,8 +119,17 @@ def _parents(
     }
 
 
-def _kept(key: CallKey, row: CallRow, saved: Mapping[CallKey, CallRow], arms: Sequence[Arm]) -> bool:
+def _kept(
+    key: CallKey,
+    row: CallRow,
+    saved: Mapping[CallKey, CallRow],
+    arms: Sequence[Arm],
+    *,
+    frozen: frozenset[tuple[int, str, int]] = frozenset(),
+) -> bool:
     if row.reply_text and row.reply_text.strip():
+        return True
+    if (key.question_id, key.arm, key.draw) in frozen:
         return True
     if row.status in {"skipped_no_peers", "skipped_parent_unscored", "skipped_not_applicable"}:
         return False
@@ -127,12 +137,12 @@ def _kept(key: CallKey, row: CallRow, saved: Mapping[CallKey, CallRow], arms: Se
     if not empty_reply and row.status not in {"api_error", "skipped_spend_cap"}:
         return row.status != "reply_received"
     dependent_names = {arm.name for arm in arms if key.arm in arm.depends_on}
-    participated = any(other.model == key.model and other.arm in dependent_names for other in saved)
-    return participated and any(
+    return any(
         other.question_id == key.question_id
         and other.draw == key.draw
         and other.arm in dependent_names
-        and item.status not in {"skipped_spend_cap", "skipped_no_peers", "skipped_parent_unscored"}
+        and item.status
+        not in {"skipped_spend_cap", "skipped_no_peers", "skipped_parent_unscored", "skipped_not_applicable"}
         for other, item in saved.items()
     )
 
@@ -144,6 +154,9 @@ def plan_round(
     saved: Mapping[CallKey, CallRow],
     *,
     all_arms: Sequence[Arm] | None = None,
+    frozen: frozenset[tuple[int, str, int]] = frozenset(),
+    save_prompt: Callable[[CallKey, ArmRequest], None] | None = None,
+    recovering: frozenset[CallKey] = frozenset(),
 ) -> RoundPlan:
     calls: list[PlannedCall] = []
     skips: list[CallRow] = []
@@ -155,6 +168,14 @@ def plan_round(
     )
     for context, arm, model, draw in choices:
         key = CallKey(context.entry.question_id, arm.name, model.label, draw)
+        existing = saved.get(key)
+        if (
+            (existing is None or not (existing.reply_text and existing.reply_text.strip()))
+            and (key.question_id, key.arm, key.draw) in frozen
+            and key not in recovering
+        ):
+            reused += 1
+            continue
         parents = _parents(context, arm, draw, models, saved=saved)
         if any((parent, model.label) not in parents for parent in arm.depends_on):
             old_row = saved.get(key)
@@ -175,11 +196,16 @@ def plan_round(
             continue
         request = _request(context, arm, model, draw, parents=parents)
         if isinstance(request, ArmSkip):
+            old = saved.get(key)
+            if old is not None and old.reply_text and old.reply_text.strip():
+                raise ValueError(f"question {key.question_id}: prompt changed for {key.arm}")
             skips.append(CallRow(key.question_id, context.entry.qtype, key.arm, key.model, draw, request.status, ""))
             continue
+        if save_prompt is not None:
+            save_prompt(key, request)
         digest = message_sha256(request.messages)
         old = saved.get(key)
-        if old is not None and _kept(key, old, saved, all_arms or arms):
+        if old is not None and key not in recovering and _kept(key, old, saved, all_arms or arms, frozen=frozen):
             if old.prompt_sha256 != digest:
                 raise ValueError(f"question {key.question_id}: prompt changed for {key.arm}")
             reused += 1
@@ -237,6 +263,7 @@ class _ExperimentRunner:
         self.context_by_id = {context.entry.question_id: context for context in self.contexts}
         self.keys: Any = None
         self.parsers: dict[str, Any] = {}
+        self.round_frozen: frozenset[tuple[int, str, int]] = frozenset()
 
     def validate_metadata(self) -> None:
         if self.selected - self.arms.keys():
@@ -251,8 +278,10 @@ class _ExperimentRunner:
                 if parent not in self.selected and not any(key.arm == parent for key in self.saved):
                     raise ValueError(f"parent arm {parent} absent")
             entry = arm_meta.setdefault(name, {"draws": arm.draws, "models": {}})
-            if entry["draws"] != arm.draws:
-                raise ValueError(f"arm {name} metadata changed")
+            entry["draws"] = max(entry.get("draws", 0), arm.draws)
+            if "depends_on" in entry and entry["depends_on"] != list(arm.depends_on):
+                raise ValueError(f"arm {name} dependencies changed")
+            entry["depends_on"] = list(arm.depends_on)
             for model in self.options.models:
                 current = _model_metadata(model, self.options.batch_api)
                 prior = entry["models"].get(model.label)
@@ -265,17 +294,65 @@ class _ExperimentRunner:
                     raise ValueError(f"arm {name} participants changed")
                 participants[name] = labels
 
+    def frozen_parents(self) -> frozenset[tuple[int, str, int]]:
+        dependencies = {name: entry.get("depends_on", []) for name, entry in self.meta.get("arms", {}).items()}
+        dispatched = [
+            (key.question_id, key.arm, key.draw)
+            for key, row in self.saved.items()
+            if row.status
+            not in {"skipped_spend_cap", "skipped_no_peers", "skipped_parent_unscored", "skipped_not_applicable"}
+        ]
+        for record in _read_records(self.run_dir / "batches.jsonl"):
+            if record.get("event") == "intent" or ("batch_id" in record and "estimate" in record):
+                dispatched.extend(
+                    (item["key"]["question_id"], item["key"]["arm"], item["key"]["draw"])
+                    for item in record.get("calls", [])
+                )
+        return frozenset(
+            (question, parent, draw) for question, arm, draw in dispatched for parent in dependencies.get(arm, [])
+        )
+
+    def outstanding_prompts(self) -> dict[CallKey, str]:
+        if not self.options.batch_api:
+            return {}
+        journal = self.run_dir / "batches.jsonl"
+        recoverable = recoverable_ids(journal)
+        return {
+            CallKey(**item["key"]): item["prompt_sha256"]
+            for record in _read_records(journal)
+            for item in record.get("calls", [])
+            if item["custom_id"] in recoverable
+        }
+
+    def validate_arm_prompts(self, arm: Arm, outstanding: Mapping[CallKey, str]) -> None:
+        pending = {
+            row.question_id
+            for row in self.saved.values()
+            if row.status == "reply_received" and row.arm in arm.depends_on and row.model in self.models
+        }
+        contexts = [context for context in self.contexts if context.entry.question_id not in pending]
+        plan = plan_round(
+            contexts,
+            [arm],
+            self.options.models,
+            self.saved,
+            all_arms=self.options.experiment.arms,
+            frozen=self.frozen_parents(),
+            recovering=frozenset(outstanding),
+        )
+        for call in plan.calls:
+            if call.key in outstanding and outstanding[call.key] != call.prompt_sha256:
+                raise ValueError(f"question {call.key.question_id}: prompt changed for {call.key.arm}")
+        for row in plan.skips:
+            if row_key(row) in outstanding:
+                raise ValueError(f"question {row.question_id}: prompt changed for {row.arm}")
+
     def validate_prompts(self) -> None:
+        outstanding = self.outstanding_prompts()
         for round_arms in self.rounds:
             for arm in round_arms:
-                pending = {
-                    row.question_id
-                    for row in self.saved.values()
-                    if row.status == "reply_received" and row.arm in arm.depends_on and row.model in self.models
-                }
-                contexts = [context for context in self.contexts if context.entry.question_id not in pending]
                 if arm.name in self.selected:
-                    plan_round(contexts, [arm], self.options.models, self.saved, all_arms=self.options.experiment.arms)
+                    self.validate_arm_prompts(arm, outstanding)
         for treatment, reference in self.options.experiment.default_comparisons:
             if treatment in self.selected:
                 self.validate_reference(self.arms[reference])
@@ -293,7 +370,11 @@ class _ExperimentRunner:
                         continue
                     parents = _parents(context, arm, draw, self.options.models, saved=self.saved)
                     request = _request(context, arm, model, draw, parents=parents)
-                    if isinstance(request, ArmRequest) and row.prompt_sha256 != message_sha256(request.messages):
+                    if (
+                        row.reply_text
+                        and row.reply_text.strip()
+                        and (isinstance(request, ArmSkip) or row.prompt_sha256 != message_sha256(request.messages))
+                    ):
                         raise ValueError(f"question {key.question_id}: reference prompt changed for {arm.name}")
             logger.warning("%s: %s missing reference draws", model.label, missing)
 
@@ -311,6 +392,7 @@ class _ExperimentRunner:
             batch_api=self.options.batch_api,
             selected_names=frozenset(self.selected),
             recovered_ids=recovered,
+            frozen=self.frozen_parents(),
         )
         if projected.uncached_usd > self.options.budget_usd and not recovered:
             return False
@@ -362,6 +444,18 @@ class _ExperimentRunner:
                 run_dir=self.run_dir,
                 output_tokens=self.options.output_tokens,
             )
+            calls_by_key = {call.key: call for call in model_calls}
+
+            async def persist(
+                batch_results: dict[CallKey, CallReply | BatchError],
+                calls_by_key: dict[CallKey, PlannedCall] = calls_by_key,
+            ) -> None:
+                for key in batch_results:
+                    await self.process_call(calls_by_key[key], batch_results)
+                self.update_totals(0.0)
+                write_run_meta(self.run_dir, self.meta)
+
+            coordinator.on_results = persist
             try:
                 results.update(await coordinator.run(model_calls))
             except BatchError as exc:
@@ -385,17 +479,54 @@ class _ExperimentRunner:
             key_alias=key_alias(model),
             extra=call.extra,
         )
-        if not self.options.batch_api and self.budget.stop_reason:
-            row.status, row.error = "skipped_spend_cap", self.budget.stop_reason
-        else:
-            await self.receive(row, call, results)
+        reservation = repr(call.key)
+        admitted = True
+        if not self.options.batch_api:
+            # output_tokens is the documented expected completion size, not the request maximum.
+            expected = (
+                count_tokens(model.slug, json.dumps(call.messages)) * model.input_usd_per_m
+                + self.options.output_tokens * model.output_usd_per_m
+            ) / 1_000_000
+            async with self.budget.lock:
+                admitted = self.budget.can_afford(expected)
+                if admitted:
+                    self.budget.pending_usd[reservation] = expected
+                else:
+                    row.status, row.error = (
+                        "skipped_spend_cap",
+                        self.budget.stop_reason or "estimated spend exceeds budget",
+                    )
+                    self.budget.refuse(row.error)
+        if admitted:
+            try:
+                await self.receive(row, call, results)
+            finally:
+                if not self.options.batch_api:
+                    async with self.budget.lock:
+                        self.budget.pending_usd.pop(reservation)
         row.elapsed_s = time.monotonic() - started
+        previous = self.saved.get(call.key)
+        if (
+            row.status == "reply_received"
+            and (call.key.question_id, call.key.arm, call.key.draw) in self.round_frozen
+            and (previous is None or previous.status != "scored")
+        ):
+            row.status = "frozen_parent_reply"
         if row.status == "reply_received":
             append_row(self.path, row)
             await self.score(row)
         else:
             append_row(self.path, row)
             self.saved[row_key(row)] = row
+
+    def record_call_error(self, row: CallRow, exc: openai.OpenAIError) -> None:
+        row.error = str(exc)
+        if self.budget.refusal == str(exc):
+            row.status = "skipped_spend_cap"
+        if isinstance(exc, BatchError) and exc.batch_id is not None:
+            row.usage = {"batch_id": exc.batch_id}
+        if getattr(exc, "status_code", None) in {401, 402, 403}:
+            self.budget.refuse(str(exc))
 
     async def receive(self, row: CallRow, call: PlannedCall, results: Mapping[CallKey, CallReply | BatchError]) -> None:
         model = self.models[row.model]
@@ -404,11 +535,7 @@ class _ExperimentRunner:
             if isinstance(reply, BatchError):
                 raise reply
         except openai.OpenAIError as exc:
-            row.error = str(exc)
-            if isinstance(exc, BatchError) and exc.batch_id is not None:
-                row.usage = {"batch_id": exc.batch_id}
-            if getattr(exc, "status_code", None) in {401, 402, 403}:
-                self.budget.refuse(str(exc))
+            self.record_call_error(row, exc)
             return
         if not self.options.batch_api:
             self.budget.add_reply(reply.reply)
@@ -418,6 +545,9 @@ class _ExperimentRunner:
         row.cached_tokens, row.reasoning_tokens = tokens.cached, tokens.reasoning
         row.cache_write_tokens, row.upstream_provider = reply.cache_write_tokens, reply.upstream_provider
         row.response_id, row.started_utc, row.finished_utc = reply.response_id, reply.started_utc, reply.finished_utc
+        if reply.pricing_error:
+            row.status, row.error = "pricing_error", reply.pricing_error
+            return
         if not reply.reply.text.strip():
             row.error = "empty reply: the completion carried no text"
             return
@@ -441,15 +571,32 @@ class _ExperimentRunner:
             ):
                 await self.score(row)
 
+    def save_prompt(self, key: CallKey, request: ArmRequest) -> None:
+        prompt_path = self.run_dir / "prompts" / key.arm / f"{key.question_id}.txt"
+        prompt_path.parent.mkdir(parents=True, exist_ok=True)
+        prompt_path.write_text(request.messages[0]["content"][0]["text"], encoding="utf-8")
+
     async def run_round(self, round_arms: Sequence[Arm]) -> None:
         active = [arm for arm in round_arms if arm.name in self.selected]
         if not active:
             return
-        plan = plan_round(self.contexts, active, self.options.models, self.saved, all_arms=self.options.experiment.arms)
+        self.round_frozen = self.frozen_parents()
+        plan = plan_round(
+            self.contexts,
+            active,
+            self.options.models,
+            self.saved,
+            all_arms=self.options.experiment.arms,
+            frozen=self.round_frozen,
+            save_prompt=self.save_prompt,
+            recovering=frozenset(self.outstanding_prompts()),
+        )
         for row in plan.skips:
             append_row(self.path, row)
             self.saved[row_key(row)] = row
         results = await self.batch_results(plan.calls) if self.options.batch_api else {}
+        if self.options.batch_api:
+            return
         semaphore = asyncio.Semaphore(self.options.question_concurrency)
 
         async def process(call: PlannedCall) -> None:
@@ -467,7 +614,10 @@ class _ExperimentRunner:
                 for line in handle:
                     item = json.loads(line)
                     key = (item["question_id"], item["arm"], item["model"], item["draw"])
-                    charge_record = item["status"] in {"reply_received", "api_error"} or key not in seen
+                    charge_record = (
+                        item["status"] in {"reply_received", "api_error", "frozen_parent_reply", "pricing_error"}
+                        or key not in seen
+                    )
                     if charge_record and item.get("cost_usd") is not None:
                         label = item["model"]
                         spend[label] = spend.get(label, 0.0) + item["cost_usd"]

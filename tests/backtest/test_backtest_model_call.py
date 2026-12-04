@@ -199,3 +199,26 @@ def test_the_cached_block_is_identical_whether_or_not_it_is_the_last_block() -> 
     update_first_block = request.update_messages(PROMPT, UPDATE)[0]["content"][0]
     assert first_block == update_first_block
     assert first_block["text"] == first_block["text"].rstrip()
+
+
+async def test_sync_call_preserves_reply_when_byok_upstream_cost_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    response = paid_call.litellm.ModelResponse(
+        id="paid-response",
+        choices=[{"message": {"role": "assistant", "content": "paid reply"}}],
+        usage={"prompt_tokens": 10, "completion_tokens": 5, "cost": 0, "is_byok": True},
+    )
+
+    async def complete(**kwargs: Any) -> Any:
+        return response
+
+    monkeypatch.setattr(paid_call.litellm, "acompletion", complete)
+    messages = request.first_messages("prompt")
+    call = request.PlannedCall(
+        request.CallKey(1, "arm", BENCH_MODELS[0].label, 1), messages, request.message_sha256(messages), "session", {}
+    )
+    reply = await request.sync_call(BENCH_MODELS[0], request.BacktestKeys("fake", "fake"), call)
+    assert reply.reply.text == "paid reply"
+    assert reply.response_id == "paid-response"
+    assert reply.usage["is_byok"] is True
+    assert reply.reply.charged_usd is None
+    assert reply.pricing_error

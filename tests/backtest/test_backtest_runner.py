@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import replace
 from datetime import date
@@ -12,11 +13,11 @@ import pytest
 
 from metaculus_bot.backtest import batch_call, runner
 from metaculus_bot.backtest.batch_call import BatchCoordinator
-from metaculus_bot.backtest.experiment import Arm, ArmRequest, Experiment
+from metaculus_bot.backtest.experiment import Arm, ArmRequest, ArmSkip, Experiment
 from metaculus_bot.backtest.manifest import build_manifest, write_manifest
 from metaculus_bot.backtest.model_call import BacktestKeys, CallReply, ModelReply, first_messages
 from metaculus_bot.backtest.models import BENCH_MODELS
-from metaculus_bot.backtest.run_dir import append_row, load_rows, read_run_meta, row_key
+from metaculus_bot.backtest.run_dir import CallRow, append_row, load_rows, read_run_meta, row_key
 from metaculus_bot.backtest.runner import arm_rounds
 from metaculus_bot.credit_telemetry import TokenCounts
 from tests.backtest.backtest_fakes import FakeBatchServer
@@ -159,7 +160,7 @@ async def test_run_raises_when_parent_arm_absent(setup_run) -> None:
 
 
 async def test_run_raises_when_reference_rows_use_a_different_prompt(setup_run) -> None:
-    await setup_run["execute"]()
+    await setup_run["execute"](replace(setup_run["options"], arm_names=("first_answer",)))
     experiment = replace(setup_run["experiment"], default_comparisons=(("second_answer", "first_answer"),))
     options = replace(setup_run["options"], experiment=experiment, arm_names=("second_answer",))
     setup_run["text"]["first"] = "changed reference"
@@ -167,6 +168,29 @@ async def test_run_raises_when_reference_rows_use_a_different_prompt(setup_run) 
     with pytest.raises(ValueError, match="prompt changed"):
         await setup_run["execute"](options)
     assert not setup_run["calls"]
+
+
+async def test_saved_reply_cannot_be_replaced_by_skip(setup_run) -> None:
+    options = replace(setup_run["options"], arm_names=("first_answer",))
+    await setup_run["execute"](options)
+    skip_arm = replace(setup_run["first_arm"], build_request=lambda *args: ArmSkip("skipped_not_applicable"))
+    experiment = replace(setup_run["experiment"], arms=(skip_arm, setup_run["second_arm"]))
+    setup_run["calls"].clear()
+    with pytest.raises(ValueError, match="prompt changed"):
+        await setup_run["execute"](replace(options, experiment=experiment))
+    assert not setup_run["calls"]
+
+
+async def test_extend_arm_draws_reuses_first_draw(setup_run) -> None:
+    first = replace(setup_run["first_arm"], draws=1)
+    experiment = replace(setup_run["experiment"], arms=(first,))
+    options = replace(setup_run["options"], experiment=experiment, arm_names=("first_answer",))
+    await setup_run["execute"](options)
+    setup_run["calls"].clear()
+    experiment = replace(experiment, arms=(setup_run["first_arm"],))
+    assert await setup_run["execute"](replace(options, experiment=experiment)) == 0
+    assert setup_run["calls"]
+    assert all(call.key.draw == 2 for call in setup_run["calls"])
 
 
 async def test_run_reports_missing_reference_draws_without_blocking(setup_run, caplog) -> None:
@@ -425,6 +449,13 @@ async def test_unresolved_other_model_intent_stops_before_any_batch(setup_run) -
         "intent_id": "unresolved",
         "model_label": "haiku",
         "custom_ids": ["old"],
+        "calls": [
+            {
+                "key": {"question_id": 1, "arm": "first_answer", "model": "haiku", "draw": 1},
+                "prompt_sha256": "digest",
+                "custom_id": "old",
+            }
+        ],
         "estimate": 1,
     }
     (run_dir / "batches.jsonl").write_text(json.dumps(journal) + "\n")
@@ -432,3 +463,293 @@ async def test_unresolved_other_model_intent_stops_before_any_batch(setup_run) -
     with pytest.raises(batch_call.BatchError, match="unknown outcome"):
         await setup_run["execute"](options)
     assert not setup_run["calls"]
+
+
+async def test_rendered_prompt_is_saved(setup_run) -> None:
+    options = replace(setup_run["options"], arm_names=("first_answer",))
+    await setup_run["execute"](options)
+    question_id = setup_run["manifest"].questions[0].question_id
+    prompt = setup_run["run_dir"] / "prompts" / "first_answer" / f"{question_id}.txt"
+    assert prompt.read_text() == "first prompt"
+    prompt.unlink()
+    setup_run["calls"].clear()
+    await setup_run["execute"](options)
+    assert prompt.read_text() == "first prompt"
+    assert not setup_run["calls"]
+
+
+async def test_reference_skip_rejects_saved_reply_before_treatment(setup_run) -> None:
+    await setup_run["execute"](replace(setup_run["options"], arm_names=("first_answer",)))
+    first = replace(setup_run["first_arm"], build_request=lambda *args: ArmSkip("skipped_not_applicable"))
+    experiment = replace(
+        setup_run["experiment"],
+        arms=(first, setup_run["second_arm"]),
+        default_comparisons=(("second_answer", "first_answer"),),
+    )
+    setup_run["calls"].clear()
+    with pytest.raises(ValueError, match="reference prompt changed"):
+        await setup_run["execute"](replace(setup_run["options"], experiment=experiment, arm_names=("second_answer",)))
+    assert not setup_run["calls"]
+
+
+async def test_inflight_sync_estimates_are_reserved(setup_run, monkeypatch) -> None:
+    entered = 0
+    release = asyncio.Event()
+    started = asyncio.Event()
+
+    async def slow(model, keys, call):
+        nonlocal entered
+        entered += 1
+        started.set()
+        await release.wait()
+        tokens = TokenCounts(prompt=10, completion=10, cached=0, reasoning=0)
+        return CallReply(ModelReply(first_reply("binary", "test"), tokens, 0.001), {}, 0, None, "id", "start", "end")
+
+    options = replace(setup_run["options"], arm_names=("first_answer",), question_concurrency=20)
+    monkeypatch.setattr(
+        runner.estimate, "estimate_plan", lambda *args, **kwargs: type("Estimate", (), {"uncached_usd": 0})()
+    )
+    monkeypatch.setattr(runner, "count_tokens", lambda *args: 100000)
+    task = asyncio.create_task(
+        runner.run_experiment(
+            setup_run["run_dir"], replace(options, budget_usd=0.035), sync_call=slow, parser_factory=lambda _: None
+        )
+    )
+    await started.wait()
+    await asyncio.sleep(0)
+    release.set()
+    await task
+    assert entered < len(setup_run["manifest"].questions) * 4
+
+
+async def test_unpriced_reply_is_kept_and_stops_new_calls(setup_run) -> None:
+    sent = []
+
+    async def unpriced(model, keys, call):
+        sent.append(call)
+        tokens = TokenCounts(prompt=10, completion=10, cached=0, reasoning=0)
+        return CallReply(
+            ModelReply(first_reply("binary", "test"), tokens, None),
+            {"is_byok": True},
+            0,
+            None,
+            "paid-id",
+            "start",
+            "end",
+            pricing_error="missing upstream cost",
+        )
+
+    options = replace(
+        setup_run["options"],
+        arm_names=("first_answer",),
+        models=BENCH_MODELS[:1],
+        question_ids=(setup_run["manifest"].questions[0].question_id,),
+    )
+    run_dir = setup_run["run_dir"]
+    assert await runner.run_experiment(run_dir, options, sync_call=unpriced, parser_factory=lambda _: None) == 1
+    row = load_rows(run_dir / "calls.jsonl")[0]
+    assert row.status == "pricing_error"
+    assert row.response_id == "paid-id"
+    assert row.reply_text
+    assert row.usage == {"is_byok": True}
+    sent.clear()
+    await runner.run_experiment(run_dir, options, sync_call=unpriced, parser_factory=lambda _: None)
+    assert not any(call.key == row_key(row) for call in sent)
+
+
+async def test_failed_parent_frozen_by_other_model_dependent_across_experiments(setup_run) -> None:
+    await setup_run["execute"]()
+    path = setup_run["run_dir"] / "calls.jsonl"
+    parent = next(row for row in load_rows(path) if row.arm == "first_answer" and row.model == "haiku")
+    parent.status, parent.reply_text = "api_error", None
+    append_row(path, parent)
+    experiment = replace(setup_run["experiment"], arms=(setup_run["first_arm"],))
+    options = replace(setup_run["options"], experiment=experiment, arm_names=("first_answer",))
+    setup_run["calls"].clear()
+    await setup_run["execute"](options)
+    assert row_key(parent) not in [call.key for call in setup_run["calls"]]
+
+
+async def test_recovered_batch_is_durable_before_new_budget_refusal(setup_run, monkeypatch) -> None:
+    server = FakeBatchServer()
+    monkeypatch.setattr(batch_call, "LOOKUP_RETRY_BACKOFF_SECONDS", 0.0)
+
+    def factory(model, **kwargs):
+        def handle(request):
+            response = server(request)
+            if request.url.path.endswith("/results"):
+                payload = response.json()
+                for row in payload["data"]:
+                    row["response"]["body"]["choices"][0]["message"]["content"] = first_reply("binary", "batch")
+                return httpx.Response(200, json=payload)
+            return response
+
+        return BatchCoordinator(
+            model, **kwargs, client=httpx.AsyncClient(transport=httpx.MockTransport(handle)), poll_interval=0
+        )
+
+    first = replace(setup_run["first_arm"], draws=1)
+    experiment = replace(setup_run["experiment"], arms=(first,))
+    question_id = setup_run["manifest"].questions[0].question_id
+    options = replace(
+        setup_run["options"],
+        experiment=experiment,
+        arm_names=("first_answer",),
+        models=BENCH_MODELS[:1],
+        batch_api=True,
+        question_ids=(question_id,),
+    )
+    server.fail_get = True
+    with pytest.raises(httpx.ReadError):
+        await runner.run_experiment(
+            setup_run["run_dir"], options, batch_client_factory=factory, parser_factory=lambda _: None
+        )
+    server.fail_get = False
+    result = await runner.run_experiment(
+        setup_run["run_dir"],
+        replace(options, question_ids=None, budget_usd=0),
+        batch_client_factory=factory,
+        parser_factory=lambda _: None,
+    )
+    assert result == 1
+    rows = load_rows(setup_run["run_dir"] / "calls.jsonl")
+    recovered = next(row for row in rows if row.question_id == question_id)
+    assert recovered.status == "scored"
+    assert recovered.cost_usd == pytest.approx(0.02)
+    assert all(row.status == "skipped_spend_cap" for row in rows if row.question_id != question_id)
+    meta = read_run_meta(setup_run["run_dir"])
+    assert meta["spend"]["forecaster_usd"]["haiku"] == pytest.approx(0.02)
+    assert meta["invocations"][-1]["spent_usd"] == 0
+    assert len([request for request in server.requests if request.method == "POST"]) == 1
+
+
+async def test_journaled_dependent_freezes_failed_peer_parent(setup_run) -> None:
+    options = replace(setup_run["options"], arm_names=("first_answer",))
+    await setup_run["execute"](options)
+    run_dir = setup_run["run_dir"]
+    meta = read_run_meta(run_dir)
+    meta["arms"]["second_answer"] = {"depends_on": ["first_answer"], "models": {}}
+    (run_dir / "run.json").write_text(json.dumps(meta))
+    path = run_dir / "calls.jsonl"
+    parent = next(row for row in load_rows(path) if row.model == "haiku")
+    parent.status, parent.reply_text = "api_error", None
+    append_row(path, parent)
+    record = {
+        "event": "intent",
+        "intent_id": "test",
+        "model_label": "deepseek",
+        "custom_ids": ["id"],
+        "calls": [
+            {
+                "key": {
+                    "question_id": parent.question_id,
+                    "arm": "second_answer",
+                    "model": "deepseek",
+                    "draw": parent.draw,
+                },
+                "prompt_sha256": "digest",
+                "custom_id": "id",
+            }
+        ],
+        "estimate": 0.1,
+    }
+    (run_dir / "batches.jsonl").write_text(json.dumps(record) + "\n")
+    experiment = replace(setup_run["experiment"], arms=(setup_run["first_arm"],))
+    setup_run["calls"].clear()
+    await setup_run["execute"](replace(options, experiment=experiment))
+    assert row_key(parent) not in [call.key for call in setup_run["calls"]]
+
+
+async def test_edited_recovered_prompt_stops_before_any_other_model_posts(setup_run, monkeypatch) -> None:
+    server = FakeBatchServer()
+    monkeypatch.setattr(batch_call, "LOOKUP_RETRY_BACKOFF_SECONDS", 0.0)
+
+    def factory(model, **kwargs):
+        return BatchCoordinator(
+            model, **kwargs, client=httpx.AsyncClient(transport=httpx.MockTransport(server)), poll_interval=0
+        )
+
+    first = replace(setup_run["first_arm"], draws=1)
+    experiment = replace(setup_run["experiment"], arms=(first,))
+    options = replace(
+        setup_run["options"],
+        experiment=experiment,
+        arm_names=("first_answer",),
+        models=BENCH_MODELS[1:2],
+        batch_api=True,
+    )
+    server.fail_get = True
+    with pytest.raises(httpx.ReadError):
+        await runner.run_experiment(
+            setup_run["run_dir"], options, batch_client_factory=factory, parser_factory=lambda _: None
+        )
+    server.fail_get = False
+    setup_run["text"]["first"] = "edited"
+    with pytest.raises(ValueError, match="prompt changed"):
+        await runner.run_experiment(
+            setup_run["run_dir"],
+            replace(options, models=BENCH_MODELS[:2]),
+            batch_client_factory=factory,
+            parser_factory=lambda _: None,
+        )
+    assert len([request for request in server.requests if request.method == "POST"]) == 1
+
+
+async def test_missing_parent_is_frozen_after_peer_dependent_call(setup_run) -> None:
+    await setup_run["execute"]()
+    path = setup_run["run_dir"] / "calls.jsonl"
+    rows = load_rows(path)
+    parent = next(row for row in rows if row.arm == "first_answer" and row.model == "haiku")
+    path.unlink()
+    for row in rows:
+        if row_key(row) != row_key(parent):
+            append_row(path, row)
+    experiment = replace(setup_run["experiment"], arms=(setup_run["first_arm"],))
+    setup_run["calls"].clear()
+    await setup_run["execute"](replace(setup_run["options"], experiment=experiment, arm_names=("first_answer",)))
+    assert row_key(parent) not in [call.key for call in setup_run["calls"]]
+
+
+async def test_frozen_missing_parent_recovers_paid_batch_without_changing_inputs(setup_run, monkeypatch) -> None:
+    server = FakeBatchServer()
+    monkeypatch.setattr(batch_call, "LOOKUP_RETRY_BACKOFF_SECONDS", 0.0)
+
+    def factory(model, **kwargs):
+        return BatchCoordinator(
+            model, **kwargs, client=httpx.AsyncClient(transport=httpx.MockTransport(server)), poll_interval=0
+        )
+
+    first = replace(setup_run["first_arm"], draws=1)
+    experiment = replace(setup_run["experiment"], arms=(first,))
+    question_id = setup_run["manifest"].questions[0].question_id
+    options = replace(
+        setup_run["options"],
+        experiment=experiment,
+        arm_names=("first_answer",),
+        models=BENCH_MODELS[:1],
+        batch_api=True,
+        question_ids=(question_id,),
+    )
+    run_dir = setup_run["run_dir"]
+    server.fail_get = True
+    with pytest.raises(httpx.ReadError):
+        await runner.run_experiment(run_dir, options, batch_client_factory=factory, parser_factory=lambda _: None)
+    meta = read_run_meta(run_dir)
+    meta["arms"]["second_answer"] = {"depends_on": ["first_answer"], "models": {}}
+    (run_dir / "run.json").write_text(json.dumps(meta))
+    append_row(
+        run_dir / "calls.jsonl", CallRow(question_id, "binary", "second_answer", "deepseek", 1, "api_error", "digest")
+    )
+    server.fail_get = False
+    result = await runner.run_experiment(
+        run_dir, replace(options, budget_usd=0), batch_client_factory=factory, parser_factory=lambda _: None
+    )
+    assert result == 1
+    parent = next(row for row in load_rows(run_dir / "calls.jsonl") if row.arm == "first_answer")
+    assert parent.status == "frozen_parent_reply"
+    assert parent.reply_text == "xpoll-101-haiku"
+    assert parent.cost_usd == pytest.approx(0.02)
+    meta = read_run_meta(run_dir)
+    assert meta["spend"]["forecaster_usd"]["haiku"] == pytest.approx(0.02)
+    assert meta["invocations"][-1]["spent_usd"] == 0
+    assert len([request for request in server.requests if request.method == "POST"]) == 1

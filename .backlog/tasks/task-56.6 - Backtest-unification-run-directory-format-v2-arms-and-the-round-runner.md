@@ -4,7 +4,7 @@ title: 'Backtest unification: run directory format v2, arms and the round runner
 status: Done
 assignee: []
 created_date: '2026-12-03 06:55'
-updated_date: '2026-12-04 01:52'
+updated_date: '2026-12-04 02:36'
 labels:
   - backtest
   - code-quality

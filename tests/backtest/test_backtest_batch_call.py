@@ -112,6 +112,39 @@ async def test_resume_recovers_submitted_batch(tmp_path: Path) -> None:
     assert len([request for request in server.requests if request.method == "POST"]) == 1
 
 
+async def test_resume_rejects_changed_prompt_for_submitted_key(tmp_path: Path) -> None:
+    server = FakeBatchServer()
+    server.fail_get = True
+    with pytest.raises(httpx.ReadError):
+        await invoke(coordinator(tmp_path, server), 1)
+    server.fail_get = False
+    call = planned(1)
+    messages = first_messages("edited")
+    changed = PlannedCall(call.key, messages, message_sha256(messages), call.session, {})
+    with pytest.raises(ValueError, match="prompt changed"):
+        await coordinator(tmp_path, server).run([changed])
+    assert len([request for request in server.requests if request.method == "POST"]) == 1
+
+
+@pytest.mark.parametrize("status", ["failed", "expired", "cancelled"])
+async def test_recovered_terminal_batch_is_not_retried_in_same_invocation(tmp_path: Path, status: str) -> None:
+    server = FakeBatchServer()
+    server.fail_get = True
+    with pytest.raises(httpx.ReadError):
+        await invoke(coordinator(tmp_path, server), 1)
+    server.fail_get = False
+
+    def terminal(request: httpx.Request) -> httpx.Response:
+        server.requests.append(request)
+        return httpx.Response(200, json={"id": "0", "status": status})
+
+    resumed = coordinator(tmp_path, server)
+    resumed.client.client = httpx.AsyncClient(transport=httpx.MockTransport(terminal))
+    with pytest.raises(BatchError, match=status):
+        await invoke(resumed, 1)
+    assert len([request for request in server.requests if request.method == "POST"]) == 1
+
+
 async def test_unknown_submit_outcome_fails_shut_on_resume(tmp_path: Path) -> None:
     server = FakeBatchServer()
     server.fail_submit = True
@@ -295,7 +328,7 @@ async def test_zero_weight_allocation_raises(tmp_path: Path) -> None:
         await invoke(batch, 1)
 
 
-async def test_byok_without_upstream_charge_raises(tmp_path: Path) -> None:
+async def test_byok_without_upstream_charge_preserves_reply(tmp_path: Path) -> None:
     server = FakeBatchServer()
 
     def no_upstream(request: httpx.Request) -> httpx.Response:
@@ -309,8 +342,11 @@ async def test_byok_without_upstream_charge_raises(tmp_path: Path) -> None:
 
     batch = coordinator(tmp_path, server)
     batch.client.client = httpx.AsyncClient(transport=httpx.MockTransport(no_upstream))
-    with pytest.raises(BatchError, match="upstream_inference_cost"):
-        await invoke(batch, 1)
+    reply = await invoke(batch, 1)
+    assert reply.reply.text
+    assert reply.reply.charged_usd is None
+    assert reply.pricing_error
+    assert reply.usage["batch_usage"]["is_byok"]
 
 
 async def test_more_than_1000_requests_split_into_batches(tmp_path: Path) -> None:
@@ -352,3 +388,65 @@ async def test_oversized_single_request_is_rejected_before_submit(
     with pytest.raises(BatchError, match="byte limit"):
         await invoke(coordinator(tmp_path, server), 1)
     assert not server.requests
+
+
+async def test_old_submitted_journal_requires_manual_reconciliation(tmp_path: Path) -> None:
+    server = FakeBatchServer()
+    journal = {"batch_id": "old", "model_label": BENCH_MODELS[0].label, "custom_ids": ["old"], "estimate": 0.1}
+    (tmp_path / "batches.jsonl").write_text(json.dumps(journal) + "\n")
+    with pytest.raises(BatchError, match="manual reconciliation is required"):
+        await invoke(coordinator(tmp_path, server), 1)
+    assert not [request for request in server.requests if request.method == "POST"]
+
+
+async def test_unpriced_completed_batch_keeps_replies(tmp_path: Path) -> None:
+    server = FakeBatchServer()
+
+    def handle(request):
+        response = server(request)
+        if request.method == "GET" and not request.url.path.endswith("/results"):
+            payload = response.json()
+            if payload.get("status") == "completed":
+                payload["usage"] = {"is_byok": True, "cost": 0}
+                return httpx.Response(200, json=payload)
+        return response
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    batch = BatchCoordinator(
+        BENCH_MODELS[0],
+        api_key="fake",
+        budget=InvocationBudget(1),
+        run_dir=tmp_path,
+        output_tokens=100,
+        client=client,
+        poll_interval=0,
+    )
+    replies = await batch.run([planned(1)])
+    reply = replies[planned(1).key]
+    assert isinstance(reply, BenchReply)
+    assert reply.reply.text
+    assert reply.pricing_error
+    assert reply.usage["batch_id"] == "0"
+    assert len([request for request in server.requests if request.method == "POST"]) == 1
+
+
+async def test_item_unpriced_with_known_batch_total_preserves_charge_and_reply(tmp_path: Path) -> None:
+    server = FakeBatchServer()
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        response = server(request)
+        if request.url.path.endswith("/results"):
+            payload = response.json()
+            payload["data"][0]["response"]["body"]["usage"].update({"is_byok": True, "cost": 0})
+            return httpx.Response(200, json=payload)
+        return response
+
+    batch = coordinator(tmp_path, server)
+    batch.client.client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    reply = await invoke(batch, 1)
+    assert reply.reply.text == "session-1"
+    assert reply.reply.charged_usd == pytest.approx(0.02)
+    assert reply.pricing_error
+    assert reply.usage["is_byok"] is True
+    assert batch.budget.stop_reason
+    assert batch.budget.spent_usd == pytest.approx(0.02)
