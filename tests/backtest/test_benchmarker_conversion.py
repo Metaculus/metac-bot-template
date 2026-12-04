@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from forecasting_tools import MultipleChoiceQuestion, NumericQuestion
+from forecasting_tools.data_models.numeric_report import NumericDistribution
 
 from metaculus_bot.backtest.analysis.correlations import correlations
 from metaculus_bot.backtest.legacy import benchmarker_forecast, benchmarker_model_name, convert_benchmarker
@@ -106,3 +107,38 @@ class TestBenchmarkerConversion:
             "aggregation_strategy": "mean",
         }
         assert benchmarker_model_name("Template | 1 x 2 | model", config) == "glm_qwen3_mean"
+
+    def test_saved_concentrated_distribution_is_read_without_publish_validation(self) -> None:
+        fixture = (
+            Path(__file__).parents[1] / "fixtures" / "backtest_legacy" / "cross_pollination_main" / "manifest.json"
+        )
+        entry = next(e for e in load_manifest(fixture).questions if e.qtype == "numeric")
+        question = rebuild_question(entry)
+        assert isinstance(question, NumericQuestion)
+        question = question.model_copy(
+            update={
+                "lower_bound": 0.0,
+                "upper_bound": 200.0,
+                "zero_point": None,
+                "open_lower_bound": False,
+                "open_upper_bound": False,
+                "cdf_size": 201,
+            }
+        )
+        prediction = {
+            "declared_percentiles": [
+                {"value": float(i), "percentile": i * 0.001 if i < 100 else 0.6 + (i - 100) * 0.004} for i in range(201)
+            ],
+            "lower_bound": 0.0,
+            "upper_bound": 200.0,
+            "open_lower_bound": False,
+            "open_upper_bound": False,
+            "zero_point": None,
+            "cdf_size": 201,
+        }
+        with pytest.raises(ValueError, match="Distribution is too concentrated"):
+            NumericDistribution.model_validate(prediction)
+        result = benchmarker_forecast(question, prediction)
+        assert isinstance(result, list)
+        assert len(result) == 201
+        assert result[100] - result[99] > 0.2

@@ -1,10 +1,10 @@
 ---
 id: TASK-56.15
 title: Port the Benchmarker-only analysis tools to run-directory format 2
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-03 06:55'
-updated_date: '2026-12-04 19:12'
+updated_date: '2026-12-04 19:54'
 labels:
   - backtest
   - code-quality
@@ -25,7 +25,7 @@ Nothing produces benchmarks/*.jsonl any more. Operator (2026-12-04): every tool 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Every capability in the inventory is ported to run-dir v2, already covered (cited), or deleted as superseded with the reason recorded
+- [x] #1 Every capability in the inventory is ported to run-dir v2, already covered (cited), or deleted as superseded with the reason recorded
 - [x] #2 Each ported tool runs on the real converted November directory and its output has been read
 - [x] #3 Tests use committed fixtures; Makefile targets and docs point at the ported tools
 <!-- AC:END -->
@@ -38,4 +38,6 @@ Nothing produces benchmarks/*.jsonl any more. Operator (2026-12-04): every tool 
 2026-12-04: The format-2 analysis command and viewer run on the November converted directory and are covered by committed-fixture tests. The historical Benchmarker converter is blocked: 72 JSONL files contain 2,266 reports with no stored question resolutions. The old reader and scoring modules remain until their historical capability can be replaced. The single full test run had 10,798 passes and three research-provider selection failures; those three pass with optional provider flags explicitly disabled.
 
 2026-12-04: Metaculus fetch completed for all 188 historical questions. Conversion of 72 JSONL files produced zero scored rows: 2,264 missing resolutions and two annulled report occurrences. The requested analysis runs but contains no scores or correlations. Keep legacy tools until historical analysis has a replacement; stage 4 remains open. Converter reports unanchored resolution log scores separately when usable resolutions exist.
+
+2026-12-04: Lead retired historical community-baseline scoring and directed forecast-only conversion. Converted all 72 Benchmarker JSONL files with 2,266 forecast rows and no errors. Largest file: 445 rows, 32 questions, non-null forecast correlations. Removed the superseded legacy analysis and community-scoring modules; run-directory analysis and viewer retain forecast access. Targeted tests, lint, typecheck, and import-linter passed; full suite not rerun per instruction.
 <!-- SECTION:NOTES:END -->
