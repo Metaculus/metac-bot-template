@@ -208,6 +208,7 @@ class TemplateForecaster(CompactLoggingForecastBot):
         # Aggregation pipeline owns stacking state, counters, and dispatch
         self._pipeline = AggregationPipeline(
             strategy=aggregation_strategy,
+            forecaster_count=len(self._forecaster_llms),
             stacker_llm=setup.stacker_llm,
             parser_llm=GeneralLlm(model="placeholder"),  # replaced after super().__init__
             stacking_fallback_on_failure=stacking_fallback_on_failure,

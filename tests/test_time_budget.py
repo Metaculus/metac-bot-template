@@ -737,7 +737,7 @@ class TestStackingGateUnderACloseLimitedBudget:
             skipped = _skip_stacking_for_budget(bot._pipeline, make_real_binary_question(qid=7302), 7302, _budget(120))
 
         assert skipped is True
-        assert bot._pipeline.outcomes[7302] == "fallback_median"
+        assert bot._pipeline.outcomes[7302] == "fallback_base_mean"
         # The skip records the same reason + counter treatment as its siblings, so a
         # STACKER_SKIP_REASON cut cannot silently miss the budget bucket.
         assert bot._pipeline.skip_reasons[7302] == "wall_clock_budget"

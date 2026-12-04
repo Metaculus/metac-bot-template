@@ -1298,6 +1298,8 @@ space before truncating the tool body and clips the line to the space actually a
 
 ### GAP_FILL_V2_DRIVER_MODEL, GAP_FILL_V2_DRIVER_EFFORT
 
+The default is Opus 5.5 at medium effort. `GAP_FILL_V2_REVERT_TO_TERRA=true` selects the named Terra fallback configuration: low effort, 30 tool calls and a 540-second deadline.
+
 Driver model and effort picked by the blind five-arm replay eval on 2026-07-17,
 `scratch/driver_replay_2026-07-17/blind_judge_report.md`: terra-low ranked first (fetch-verified grounding,
 best source mix, 30 s wall, $0.36 per question), terra-medium second; sol-low burned budget on near-duplicate
@@ -1328,6 +1330,8 @@ same probe got `URL_RETRIEVAL_STATUS_ERROR` on a host whose robots.txt disallows
 can be the host's policy rather than a bad id.
 
 ### GAP_FILL_V2_MAX_TOOL_CALLS
+
+The default cap is 50 calls; the loop permits 55 steps.
 
 Parallel tool calls each count against the cap. Steps are where latency lives, so batching is encouraged rather
 than rationed. Raised with the W2 ambition floor on 2026-07-21: v2 runs 41 to 60 s of the

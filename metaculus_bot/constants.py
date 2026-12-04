@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import os
 from datetime import UTC, date, datetime, timedelta
+from typing import NamedTuple
 
 from metaculus_bot.config import load_environment
 from metaculus_bot.time_utils import _as_utc
@@ -585,17 +586,28 @@ GAP_FILL_IMAGE_METADATA_MAX_CHARS: int = 160
 GAP_FILL_V2_TOOL_BUDGET_LINE_RESERVE_CHARS: int = 512
 GAP_FILL_V2_EVIDENCE_PASSAGE_MAX_CHARS: int = 1600
 GAP_FILL_V2_EVIDENCE_FINDING_MAX_CHARS: int = 3000
-# terra-low won the blind 5-arm replay eval 2026-07-17; terra->sol (GPT-6, no Terra successor)
-# 2026-09-22; gpt-6-sol -> gpt-6.1-sol 2026-09-29; sol -> gpt-6.1-terra 2026-10-26, effort default unchanged
-# at low. Receipt: docs/constants.md "GAP_FILL_V2_DRIVER_MODEL".
-GAP_FILL_V2_DRIVER_MODEL: str = os.getenv("GAP_FILL_V2_DRIVER_MODEL") or "openai/gpt-6.1-terra"
-GAP_FILL_V2_DRIVER_EFFORT: str = os.getenv("GAP_FILL_V2_DRIVER_EFFORT") or "low"
-# A wrong id, or a robots-gated host, kills the rung silently. Receipt: docs/constants.md "GAP_FILL_V2_READER_MODEL".
+
+
+class GapFillDriverConfig(NamedTuple):
+    model: str
+    effort: str
+    max_tool_calls: int
+    wall_deadline_s: float
+
+
+GAP_FILL_V2_FALLBACK_CONFIG = GapFillDriverConfig("openai/gpt-6.1-terra", "low", 30, 540.0)
+GAP_FILL_V2_DEFAULT_CONFIG = GapFillDriverConfig(
+    os.getenv("GAP_FILL_V2_DRIVER_MODEL") or "anthropic/claude-opus-5.5",
+    os.getenv("GAP_FILL_V2_DRIVER_EFFORT") or "medium",
+    _int_env("GAP_FILL_V2_MAX_TOOL_CALLS", 50),
+    _float_env("GAP_FILL_V2_WALL_DEADLINE", 540.0),
+)
+GAP_FILL_V2_REVERT_TO_TERRA_ENV = "GAP_FILL_V2_REVERT_TO_TERRA"
+GAP_FILL_V2_DRIVER_MODEL = GAP_FILL_V2_DEFAULT_CONFIG.model
+GAP_FILL_V2_DRIVER_EFFORT = GAP_FILL_V2_DEFAULT_CONFIG.effort
+GAP_FILL_V2_MAX_TOOL_CALLS = GAP_FILL_V2_DEFAULT_CONFIG.max_tool_calls
+GAP_FILL_V2_WALL_DEADLINE = GAP_FILL_V2_DEFAULT_CONFIG.wall_deadline_s
 GAP_FILL_V2_READER_MODEL: str = os.getenv("GAP_FILL_V2_READER_MODEL") or "gemini-4-hydrogen"
-# Raised with the W2 ambition floor 2026-07-21. Receipt: docs/constants.md "GAP_FILL_V2_MAX_TOOL_CALLS".
-GAP_FILL_V2_MAX_TOOL_CALLS: int = _int_env("GAP_FILL_V2_MAX_TOOL_CALLS", 30)
-# Inside v1's worst-case envelope. Receipt: docs/constants.md "GAP_FILL_V2_WALL_DEADLINE".
-GAP_FILL_V2_WALL_DEADLINE: float = _float_env("GAP_FILL_V2_WALL_DEADLINE", 540.0)
 # Under this, only the conclude tool is accepted, forcing a wrap-up inside the wall deadline.
 GAP_FILL_V2_CONCLUDE_THRESHOLD: float = _float_env("GAP_FILL_V2_CONCLUDE_THRESHOLD", 90.0)
 # The JS-wall heuristic that escalates plain HTTP to headless Chromium; tools.py consumes it.

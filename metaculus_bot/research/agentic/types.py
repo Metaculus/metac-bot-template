@@ -180,7 +180,7 @@ class LoopConfig:
     wall_deadline_s: float = GAP_FILL_V2_WALL_DEADLINE
     conclude_threshold_s: float = GAP_FILL_V2_CONCLUDE_THRESHOLD
     max_result_chars: int = 8000
-    max_steps: int = 20
+    max_steps: int = 55
     # Ranked gaps set_research_plan keeps (W1); the driver ranks them, so the dropped tail is the least valuable.
     max_gaps: int = 4
     # Plan-gate rejections before the loop soft-continues unplanned, so a driver that never plans cannot wedge it (W1).

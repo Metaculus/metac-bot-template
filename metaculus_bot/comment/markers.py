@@ -11,22 +11,23 @@ out by the residual-analysis collector via
 STACKER_OUTCOME
 ---------------
 
-``STACKER_OUTCOME=<primary|fallback_llm|fallback_median|fallback_mean|skipped|skipped_config_off>``
+``STACKER_OUTCOME=<primary|fallback_llm|fallback_median|fallback_base_mean|fallback_mean|skipped|skipped_config_off>``
 is the tri-state-plus marker, and it replaces the lossy ``STACKED=true/false``
 marker, which silently mislabeled a median fallback as ``STACKED=true`` and could
 not express the conditional-stacking skip path at all.
 
 * ``primary`` and ``fallback_llm`` mean a stacker LLM produced the value.
-* ``fallback_median`` means no stacker LLM did (both failed, or
+* ``fallback_median`` historically meant no stacker LLM did (both failed, or
   CONDITIONAL_STACKING's wall-clock budget skipped them) and the members were
   combined by CONDITIONAL_STACKING's base rule: MEDIAN for binary and MC, the pointwise
   MEAN of the CDFs for numeric, discrete and date. The spelling predates the numeric MEAN
   and is a telemetry contract, so it stays.
-* ``fallback_mean`` is the same outcome on the regular STACKING budget-skip path,
+* ``fallback_mean`` records the regular STACKING budget-skip path,
   whose base combine is MEAN (F15). STACKING's budget-skip path base-combines by
   MEAN where CONDITIONAL_STACKING's does so by MEDIAN, and the original
   ``fallback_median`` marker mislabeled it, so the separate value is what makes
   the rule that ran readable from the published record.
+* ``fallback_base_mean`` records conditional stacking falling back to mean pooling.
 * ``skipped`` means the conditional-stacking trigger short-circuited the stacker
   because spread stayed at/below the threshold.
 * ``skipped_config_off`` means spread EXCEEDED the threshold but the per-type
@@ -167,6 +168,7 @@ STACKER_OUTCOME_PRIMARY: str = "<!-- STACKER_OUTCOME=primary -->"
 STACKER_OUTCOME_FALLBACK_LLM: str = "<!-- STACKER_OUTCOME=fallback_llm -->"
 STACKER_OUTCOME_FALLBACK_MEDIAN: str = "<!-- STACKER_OUTCOME=fallback_median -->"
 # F15: the STACKING budget-skip path base-combines by MEAN; see the module docstring.
+STACKER_OUTCOME_FALLBACK_BASE_MEAN: str = "<!-- STACKER_OUTCOME=fallback_base_mean -->"
 STACKER_OUTCOME_FALLBACK_MEAN: str = "<!-- STACKER_OUTCOME=fallback_mean -->"
 STACKER_OUTCOME_SKIPPED: str = "<!-- STACKER_OUTCOME=skipped -->"
 # Config-suppressed rather than spread-suppressed; see the module docstring.
@@ -174,7 +176,7 @@ STACKER_OUTCOME_SKIPPED_CONFIG_OFF: str = "<!-- STACKER_OUTCOME=skipped_config_o
 
 # Alternation order is load-bearing: skipped_config_off before skipped (module docstring).
 STACKER_OUTCOME_RE: re.Pattern[str] = re.compile(
-    r"<!--\s*STACKER_OUTCOME=(primary|fallback_llm|fallback_median|fallback_mean|skipped_config_off|skipped)\s*-->",
+    r"<!--\s*STACKER_OUTCOME=(primary|fallback_llm|fallback_median|fallback_base_mean|fallback_mean|skipped_config_off|skipped)\s*-->",
     re.IGNORECASE,
 )
 
@@ -314,6 +316,7 @@ __all__ = [
     "STACKED_MARKER_RE",
     "STACKED_MARKER_TRUE",
     "STACKER_META_ANALYSIS_HEADER",
+    "STACKER_OUTCOME_FALLBACK_BASE_MEAN",
     "STACKER_OUTCOME_FALLBACK_LLM",
     "STACKER_OUTCOME_FALLBACK_MEAN",
     "STACKER_OUTCOME_FALLBACK_MEDIAN",

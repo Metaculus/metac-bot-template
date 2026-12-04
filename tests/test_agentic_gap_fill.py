@@ -17,11 +17,12 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from forecasting_tools import GeneralLlm
 
+from metaculus_bot.constants import GAP_FILL_V2_DEFAULT_CONFIG, GAP_FILL_V2_FALLBACK_CONFIG
 from metaculus_bot.prompts import MARKET_SNAPSHOT_SECTION_HEADER, binary_prompt
 from metaculus_bot.research.agentic import run_agentic_loop as _real_run_agentic_loop
 from metaculus_bot.research.agentic.driver_prompt import _DRIVER_ROLE, _template_skeleton, build_system_prompt
-from metaculus_bot.research.agentic.types import EvidencePassage, LoopTelemetry, ToolOutcome, ToolSpec
-from metaculus_bot.research.agentic_gap_fill import run_gap_fill_v2
+from metaculus_bot.research.agentic.types import EvidencePassage, LoopConfig, LoopTelemetry, ToolOutcome, ToolSpec
+from metaculus_bot.research.agentic_gap_fill import run_gap_fill_v2, selected_loop_config
 from metaculus_bot.research.orchestrator import ResearchOrchestrator
 from metaculus_bot.research.persistence import ResearchPersistenceWriter
 from tests.agentic_fakes import FakeLlm
@@ -961,7 +962,10 @@ class TestGapFillV2CrashCounter:
         monkeypatch.delenv("GAP_FILL_ENABLED", raising=False)
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
         # A tiny wall deadline, kept above _DEADLINE_SLOP_S so the elapsed time still classifies as a real deadline.
-        monkeypatch.setattr("metaculus_bot.research.agentic_gap_fill.GAP_FILL_V2_WALL_DEADLINE", 1.0)
+        monkeypatch.setattr(
+            "metaculus_bot.research.agentic_gap_fill.GAP_FILL_V2_DEFAULT_CONFIG",
+            GAP_FILL_V2_DEFAULT_CONFIG._replace(wall_deadline_s=1.0),
+        )
 
         async def _sleeping_driver(_messages: Any, _tools: Any) -> Any:
             await asyncio.sleep(30)  # cancelled by the outer wait_for deadline
@@ -998,3 +1002,40 @@ class TestGapFillV2CrashCounter:
         assert telemetry.error is not None
         assert "TimeoutError" in telemetry.error
         assert orch.gap_fill_v2_error_count == 1
+
+
+class TestLoopConfiguration:
+    def test_default_and_revert_configuration(self, monkeypatch):
+        monkeypatch.delenv("GAP_FILL_V2_REVERT_TO_TERRA", raising=False)
+        assert selected_loop_config() == GAP_FILL_V2_DEFAULT_CONFIG
+        assert GAP_FILL_V2_DEFAULT_CONFIG.model == "anthropic/claude-opus-5.5"
+        assert GAP_FILL_V2_DEFAULT_CONFIG.effort == "medium"
+        assert GAP_FILL_V2_DEFAULT_CONFIG.max_tool_calls == 50
+        assert LoopConfig(model=GAP_FILL_V2_DEFAULT_CONFIG.model).max_steps > 50
+        monkeypatch.setenv("GAP_FILL_V2_REVERT_TO_TERRA", "true")
+        assert selected_loop_config() == GAP_FILL_V2_FALLBACK_CONFIG
+        assert (
+            GAP_FILL_V2_FALLBACK_CONFIG.model,
+            GAP_FILL_V2_FALLBACK_CONFIG.effort,
+            GAP_FILL_V2_FALLBACK_CONFIG.max_tool_calls,
+            GAP_FILL_V2_FALLBACK_CONFIG.wall_deadline_s,
+        ) == ("openai/gpt-6.1-terra", "low", 30, 540.0)
+
+    @pytest.mark.parametrize("revert", [False, True])
+    async def test_seam_passes_selected_configuration_to_loop(self, monkeypatch, revert):
+        monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
+        if revert:
+            monkeypatch.setenv("GAP_FILL_V2_REVERT_TO_TERRA", "true")
+        else:
+            monkeypatch.delenv("GAP_FILL_V2_REVERT_TO_TERRA", raising=False)
+        fake_llm = _happy_path_llm()
+        llm_patch, tools_patch = _patch_loop_internals(fake_llm)
+        with (
+            llm_patch,
+            tools_patch,
+            patch("metaculus_bot.research.agentic_gap_fill.run_agentic_loop", wraps=_real_run_agentic_loop) as loop,
+        ):
+            await run_gap_fill_v2(make_real_binary_question(), BUNDLE, is_benchmarking=False)
+        config = loop.call_args.args[3]
+        expected = GAP_FILL_V2_FALLBACK_CONFIG if revert else GAP_FILL_V2_DEFAULT_CONFIG
+        assert (config.model, config.reasoning_effort, config.max_tool_calls, config.wall_deadline_s) == expected

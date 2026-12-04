@@ -822,7 +822,7 @@ MARKER_SPECS: list[MarkerSpec] = [
         "stacker_outcome",
         re.compile(
             r"<!--\s*STACKER_OUTCOME="
-            r"(?P<outcome>primary|fallback_llm|fallback_median|fallback_mean|skipped_config_off|skipped)"
+            r"(?P<outcome>primary|fallback_llm|fallback_median|fallback_base_mean|fallback_mean|skipped_config_off|skipped)"
             r"\s*-->",
             re.IGNORECASE,
         ),

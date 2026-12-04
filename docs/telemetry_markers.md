@@ -1567,6 +1567,9 @@ harvest, which the seam pin in `tests/test_credit_telemetry.py` catches. The lin
 
 ### STACKER_OUTCOME
 
+`fallback_base_mean` records conditional stacking falling back to mean pooling; historical values remain readable.
+
+
 `metaculus_bot/comment/markers.py`. See "HTML-comment markers" above.
 
 ### STACKER_SKIP_REASON

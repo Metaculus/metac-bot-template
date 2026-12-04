@@ -55,7 +55,7 @@ _STACKER_FIRED_OUTCOMES: frozenset[str] = frozenset({"primary", "fallback_llm"})
 # "skipped" = spread at/below threshold; "skipped_config_off" = spread exceeded
 # the threshold but the per-type <TYPE>_STACKING_ENABLED gate was off.
 _STACKER_MEDIAN_OUTCOMES: frozenset[str] = frozenset(
-    {"skipped", "skipped_config_off", "fallback_median", "fallback_mean"}
+    {"skipped", "skipped_config_off", "fallback_median", "fallback_mean", "fallback_base_mean"}
 )
 
 

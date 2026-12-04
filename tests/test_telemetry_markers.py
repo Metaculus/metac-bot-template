@@ -2087,6 +2087,10 @@ class TestHtmlCommentMarkers:
         assert rec["marker"] == "stacker_outcome"
         assert rec["outcome"] == "primary"
 
+    def test_stacker_outcome_conditional_mean_fallback(self):
+        rec = _parse_one("<!-- STACKER_OUTCOME=fallback_base_mean -->")
+        assert rec["outcome"] == "fallback_base_mean"
+
     def test_stacker_outcome_skipped_config_off(self):
         """The longer literal must win over its "skipped" prefix in the alternation."""
         rec = _parse_one("<!-- STACKER_OUTCOME=skipped_config_off -->")

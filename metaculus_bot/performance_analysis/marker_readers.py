@@ -22,7 +22,7 @@ def parse_stacker_outcome_marker(comment_text: str) -> str | None:
     """Return the STACKER_OUTCOME literal in ``comment_text``, else None.
 
     Returns one of ``"primary"``, ``"fallback_llm"``, ``"fallback_median"``,
-    ``"fallback_mean"``, ``"skipped"``, ``"skipped_config_off"`` (always
+    ``"fallback_mean"``, ``"fallback_base_mean"``, ``"skipped"``, ``"skipped_config_off"`` (always
     lower-cased), or ``None`` if no marker is present. Older comments
     predating the tri-state marker return ``None``; comments published before
     ``skipped_config_off`` shipped (2026-07-19) collapse both skip reasons

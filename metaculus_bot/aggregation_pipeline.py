@@ -75,6 +75,7 @@ class AggregationPipeline:
     strategy: AggregationStrategy
     stacker_llm: GeneralLlm | None
     parser_llm: GeneralLlm
+    forecaster_count: int = 3
     stacking_fallback_on_failure: bool = True
     stacking_randomize_order: bool = True
     stacking_spread_thresholds: dict[str, float] = field(default_factory=dict)
@@ -307,6 +308,7 @@ class AggregationPipeline:
                 isinstance(question, BinaryQuestion)
                 and qkey is not None
                 and self.skip_reasons.get(qkey) == "single_forecaster"
+                and self.forecaster_count > 1
             ):
                 return self._floor_single_survivor_binary(cast(float, lone), qkey)
             # setdefault: a pre-stacked output re-enters here after stack_predictions already recorded it.
@@ -460,9 +462,7 @@ class AggregationPipeline:
                 self.outcomes[qid_for_outcome] = "fallback_llm"
                 return self._adopt_stacked(stacked, question)
             # Boundary, last rung of the ladder: fallback-stacker failure degrades to the base
-            # combine, never drops the question. The outcome keeps its historical
-            # "fallback_median" spelling, a telemetry contract, though CDF questions pool by MEAN. Narrowing here would turn an unexpected stacker
-            # failure into a lost forecast.
+            # combine, never drops the question.
             except Exception as fallback_exc:  # noqa: BLE001  # HARNESS-SCAN-EXEMPT-broad-except
                 self.counters.stacker_fallback_failed_count += 1
                 self.counters.stacking_fallback_count += 1
@@ -473,7 +473,7 @@ class AggregationPipeline:
                     type(fallback_exc).__name__,
                     fallback_exc,
                 )
-                self.outcomes[qid_for_outcome] = "fallback_median"
+                self.outcomes[qid_for_outcome] = "fallback_base_mean"
                 return self._base_combine_fallback(predictions, question)
 
     def _base_combine_fallback(
@@ -496,18 +496,8 @@ class AggregationPipeline:
 
     @staticmethod
     def _conditional_stacking_base_strategy(question: MetaculusQuestion) -> AggregationStrategy:
-        """Production's base combine: the pointwise MEAN of the CDFs for numeric, discrete and date
-        questions, the MEDIAN for binary and multiple choice.
-
-        The mean of the CDFs is the CDF of the equal-weight mixture, so at every outcome it keeps at
-        least 1/k of each member's density, and a member that alone expected the outcome keeps a
-        share of it. The replay over resolved questions tied the median on average score and cut
-        the worst misses; the receipt is backlog decision-40 "Pointwise mean of CDFs for numeric
-        and discrete". Per-bin members were already pooled this way (``_numeric_combine_strategy``).
-        """
-        if isinstance(question, (NumericQuestion, DateQuestion)):
-            return AggregationStrategy.MEAN
-        return AggregationStrategy.MEDIAN
+        """Use the equal-weight mean for every supported question type."""
+        return AggregationStrategy.MEAN
 
     @staticmethod
     def _numeric_combine_strategy(question: MetaculusQuestion, strategy: AggregationStrategy) -> AggregationStrategy:

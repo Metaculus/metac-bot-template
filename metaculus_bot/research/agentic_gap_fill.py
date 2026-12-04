@@ -26,12 +26,12 @@ from forecasting_tools.data_models.questions import MetaculusQuestion
 
 from metaculus_bot.constants import (
     GAP_FILL_V2_CONCLUDE_THRESHOLD,
-    GAP_FILL_V2_DRIVER_EFFORT,
-    GAP_FILL_V2_DRIVER_MODEL,
+    GAP_FILL_V2_DEFAULT_CONFIG,
     GAP_FILL_V2_ENABLED_ENV,
+    GAP_FILL_V2_FALLBACK_CONFIG,
     GAP_FILL_V2_MAX_GAPS,
-    GAP_FILL_V2_MAX_TOOL_CALLS,
-    GAP_FILL_V2_WALL_DEADLINE,
+    GAP_FILL_V2_REVERT_TO_TERRA_ENV,
+    GapFillDriverConfig,
     env_flag_enabled,
 )
 from metaculus_bot.research.agentic import (
@@ -61,6 +61,12 @@ logger = logging.getLogger(__name__)
 
 # Broad by design, v1's policy (targeted.py _GAP_FILL_SOFT_FAIL_EXCEPTIONS): an enrichment layer never costs the forecast.
 _GAP_FILL_V2_SOFT_FAIL_EXCEPTIONS: tuple[type[BaseException], ...] = (Exception,)
+
+
+def selected_loop_config() -> GapFillDriverConfig:
+    return (
+        GAP_FILL_V2_FALLBACK_CONFIG if env_flag_enabled(GAP_FILL_V2_REVERT_TO_TERRA_ENV) else GAP_FILL_V2_DEFAULT_CONFIG
+    )
 
 
 def _question_ref(question: MetaculusQuestion) -> str:
@@ -112,11 +118,12 @@ async def run_gap_fill_v2(
                 ctx=question_ladder_context(session=session),
             )
             question_ref = _question_ref(question)
+            driver = selected_loop_config()
             config = LoopConfig(
-                model=GAP_FILL_V2_DRIVER_MODEL,
-                reasoning_effort=GAP_FILL_V2_DRIVER_EFFORT,
-                max_tool_calls=GAP_FILL_V2_MAX_TOOL_CALLS,
-                wall_deadline_s=GAP_FILL_V2_WALL_DEADLINE,
+                model=driver.model,
+                reasoning_effort=driver.effort,
+                max_tool_calls=driver.max_tool_calls,
+                wall_deadline_s=driver.wall_deadline_s,
                 conclude_threshold_s=GAP_FILL_V2_CONCLUDE_THRESHOLD,
                 max_gaps=GAP_FILL_V2_MAX_GAPS,
                 question_ref=question_ref,
