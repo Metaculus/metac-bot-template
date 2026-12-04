@@ -1,16 +1,20 @@
 from __future__ import annotations
 
 import json
-import shutil
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
+from metaculus_bot.backtest import cli
+from metaculus_bot.backtest.experiments import cross_pollination_analysis as analysis
+from metaculus_bot.backtest.experiments import cross_pollination_analysis as analysis_module
+from metaculus_bot.backtest.experiments import cross_pollination_report
+from metaculus_bot.backtest.experiments.cross_pollination_report import render_markdown
+from metaculus_bot.backtest.legacy import convert_legacy_run
+from metaculus_bot.backtest.manifest import load_manifest
+from metaculus_bot.backtest.run_dir import load_rows
 from metaculus_bot.performance_analysis.paired_comparison import PairedScoreRow, compare_paired
-from scripts.probes.cross_pollination_bench import analysis, cli
-from scripts.probes.cross_pollination_bench import analysis as analysis_module
-from scripts.probes.cross_pollination_bench.report import render_markdown
 
 
 @pytest.fixture(scope="module")
@@ -184,20 +188,24 @@ def test_load_paired_rows_hashes_and_groups(tmp_path: Path) -> None:
 
 
 def test_analyze_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_comparison: dict) -> None:
-    fixture = Path(__file__).parent / "fixtures/backtest_legacy/cross_pollination_main"
+    fixture = Path(__file__).parents[1] / "fixtures/backtest_legacy/cross_pollination_main"
     run_dir = tmp_path / "run"
-    shutil.copytree(fixture, run_dir)
+    convert_legacy_run(fixture, None, run_dir)
     monkeypatch.setattr(analysis_module, "compare_paired", lambda *args, **kwargs: real_comparison)
-    assert cli.main(["--run-dir", str(run_dir), "--analyze"]) == 0
+    assert cli.main(["report", "--run-dir", str(run_dir), "--experiment", "cross_pollination"]) == 0
     assert (run_dir / "analysis.json").exists()
     assert json.loads((run_dir / "results.json").read_text())["decision"]["outcome"] in {
         "stop",
         "price_production_confirmation",
         "inconclusive",
     }
-    event_map_path = tmp_path / "event-map.json"
-    event_map_path.write_text(json.dumps({"101": "changed", "105": "changed"}), encoding="utf-8")
-    assert cli.main(["--run-dir", str(run_dir), "--rescore", "--event-map", str(event_map_path)]) == 0
+    cross_pollination_report.write_outputs(
+        run_dir,
+        load_rows(run_dir / "calls.jsonl"),
+        load_manifest(run_dir / "manifest.json"),
+        {},
+        event_map={101: "changed", 105: "changed"},
+    )
     results = json.loads((run_dir / "results.json").read_text())
     assert results["analysis_stale"] is True
     assert (run_dir / "analysis.json").exists()
@@ -205,4 +213,4 @@ def test_analyze_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rea
 
 def test_analyze_without_paired_rows_fails_loudly(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
-        cli.main(["--run-dir", str(tmp_path), "--analyze"])
+        analysis.load_paired_rows(tmp_path / "paired_rows.jsonl")

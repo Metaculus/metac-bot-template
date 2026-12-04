@@ -8,7 +8,7 @@ import math
 import statistics
 from collections import Counter, defaultdict
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -120,10 +120,10 @@ def _cost_summary(rows: Sequence[CallRow]) -> dict[str, Any]:
     # A question the ensemble lacks a member for made no ensemble call; counting it as zero tokens dilutes the means.
     rows = [row for row in rows if row.status != BACKTEST_REPORT_ENSEMBLE_MISSING_STATUS]
     result: dict[str, Any] = {"n_calls": len(rows)}
-    for field in ("prompt_tokens", "completion_tokens", "reasoning_tokens", "elapsed_s"):
-        values = [float(getattr(row, field)) for row in rows]
+    for metric in ("prompt_tokens", "completion_tokens", "reasoning_tokens", "elapsed_s"):
+        values = [float(getattr(row, metric)) for row in rows]
         summary = _mean_median(values)
-        result[field] = {"mean": summary["mean"], "median": summary["median"]}
+        result[metric] = {"mean": summary["mean"], "median": summary["median"]}
     costs = [row.cost_usd for row in rows if row.cost_usd is not None]
     result["cost_usd"] = {"total": sum(costs), "mean": statistics.fmean(costs) if costs else None}
     result["cost_usd_n"] = len(costs)
@@ -1363,6 +1363,7 @@ class RunData:
     label: str
     manifest: Manifest
     rows: list[CallRow]
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -1379,6 +1380,7 @@ class ReportInputs:
     mcmc_chains: int
     mcmc_seed: int
     output_dir: Path
+    smoke_checks: bool = False
 
 
 def _selected_runs(inputs: ReportInputs) -> list[RunData]:
@@ -1394,7 +1396,9 @@ def _selected_runs(inputs: ReportInputs) -> list[RunData]:
         seen.update(ids)
         chosen = ids if inputs.question_ids is None else ids.intersection(inputs.question_ids)
         manifest = replace(run.manifest, questions=[q for q in run.manifest.questions if q.question_id in chosen])
-        selected.append(RunData(run.label, manifest, [row for row in run.rows if row.question_id in chosen]))
+        selected.append(
+            RunData(run.label, manifest, [row for row in run.rows if row.question_id in chosen], run.metadata)
+        )
     if inputs.question_ids is not None and set(inputs.question_ids) - seen:
         raise ValueError("question selection contains ids absent from the manifests")
     return selected

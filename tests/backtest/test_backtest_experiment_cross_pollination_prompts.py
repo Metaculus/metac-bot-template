@@ -8,8 +8,7 @@ from unittest.mock import MagicMock
 
 from forecasting_tools import BinaryQuestion
 
-from metaculus_bot.backtest.reply_scoring import score_reply
-from scripts.probes.cross_pollination_bench.prompts import (
+from metaculus_bot.backtest.experiments.cross_pollination import (
     PEER_LABELS,
     UPDATE_INSTRUCTION,
     PeerAnswer,
@@ -18,6 +17,7 @@ from scripts.probes.cross_pollination_bench.prompts import (
     render_forecast_values,
     update_block,
 )
+from metaculus_bot.backtest.reply_scoring import score_reply
 
 
 def _question() -> BinaryQuestion:

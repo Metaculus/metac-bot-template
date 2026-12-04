@@ -8,6 +8,16 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
+from forecasting_tools import MultipleChoiceQuestion
+
+from metaculus_bot.backtest.experiment import Arm, ArmRequest, ArmSkip, Experiment, ParentRows
+from metaculus_bot.backtest.experiments.cross_pollination_report import write_report
+from metaculus_bot.backtest.experiments.prompt_trim import PRODUCTION_PROMPT_ARM_NAME, production_prompt_arm
+from metaculus_bot.backtest.manifest import QuestionContext
+from metaculus_bot.backtest.model_call import follow_up_messages
+from metaculus_bot.backtest.models import BacktestModel
+from metaculus_bot.backtest.prompting import render_prompt
+
 Variant = Literal["peers_full", "peers_forecasts", "second_look"]
 
 UPDATE_ROUND_MARKER = "── UPDATE ROUND ──"
@@ -104,3 +114,66 @@ def parse_correction_kind(reply: str) -> str:
     if match is None or match.group(1) not in CORRECTION_KINDS:
         return CORRECTION_UNPARSED
     return match.group(1)
+
+
+def _update_request(
+    variant: Variant, context: QuestionContext, model: BacktestModel, parents: ParentRows
+) -> ArmRequest | ArmSkip:
+    own = parents[(PRODUCTION_PROMPT_ARM_NAME, model.label)]
+    labels = [label for (arm, label) in parents if arm == PRODUCTION_PROMPT_ARM_NAME and label != model.label]
+    ordered = peer_order(context.entry.question_id, model.label, labels, seed=0) if variant != "second_look" else []
+    if variant != "second_look" and not ordered:
+        return ArmSkip("skipped_no_peers")
+    options = context.question.options if isinstance(context.question, MultipleChoiceQuestion) else None
+    answers = []
+    for label in ordered:
+        peer = parents[(PRODUCTION_PROMPT_ARM_NAME, label)]
+        assert peer.reply_text is not None
+        assert peer.forecast is not None
+        answers.append(
+            PeerAnswer(
+                peer.reply_text,
+                render_forecast_values(
+                    context.entry.qtype, peer.forecast, options=options, stated_percentiles=peer.stated_percentiles
+                ),
+            )
+        )
+    assert own.reply_text is not None
+    prompt = render_prompt(context.question, context.research)
+    return ArmRequest(
+        follow_up_messages(prompt, update_block(variant, own.reply_text, answers)), {"peer_order": ordered}
+    )
+
+
+def _peers_full(context: QuestionContext, model: BacktestModel, draw: int, parents: ParentRows) -> ArmRequest | ArmSkip:
+    return _update_request("peers_full", context, model, parents)
+
+
+def _peers_forecasts(
+    context: QuestionContext, model: BacktestModel, draw: int, parents: ParentRows
+) -> ArmRequest | ArmSkip:
+    return _update_request("peers_forecasts", context, model, parents)
+
+
+def _second_look(
+    context: QuestionContext, model: BacktestModel, draw: int, parents: ParentRows
+) -> ArmRequest | ArmSkip:
+    return _update_request("second_look", context, model, parents)
+
+
+def _annotate(reply: str) -> dict[str, str]:
+    return {"correction_kind": parse_correction_kind(reply)}
+
+
+PEERS_FULL_ARM = Arm("peers_full", 2, _peers_full, (PRODUCTION_PROMPT_ARM_NAME,), _annotate)
+PEERS_FORECASTS_ARM = Arm("peers_forecasts", 2, _peers_forecasts, (PRODUCTION_PROMPT_ARM_NAME,), _annotate)
+SECOND_LOOK_ARM = Arm("second_look", 2, _second_look, (PRODUCTION_PROMPT_ARM_NAME,), _annotate)
+
+CROSS_POLLINATION = Experiment(
+    "cross_pollination",
+    (production_prompt_arm(2), PEERS_FULL_ARM, PEERS_FORECASTS_ARM, SECOND_LOOK_ARM),
+    ("haiku", "deepseek", "glm"),
+    "median",
+    (),
+    write_report,
+)

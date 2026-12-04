@@ -9,7 +9,7 @@ from metaculus_bot.backtest.manifest import build_contexts, build_manifest
 from metaculus_bot.backtest.model_call import CallKey, custom_id, first_messages, message_sha256
 from metaculus_bot.backtest.models import BENCH_MODELS
 from metaculus_bot.backtest.run_dir import CallRow
-from tests.cross_pollination_bench_fakes import write_fake_round
+from tests.backtest.backtest_fakes import write_fake_round
 
 
 def test_estimate_prices_only_outstanding_calls(tmp_path: Path) -> None:
@@ -62,7 +62,15 @@ def test_estimate_uses_batch_prices_and_counts_dependency_rounds(tmp_path: Path,
     batch = estimate_plan(
         contexts, [first, second], [BENCH_MODELS[1]], {}, output_tokens=10, answer_tokens=5, batch_api=True
     )
+    limited = estimate_plan(
+        contexts, [first, second], [BENCH_MODELS[1]], {}, output_tokens=10, answer_tokens=5, batch_api=False, max_draw=1
+    )
+    oversized = estimate_plan(
+        contexts, [first, second], [BENCH_MODELS[1]], {}, output_tokens=10, answer_tokens=5, batch_api=False, max_draw=9
+    )
     assert sync.n_calls == batch.n_calls == 8
+    assert limited.n_calls == 4
+    assert oversized == sync
     assert batch.n_batches == 2
     assert batch.uncached_usd == pytest.approx(sync.uncached_usd / 2)
 

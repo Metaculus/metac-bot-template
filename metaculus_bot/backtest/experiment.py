@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Literal
 if TYPE_CHECKING:
     from metaculus_bot.backtest.manifest import QuestionContext
     from metaculus_bot.backtest.models import BacktestModel
+    from metaculus_bot.backtest.report import ReportInputs
     from metaculus_bot.backtest.run_dir import CallRow
 
 
@@ -43,4 +44,4 @@ class Experiment:
     default_models: tuple[str, ...]
     ensemble_method: Literal["median", "mean", "production"]
     default_comparisons: tuple[tuple[str, str], ...]
-    write_report: Callable[..., None]
+    write_report: Callable[[ReportInputs], None]

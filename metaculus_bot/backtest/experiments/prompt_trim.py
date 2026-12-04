@@ -18,7 +18,12 @@ from forecasting_tools import BinaryQuestion, MultipleChoiceQuestion, NumericQue
 from forecasting_tools.data_models.questions import MetaculusQuestion
 
 from metaculus_bot import prompts as production_prompts
+from metaculus_bot.backtest.experiment import Arm, ArmRequest, Experiment, ParentRows
+from metaculus_bot.backtest.manifest import QuestionContext
+from metaculus_bot.backtest.model_call import first_messages
+from metaculus_bot.backtest.models import BacktestModel
 from metaculus_bot.backtest.prompting import render_prompt
+from metaculus_bot.backtest.report import write_report
 
 TEMPLATE_START = "Reproduce the following analysis template in your answer:"
 OUTPUT_FORMAT_START = "── STRUCTURED FORECAST"
@@ -151,3 +156,27 @@ def trimmed_prompt(question: MetaculusQuestion, research: str) -> str:
         raise TypeError(f"no trimmed prompt for {type(question).__name__}")
     rules_section = "\n".join([RULES_HEADER, *rules])
     return "\n\n".join([_trimmed_head(head), rules_section, *closing, output_format.strip()]) + "\n"
+
+
+def _production_request(context: QuestionContext, model: BacktestModel, draw: int, parents: ParentRows) -> ArmRequest:
+    return ArmRequest(first_messages(render_prompt(context.question, context.research)))
+
+
+def _trimmed_request(context: QuestionContext, model: BacktestModel, draw: int, parents: ParentRows) -> ArmRequest:
+    return ArmRequest(first_messages(trimmed_prompt(context.question, context.research)))
+
+
+def production_prompt_arm(draws: int) -> Arm:
+    return Arm(PRODUCTION_PROMPT_ARM_NAME, draws, _production_request)
+
+
+PRODUCTION_PROMPT_ARM_NAME = "production_prompt"
+TRIMMED_PROMPT_ARM = Arm("trimmed_prompt", 1, _trimmed_request)
+PROMPT_TRIM = Experiment(
+    "prompt_trim",
+    (production_prompt_arm(2), TRIMMED_PROMPT_ARM),
+    ("deepseek",),
+    "mean",
+    (("trimmed_prompt", "production_prompt"),),
+    write_report,
+)

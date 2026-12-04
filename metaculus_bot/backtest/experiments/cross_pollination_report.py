@@ -8,10 +8,8 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
-from metaculus_bot.backtest.manifest import Manifest
-from metaculus_bot.backtest.models import BENCH_MODELS, BenchModel
-from metaculus_bot.backtest.reply_scoring import STATUS_SCORED
-from scripts.probes.cross_pollination_bench.aggregate import (
+from metaculus_bot.backtest.experiments import cross_pollination_analysis
+from metaculus_bot.backtest.experiments.cross_pollination_aggregate import (
     FIRST_MEDIAN,
     MECHANICAL_BLEND,
     POOLED_FIRST_DRAWS,
@@ -19,8 +17,8 @@ from scripts.probes.cross_pollination_bench.aggregate import (
     member_paired_rows,
     paired_rows,
 )
-from scripts.probes.cross_pollination_bench.analysis import _paired_rows_digest, decide, load_paired_rows
-from scripts.probes.cross_pollination_bench.movement import (
+from metaculus_bot.backtest.experiments.cross_pollination_analysis import _paired_rows_digest, decide, load_paired_rows
+from metaculus_bot.backtest.experiments.cross_pollination_movement import (
     contrast_by_first_spread,
     correction_counts,
     likelihood_ratio,
@@ -29,7 +27,11 @@ from scripts.probes.cross_pollination_bench.movement import (
     production_proxy,
     spread_change,
 )
-from scripts.probes.cross_pollination_bench.rows import STAGE_FIRST, UPDATE_VARIANTS, BenchCallRow
+from metaculus_bot.backtest.experiments.cross_pollination_rows import STAGE_FIRST, UPDATE_VARIANTS, CallRow
+from metaculus_bot.backtest.manifest import Manifest
+from metaculus_bot.backtest.models import BENCH_MODELS, BenchModel
+from metaculus_bot.backtest.reply_scoring import STATUS_SCORED
+from metaculus_bot.backtest.report import ReportInputs, _selected_runs
 
 SMOKE_CACHE_SHARE_MIN = 0.80
 SMOKE_COST_TOLERANCE = 0.10
@@ -43,16 +45,29 @@ CONTRASTS: tuple[tuple[str, str, str], ...] = (
 )
 
 
-def _token_stats(rows: list[BenchCallRow], model: BenchModel, *, batch_api: bool = False) -> dict[str, Any]:
-    prompt = sum(row.prompt_tokens for row in rows)
-    cached = sum(row.cached_tokens for row in rows)
-    writes = sum(row.cache_write_tokens for row in rows)
-    billed = sum(row.cost_usd or 0.0 for row in rows)
+def _uncached_cost(row: CallRow, model: BenchModel, batch_api: bool) -> float:
     input_price = model.batch_input_usd_per_m if batch_api else model.input_usd_per_m
     output_price = model.batch_output_usd_per_m if batch_api else model.output_usd_per_m
     if input_price is None or output_price is None:
         raise ValueError(f"model {model.label} has no batch prices")
-    uncached = sum((row.prompt_tokens * input_price + row.completion_tokens * output_price) / 1_000_000 for row in rows)
+    return (row.prompt_tokens * input_price + row.completion_tokens * output_price) / 1_000_000
+
+
+def _token_stats(
+    rows: list[CallRow],
+    model: BenchModel,
+    *,
+    batch_api: bool = False,
+    batch_modes: dict[tuple[str, str], bool] | None = None,
+) -> dict[str, Any]:
+    prompt = sum(row.prompt_tokens for row in rows)
+    cached = sum(row.cached_tokens for row in rows)
+    writes = sum(row.cache_write_tokens for row in rows)
+    billed = sum(row.cost_usd or 0.0 for row in rows)
+    uncached = sum(
+        _uncached_cost(row, model, batch_modes[(row.arm, row.model)] if batch_modes is not None else batch_api)
+        for row in rows
+    )
     return {
         "prompt_tokens": prompt,
         "cached_tokens": cached,
@@ -65,32 +80,34 @@ def _token_stats(rows: list[BenchCallRow], model: BenchModel, *, batch_api: bool
 
 
 def cache_summary(
-    rows: list[BenchCallRow], models: tuple[BenchModel, ...] | list[BenchModel], *, batch_api: bool = False
+    rows: list[CallRow],
+    models: tuple[BenchModel, ...] | list[BenchModel],
+    *,
+    batch_api: bool = False,
+    batch_modes: dict[tuple[str, str], bool] | None = None,
 ) -> dict[str, Any]:
     result = {}
     for model in models:
         replied = [row for row in rows if row.model == model.label and row.reply_text is not None]
-        updates = [row for row in replied if row.stage in UPDATE_VARIANTS]
+        updates = [row for row in replied if row.arm in UPDATE_VARIANTS]
         result[model.label] = {
-            **_token_stats(replied, model, batch_api=batch_api),
-            "updates": _token_stats(updates, model, batch_api=batch_api),
+            **_token_stats(replied, model, batch_api=batch_api, batch_modes=batch_modes),
+            "updates": _token_stats(updates, model, batch_api=batch_api, batch_modes=batch_modes),
         }
     return result
 
 
-def failure_counts(rows: list[BenchCallRow], manifest: Manifest) -> dict[str, Any]:
+def failure_counts(rows: list[CallRow], manifest: Manifest) -> dict[str, Any]:
     by_model = {}
     models = sorted({row.model for row in rows})
     variants = sorted(set(UPDATE_VARIANTS))
     for model in models:
         by_model[model] = {
             "failed_first_calls": sum(
-                row.model == model and row.stage == STAGE_FIRST and row.status != STATUS_SCORED for row in rows
+                row.model == model and row.arm == STAGE_FIRST and row.status != STATUS_SCORED for row in rows
             ),
             "carried_forward_updates": {
-                variant: sum(
-                    row.model == model and row.stage == variant and row.status != STATUS_SCORED for row in rows
-                )
+                variant: sum(row.model == model and row.arm == variant and row.status != STATUS_SCORED for row in rows)
                 for variant in variants
             },
         }
@@ -101,7 +118,7 @@ def failure_counts(rows: list[BenchCallRow], manifest: Manifest) -> dict[str, An
                 row.question_id == qid
                 and row.draw == draw
                 and row.model == model.label
-                and row.stage == stage
+                and row.arm == stage
                 and row.status == STATUS_SCORED
                 for row in rows
             )
@@ -117,7 +134,7 @@ def failure_counts(rows: list[BenchCallRow], manifest: Manifest) -> dict[str, An
             {"question_id": qid, "draw": draw}
             for qid, draw in sorted(panel_keys)
             if not any(
-                r.question_id == qid and r.draw == draw and r.stage == STAGE_FIRST and r.status == STATUS_SCORED
+                r.question_id == qid and r.draw == draw and r.arm == STAGE_FIRST and r.status == STATUS_SCORED
                 for r in rows
             )
         ],
@@ -125,18 +142,19 @@ def failure_counts(rows: list[BenchCallRow], manifest: Manifest) -> dict[str, An
 
 
 def smoke_checks(
-    rows: list[BenchCallRow],
+    rows: list[CallRow],
     models: tuple[BenchModel, ...] | list[BenchModel],
     *,
     batch_api: bool = False,
+    batch_modes: dict[tuple[str, str], bool] | None = None,
 ) -> list[dict[str, Any]]:
     checks: list[dict[str, Any]] = []
-    by_call = {(row.question_id, row.model, row.draw, row.stage): row for row in rows}
+    by_call = {(row.question_id, row.model, row.draw, row.arm): row for row in rows}
     for model in models:
         for row in rows:
             if row.model != model.label:
                 continue
-            if row.stage == "peers_full" and row.reply_text is not None:
+            if row.arm == "peers_full" and row.reply_text is not None:
                 first = by_call.get((row.question_id, row.model, row.draw, STAGE_FIRST))
                 minimum = (first.prompt_tokens if first else row.prompt_tokens) * SMOKE_CACHE_SHARE_MIN
                 checks.append(
@@ -149,9 +167,10 @@ def smoke_checks(
                         "minimum": minimum,
                     }
                 )
-                input_price = model.batch_input_usd_per_m if batch_api else model.input_usd_per_m
-                output_price = model.batch_output_usd_per_m if batch_api else model.output_usd_per_m
-                cache_read_price = model.batch_cache_read_usd_per_m if batch_api else model.cache_read_usd_per_m
+                is_batch = batch_modes[(row.arm, row.model)] if batch_modes is not None else batch_api
+                input_price = model.batch_input_usd_per_m if is_batch else model.input_usd_per_m
+                output_price = model.batch_output_usd_per_m if is_batch else model.output_usd_per_m
+                cache_read_price = model.batch_cache_read_usd_per_m if is_batch else model.cache_read_usd_per_m
                 if input_price is None or output_price is None or cache_read_price is None:
                     raise ValueError(f"model {model.label} has no batch prices")
                 expected = (
@@ -225,7 +244,7 @@ def _aggregate_summary(scores: list[Any]) -> dict[str, Any]:
 
 
 def _contrast_tables(
-    scores: list[Any], manifest: Manifest, rows: list[BenchCallRow], event_map: dict[int, str] | None
+    scores: list[Any], manifest: Manifest, rows: list[CallRow], event_map: dict[int, str] | None
 ) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]]]:
     contrasts: dict[str, Any] = {}
     paired: dict[str, list[dict[str, Any]]] = {}
@@ -290,7 +309,7 @@ def _per_question_rows(scores: list[Any], manifest: Manifest) -> list[dict[str, 
     return per_question
 
 
-def _spend_summary(rows: list[BenchCallRow]) -> dict[str, Any]:
+def _spend_summary(rows: list[CallRow]) -> dict[str, Any]:
     spend_by_model: dict[str, float] = defaultdict(float)
     spend_by_key: dict[str, float] = defaultdict(float)
     for row in rows:
@@ -317,9 +336,14 @@ def _run_uses_batch_api(run_meta: dict[str, Any]) -> bool:
 
 
 def _smoke_summary(
-    rows: list[BenchCallRow], manifest: Manifest, results: dict[str, Any], *, batch_api: bool = False
+    rows: list[CallRow],
+    manifest: Manifest,
+    results: dict[str, Any],
+    *,
+    batch_api: bool = False,
+    batch_modes: dict[tuple[str, str], bool] | None = None,
 ) -> None:
-    checks = smoke_checks(rows, BENCH_MODELS, batch_api=batch_api)
+    checks = smoke_checks(rows, BENCH_MODELS, batch_api=batch_api, batch_modes=batch_modes)
     results["smoke_checks"] = checks
     cost_per_call: dict[str, dict[str, float]] = {}
     for model in sorted({row.model for row in rows}):
@@ -329,7 +353,7 @@ def _smoke_summary(
                 row.cost_usd
                 for row in rows
                 if row.model == model
-                and (row.stage == stage if label == "first" else row.stage in UPDATE_VARIANTS)
+                and (row.arm == stage if label == "first" else row.arm in UPDATE_VARIANTS)
                 and row.cost_usd is not None
             ]
             if selected:
@@ -343,9 +367,14 @@ def _smoke_summary(
 
 
 def build_results(
-    rows: list[BenchCallRow], manifest: Manifest, run_meta: dict[str, Any], *, event_map: dict[int, str] | None = None
+    rows: list[CallRow], manifest: Manifest, run_meta: dict[str, Any], *, event_map: dict[int, str] | None = None
 ) -> dict[str, Any]:
-    batch_api = _run_uses_batch_api(run_meta)
+    batch_modes = {
+        (arm, label): model["batch_api"]
+        for arm, metadata in run_meta.get("arms", {}).items()
+        for label, model in metadata.get("models", {}).items()
+    } or None
+    batch_api = _run_uses_batch_api(run_meta) if batch_modes is None else False
     scores = aggregate_scores(rows, manifest)
     contrasts, paired = _contrast_tables(scores, manifest, rows, event_map)
     member_rows = member_paired_rows(rows, manifest, variant="peers_full", event_map=event_map)
@@ -365,14 +394,14 @@ def build_results(
         "corrections": correction_counts(rows),
         "production_proxy": production_proxy(scores, manifest),
         "per_question": _per_question_rows(scores, manifest),
-        "cache": cache_summary(rows, BENCH_MODELS, batch_api=batch_api),
+        "cache": cache_summary(rows, BENCH_MODELS, batch_api=batch_api, batch_modes=batch_modes),
         "spend": _spend_summary(rows),
         "paired_rows": paired,
     }
     result["spend"]["parser_usd"] = run_meta.get("parser_usd", 0.0)
     result["spend"]["measured_total_usd"] = run_meta.get("measured_usd", result["spend"]["measured_usd"])
     if run_meta.get("smoke"):
-        _smoke_summary(rows, manifest, result, batch_api=batch_api)
+        _smoke_summary(rows, manifest, result, batch_api=batch_api, batch_modes=batch_modes)
     return result
 
 
@@ -432,7 +461,7 @@ def render_markdown(results: dict[str, Any]) -> str:
             "",
             "## Paired score analysis",
             "",
-            'The saved analysis is stale. Run `make cross_pollination_bench ARGS="--run-dir <run-dir> --analyze"` to refresh it.',
+            'The saved analysis is stale. Run `make backtest ARGS="report --experiment cross_pollination --run-dir <run-dir>"` to refresh it.',
             "",
         ]
     return "\n".join(lines)
@@ -536,7 +565,7 @@ def _fit_cell(fit: dict[str, Any]) -> str:
 
 def write_outputs(
     run_dir: Path,
-    rows: list[BenchCallRow],
+    rows: list[CallRow],
     manifest: Manifest,
     run_meta: dict[str, Any],
     *,
@@ -577,3 +606,34 @@ def write_analysis_outputs(run_dir: Path, analysis: dict[str, Any]) -> None:
     results["decision"] = decide(results, analysis)
     results_path.write_text(json.dumps(results, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     (run_dir / "SUMMARY.md").write_text(render_markdown(results), encoding="utf-8")
+
+
+def write_report(inputs: ReportInputs) -> None:
+    runs = _selected_runs(inputs)
+    if len(runs) != 1:
+        raise ValueError("cross-pollination report requires one run")
+    run = runs[0]
+    rows = [row for row in run.rows if row.model in inputs.models and row.arm in {STAGE_FIRST, *UPDATE_VARIANTS}]
+    meta = dict(run.metadata.get("legacy_model_metadata", [{}])[0])
+    meta["arms"] = run.metadata.get("arms", {})
+    meta["smoke"] = inputs.smoke_checks
+    inputs.output_dir.mkdir(parents=True, exist_ok=True)
+    write_outputs(inputs.output_dir, rows, run.manifest, meta)
+    paired_path = inputs.output_dir / "paired_rows.jsonl"
+    paired = load_paired_rows(paired_path) if paired_path.stat().st_size else {}
+    if inputs.smoke_checks and any(
+        not paired.get(name)
+        for name in (*cross_pollination_analysis.CONTRAST_NAMES, cross_pollination_analysis.MEMBER_CONTRAST)
+    ):
+        with (inputs.output_dir / "SUMMARY.md").open("a", encoding="utf-8") as summary:
+            summary.write("\nStatistical analysis was not run because the smoke run lacks some comparisons.\n")
+        return
+    analysis = cross_pollination_analysis.run_analysis(
+        paired,
+        draws=inputs.mcmc_draws,
+        tune=inputs.mcmc_tune,
+        chains=inputs.mcmc_chains,
+        seed=inputs.mcmc_seed,
+        allow_diagnostics_warnings=False,
+    )
+    write_analysis_outputs(inputs.output_dir, analysis)

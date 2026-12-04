@@ -3,9 +3,10 @@ id: TASK-56.8
 title: >-
   Backtest unification: prompt-trim and cross-pollination as experiments on one
   CLI; delete both bench packages
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-03 06:55'
+updated_date: '2026-12-04 04:52'
 labels:
   - backtest
   - code-quality
@@ -26,8 +27,8 @@ Plan: scratch_docs_and_planning/backtest_unification_plan_2026-12-03.md, "Task 8
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 New arm requests have the same prompt digests as the legacy fixture rows
-- [ ] #2 Mocked end-to-end tests for both experiments pass through the CLI, including resume and a batch run
-- [ ] #3 Cross-pollination parity holds through the CLI on fixtures and on the cited real directories
-- [ ] #4 Both bench packages and their Makefile targets are gone
+- [x] #1 New arm requests have the same prompt digests as the legacy fixture rows
+- [x] #2 Mocked end-to-end tests for both experiments pass through the CLI, including resume and a batch run
+- [x] #3 Cross-pollination parity holds through the CLI on fixtures and on the cited real directories
+- [x] #4 Both bench packages and their Makefile targets are gone
 <!-- AC:END -->

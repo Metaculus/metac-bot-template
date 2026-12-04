@@ -9,7 +9,9 @@ from pathlib import Path
 from typing import Any
 
 from metaculus_bot.backtest.model_call import CallKey, custom_id
+from metaculus_bot.backtest.models import model_by_label
 from metaculus_bot.backtest.run_dir import CallRow, append_row, write_run_meta
+from metaculus_bot.backtest.runner import _model_metadata
 
 LEGACY_REPORT_KEY_RENAMES = {"current": "reference", "trimmed": "treatment"}
 
@@ -57,8 +59,12 @@ def _validate_journal(directory: Path, rows: list[dict[str, Any]]) -> None:
 
 def _metadata_models(value: Any) -> dict[str, dict[str, Any]]:
     if isinstance(value, list):
-        return {model["label"]: {**model, "batch_api": model.get("batch_api", False)} for model in value}
-    return {label: {**model, "batch_api": model.get("batch_api", False)} for label, model in value.items()}
+        value = {model["label"]: model for model in value}
+    result = {}
+    for label, legacy in value.items():
+        current = _model_metadata(model_by_label(label), legacy.get("batch_api", False))
+        result[label] = {key: legacy.get(key, default) for key, default in current.items()}
+    return result
 
 
 def _forecaster_spend(metadata: list[dict[str, Any]], source_rows: list[list[dict[str, Any]]]) -> dict[str, float]:
@@ -127,5 +133,8 @@ def convert_legacy_run(cross_pollination_dir: Path, prompt_trim_dir: Path | None
                 "parser_usd": sum(meta.get("parser_usd", meta.get("parser_usd_this_process", 0)) for meta in metadata),
             },
             "converted_from": [str(source) for source in sources],
+            "legacy_model_metadata": [
+                {key: meta[key] for key in ("models", "prompt_trim_models") if key in meta} for meta in metadata
+            ],
         },
     )

@@ -7,11 +7,11 @@ from pathlib import Path
 import pytest
 
 from metaculus_bot import prompts as production_prompts
-from metaculus_bot.backtest.manifest import QuestionContext, build_contexts, build_manifest
+from metaculus_bot.backtest.experiments.prompt_trim import OUTPUT_FORMAT_START, trimmed_prompt
+from metaculus_bot.backtest.manifest import QuestionContext, build_contexts, build_manifest, render_in_question_clock
 from metaculus_bot.backtest.prompting import render_prompt
 from metaculus_bot.prompts import MARKET_SNAPSHOT_SECTION_HEADER
-from scripts.probes.prompt_trim_bench.prompts import OUTPUT_FORMAT_START, trimmed_prompt
-from tests.cross_pollination_bench_fakes import write_fake_round
+from tests.backtest.backtest_fakes import write_fake_round
 
 
 def _first_line(constant: str) -> str:
@@ -30,7 +30,7 @@ def contexts(tmp_path_factory: pytest.TempPathFactory) -> dict[str, QuestionCont
         event_map=None,
         fetch=fake.fetch,
     )
-    trimmed = build_contexts(manifest, fake.archive_dir, render=trimmed_prompt)
+    trimmed = build_contexts(manifest, fake.archive_dir)
     return {context.entry.qtype: context for context in trimmed}
 
 
@@ -55,12 +55,14 @@ QTYPES = ("binary", "multiple_choice", "numeric", "discrete")
 class TestSharedWithProduction:
     @pytest.mark.parametrize("qtype", QTYPES)
     def test_output_format_is_byte_identical(self, contexts, production, qtype: str) -> None:
-        production_prompt = production[qtype].prompt
-        assert contexts[qtype].prompt.endswith(production_prompt[production_prompt.index(OUTPUT_FORMAT_START) :])
+        production_prompt = render_in_question_clock(production[qtype], render_prompt)
+        assert render_in_question_clock(contexts[qtype], trimmed_prompt).endswith(
+            production_prompt[production_prompt.index(OUTPUT_FORMAT_START) :]
+        )
 
     @pytest.mark.parametrize("qtype", QTYPES)
     def test_inputs_and_window_rule_are_kept(self, contexts, qtype: str) -> None:
-        prompt = contexts[qtype].prompt
+        prompt = render_in_question_clock(contexts[qtype], trimmed_prompt)
         entry = contexts[qtype].entry
         assert f"Criteria for {entry.question_id}." in prompt
         assert f"Archived research for question {entry.question_id}." in prompt
@@ -70,13 +72,15 @@ class TestSharedWithProduction:
 
     @pytest.mark.parametrize("qtype", QTYPES)
     def test_trimmed_is_much_shorter(self, contexts, production, qtype: str) -> None:
-        assert len(contexts[qtype].prompt) < 0.7 * len(production[qtype].prompt)
+        assert len(render_in_question_clock(contexts[qtype], trimmed_prompt)) < 0.7 * len(
+            render_in_question_clock(production[qtype], render_prompt)
+        )
 
 
 class TestKeptIncidentRules:
     @pytest.mark.parametrize("qtype", QTYPES)
     def test_rules_every_type_keeps(self, contexts, qtype: str) -> None:
-        prompt = contexts[qtype].prompt
+        prompt = render_in_question_clock(contexts[qtype], trimmed_prompt)
         for constant in (production_prompts._COUNT_IN_PERIOD_REFERENCE_CLASS, production_prompts._NULL_RESULT_READING):
             assert _first_line(constant) in prompt
         assert "Status quo: this question is open and unresolved as of" in prompt
@@ -84,24 +88,26 @@ class TestKeptIncidentRules:
 
     @pytest.mark.parametrize("qtype", ["binary", "multiple_choice"])
     def test_timing_rules_on_probability_questions(self, contexts, qtype: str) -> None:
-        prompt = contexts[qtype].prompt
+        prompt = render_in_question_clock(contexts[qtype], trimmed_prompt)
         assert _first_line(production_prompts._SOFT_CLOCK_RULE) in prompt
         assert _first_line(production_prompts._HISTORY_DISCHARGED_RULE) in prompt
         assert production_prompts._REMAINING_EXPOSURE_SENTENCE.split(":")[0] in prompt
 
     @pytest.mark.parametrize("qtype", ["binary", "numeric", "discrete"])
     def test_metric_echo_where_production_has_it(self, contexts, qtype: str) -> None:
-        assert "name the EXACT series that resolves this question" in contexts[qtype].prompt
+        assert "name the EXACT series that resolves this question" in render_in_question_clock(
+            contexts[qtype], trimmed_prompt
+        )
 
     def test_multiple_choice_calibration_and_every_option_floor(self, contexts) -> None:
-        prompt = contexts["multiple_choice"].prompt
+        prompt = render_in_question_clock(contexts["multiple_choice"], trimmed_prompt)
         assert "Calibration audit: if one option is genuinely dominant" in prompt
         assert "You MUST assign a probability to EVERY single option" in prompt
         assert prompt.index("You MUST assign a probability") < prompt.index(OUTPUT_FORMAT_START)
 
     @pytest.mark.parametrize("qtype", ["numeric", "discrete"])
     def test_continuous_forecastability_outcome_type_and_units(self, contexts, qtype: str) -> None:
-        prompt = contexts[qtype].prompt
+        prompt = render_in_question_clock(contexts[qtype], trimmed_prompt)
         assert "Decide how forecastable this quantity is" in prompt
         assert "Match your interval width" in prompt
         assert "Outcome type: decide whether the resolution value is inherently a whole integer" in prompt
@@ -136,7 +142,7 @@ class TestCutGenericGuidance:
 
     @pytest.mark.parametrize("qtype", QTYPES)
     def test_generic_guidance_is_gone(self, contexts, qtype: str) -> None:
-        prompt = contexts[qtype].prompt
+        prompt = render_in_question_clock(contexts[qtype], trimmed_prompt)
         assert [marker for marker in self.CUT_MARKERS if marker in prompt] == []
         assert _first_line(production_prompts._COUNT_PROCESS_RULE) not in prompt
 
@@ -145,7 +151,7 @@ class TestMarketClause:
     @pytest.mark.parametrize("qtype", QTYPES)
     def test_renders_only_with_a_snapshot(self, contexts, qtype: str) -> None:
         context = contexts[qtype]
-        assert "Prediction markets are serious evidence" not in context.prompt
+        assert "Prediction markets are serious evidence" not in render_in_question_clock(context, trimmed_prompt)
         with_market = trimmed_prompt(context.question, f"research\n{MARKET_SNAPSHOT_SECTION_HEADER}\n| table |")
         assert "Prediction markets are serious evidence" in with_market
         assert with_market.endswith(
@@ -153,7 +159,7 @@ class TestMarketClause:
         )
 
 
-def test_build_contexts_defaults_to_the_production_prompt(tmp_path: Path) -> None:
+def test_contexts_render_the_production_prompt(tmp_path: Path) -> None:
     fake = write_fake_round(tmp_path)
     manifest = build_manifest(
         fake.perf_path,
@@ -164,4 +170,4 @@ def test_build_contexts_defaults_to_the_production_prompt(tmp_path: Path) -> Non
         fetch=fake.fetch,
     )
     contexts = build_contexts(manifest, fake.archive_dir)
-    assert all("Analysis Template" in context.prompt for context in contexts)
+    assert all("Analysis Template" in render_in_question_clock(context, render_prompt) for context in contexts)

@@ -14,6 +14,11 @@ from forecasting_tools.data_models.questions import MetaculusQuestion
 from metaculus_bot.backtest.ensemble import distribution_from_cdf as distribution_from_cdf
 from metaculus_bot.backtest.ensemble import median_forecast as median_forecast
 from metaculus_bot.backtest.ensemble import score_forecast as score_forecast
+from metaculus_bot.backtest.experiments.cross_pollination_rows import (
+    STAGE_FIRST,
+    UPDATE_VARIANTS,
+    CallRow,
+)
 from metaculus_bot.backtest.manifest import (
     Manifest,
     ManifestQuestion,
@@ -26,11 +31,6 @@ from metaculus_bot.backtest.reply_scoring import (
 )
 from metaculus_bot.mc_processing import clamp_and_renormalize_probs
 from metaculus_bot.scoring_common import baseline_to_peer_factor
-from scripts.probes.cross_pollination_bench.rows import (
-    STAGE_FIRST,
-    UPDATE_VARIANTS,
-    BenchCallRow,
-)
 
 FIRST_MEDIAN = "first_median"
 POOLED_FIRST_DRAWS = "pooled_first_draws"
@@ -72,9 +72,9 @@ class AggregateScore:
     n_carried_forward: int
 
 
-def panel(rows: Sequence[BenchCallRow], question_id: int, draw: int, stage: str) -> list[MemberForecast]:
+def panel(rows: Sequence[CallRow], question_id: int, draw: int, stage: str) -> list[MemberForecast]:
     question_rows = [row for row in rows if row.question_id == question_id and row.draw == draw]
-    first_by_model = {row.model: row for row in question_rows if row.stage == STAGE_FIRST}
+    first_by_model = {row.model: row for row in question_rows if row.arm == STAGE_FIRST}
     if stage == STAGE_FIRST:
         result: list[MemberForecast] = []
         for model, first in first_by_model.items():
@@ -83,7 +83,7 @@ def panel(rows: Sequence[BenchCallRow], question_id: int, draw: int, stage: str)
         return result
     if stage not in UPDATE_VARIANTS:
         raise ValueError(f"unknown panel stage {stage!r}")
-    updates = {row.model: row for row in question_rows if row.stage == stage}
+    updates = {row.model: row for row in question_rows if row.arm == stage}
     result = []
     for model, first in first_by_model.items():
         if first.status != STATUS_SCORED or first.forecast is None or first.score is None:
@@ -177,7 +177,7 @@ def _aggregate_score(
 
 
 def _aggregate_draw(
-    rows: Sequence[BenchCallRow],
+    rows: Sequence[CallRow],
     entry: ManifestQuestion,
     *,
     question: MetaculusQuestion,
@@ -280,7 +280,7 @@ def _pooled_first_scores(
     ]
 
 
-def aggregate_scores(rows: Sequence[BenchCallRow], manifest: Manifest) -> list[AggregateScore]:
+def aggregate_scores(rows: Sequence[CallRow], manifest: Manifest) -> list[AggregateScore]:
     entries = {entry.question_id: entry for entry in manifest.questions}
     question_ids = {row.question_id for row in rows}
     unknown = question_ids - entries.keys()
@@ -293,8 +293,8 @@ def aggregate_scores(rows: Sequence[BenchCallRow], manifest: Manifest) -> list[A
                 f"question {row.question_id}: call row type {row.qtype!r} differs from manifest type "
                 f"{entries[row.question_id].qtype!r}"
             )
-        if row.stage != STAGE_FIRST and row.stage not in UPDATE_VARIANTS:
-            raise ValueError(f"question {row.question_id}: unknown call stage {row.stage!r}")
+        if row.arm != STAGE_FIRST and row.arm not in UPDATE_VARIANTS:
+            raise ValueError(f"question {row.question_id}: unknown call stage {row.arm!r}")
         draws_by_question[row.question_id].add(row.draw)
     scores: list[AggregateScore] = []
     for question_id in sorted(draws_by_question):
@@ -322,7 +322,7 @@ def aggregate_scores(rows: Sequence[BenchCallRow], manifest: Manifest) -> list[A
     return scores
 
 
-def missing_panels(rows: Sequence[BenchCallRow], manifest: Manifest) -> list[dict[str, Any]]:
+def missing_panels(rows: Sequence[CallRow], manifest: Manifest) -> list[dict[str, Any]]:
     entry_ids = {entry.question_id for entry in manifest.questions}
     unknown = {row.question_id for row in rows} - entry_ids
     if unknown:
@@ -375,7 +375,7 @@ def paired_rows(
 
 
 def member_paired_rows(
-    rows: Sequence[BenchCallRow],
+    rows: Sequence[CallRow],
     manifest: Manifest,
     *,
     variant: str,
@@ -386,7 +386,7 @@ def member_paired_rows(
     entries = {entry.question_id: entry for entry in manifest.questions}
     if {row.question_id for row in rows} - entries.keys():
         raise ValueError("call rows contain questions absent from manifest")
-    by_key = {(row.question_id, row.draw, row.model, row.stage): row for row in rows}
+    by_key = {(row.question_id, row.draw, row.model, row.arm): row for row in rows}
     result: list[dict[str, Any]] = []
     for (question_id, draw, model, stage), update in by_key.items():
         if stage != variant:

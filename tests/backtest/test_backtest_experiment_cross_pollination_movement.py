@@ -6,10 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from metaculus_bot.backtest.manifest import Manifest, build_manifest
-from metaculus_bot.backtest.reply_scoring import STATUS_SCORED
-from scripts.probes.cross_pollination_bench.aggregate import FIRST_MEDIAN, AggregateScore
-from scripts.probes.cross_pollination_bench.movement import (
+from metaculus_bot.backtest.experiments.cross_pollination_aggregate import FIRST_MEDIAN, AggregateScore
+from metaculus_bot.backtest.experiments.cross_pollination_movement import (
     contrast_by_first_spread,
     correction_counts,
     first_draw_noise,
@@ -20,9 +18,11 @@ from scripts.probes.cross_pollination_bench.movement import (
     production_proxy,
     spread,
 )
-from scripts.probes.cross_pollination_bench.report import _contrast_tables, build_results, render_markdown
-from scripts.probes.cross_pollination_bench.rows import STAGE_FIRST, UPDATE_VARIANTS, BenchCallRow
-from tests.cross_pollination_bench_fakes import write_fake_round
+from metaculus_bot.backtest.experiments.cross_pollination_report import _contrast_tables, build_results, render_markdown
+from metaculus_bot.backtest.experiments.cross_pollination_rows import STAGE_FIRST, UPDATE_VARIANTS, CallRow
+from metaculus_bot.backtest.manifest import Manifest, build_manifest
+from metaculus_bot.backtest.reply_scoring import STATUS_SCORED
+from tests.backtest.backtest_fakes import write_fake_round
 
 
 @pytest.fixture
@@ -38,18 +38,18 @@ def manifest(tmp_path: Path) -> Manifest:
     )
 
 
-def _row(qid: int, qtype: str, model: str, draw: int, stage: str, forecast, score: float, **kwargs) -> BenchCallRow:
-    return BenchCallRow(
+def _row(qid: int, qtype: str, model: str, draw: int, stage: str, forecast, score: float, **kwargs) -> CallRow:
+    return CallRow(
         question_id=qid,
         qtype=qtype,
         model=model,
         draw=draw,
-        stage=stage,
+        arm=stage,
         status=STATUS_SCORED,
         prompt_sha256="prompt",
         forecast=forecast,
         score=score,
-        **kwargs,
+        extra=kwargs,
     )
 
 

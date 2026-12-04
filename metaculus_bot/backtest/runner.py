@@ -85,6 +85,7 @@ class RunOptions:
     budget_usd: float
     output_tokens: int
     question_concurrency: int
+    max_draw: int | None = None
 
 
 @dataclass(frozen=True)
@@ -157,6 +158,7 @@ def plan_round(
     frozen: frozenset[tuple[int, str, int]] = frozenset(),
     save_prompt: Callable[[CallKey, ArmRequest], None] | None = None,
     recovering: frozenset[CallKey] = frozenset(),
+    max_draw: int | None = None,
 ) -> RoundPlan:
     calls: list[PlannedCall] = []
     skips: list[CallRow] = []
@@ -164,7 +166,7 @@ def plan_round(
     choices = (
         (context, arm, model, draw)
         for context, arm, model in product(contexts, arms, models)
-        for draw in range(1, arm.draws + 1)
+        for draw in range(1, min(arm.draws, max_draw if max_draw is not None else arm.draws) + 1)
     )
     for context, arm, model, draw in choices:
         key = CallKey(context.entry.question_id, arm.name, model.label, draw)
@@ -244,6 +246,8 @@ class _ExperimentRunner:
     ) -> None:
         if options.question_concurrency < 1:
             raise ValueError("question_concurrency must be positive")
+        if options.max_draw is not None and options.max_draw < 1:
+            raise ValueError("max_draw must be positive")
         self.run_dir, self.options = run_dir, options
         self.model_call, self.batch_factory, self.parser_factory = model_call, batch_factory, parser_factory
         self.path = run_dir / "calls.jsonl"
@@ -339,6 +343,7 @@ class _ExperimentRunner:
             all_arms=self.options.experiment.arms,
             frozen=self.frozen_parents(),
             recovering=frozenset(outstanding),
+            max_draw=self.options.max_draw,
         )
         for call in plan.calls:
             if call.key in outstanding and outstanding[call.key] != call.prompt_sha256:
@@ -393,6 +398,7 @@ class _ExperimentRunner:
             selected_names=frozenset(self.selected),
             recovered_ids=recovered,
             frozen=self.frozen_parents(),
+            max_draw=self.options.max_draw,
         )
         if projected.uncached_usd > self.options.budget_usd and not recovered:
             return False
@@ -590,6 +596,7 @@ class _ExperimentRunner:
             frozen=self.round_frozen,
             save_prompt=self.save_prompt,
             recovering=frozenset(self.outstanding_prompts()),
+            max_draw=self.options.max_draw,
         )
         for row in plan.skips:
             append_row(self.path, row)

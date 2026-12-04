@@ -20,25 +20,20 @@ from metaculus_bot.backtest.manifest import (
     fetch_question,
     load_manifest,
     rebuild_question,
+    render_in_question_clock,
     research_text,
     select_records,
     write_manifest,
 )
+from metaculus_bot.backtest.prompting import render_prompt
+from metaculus_bot.backtest.run_dir import CallRow, append_row, load_rows, row_key
+from metaculus_bot.backtest.runner import _kept
 from metaculus_bot.constants import (
     CROSS_POLLINATION_BENCH_DEEPSEEK_MODEL,
     CROSS_POLLINATION_BENCH_GLM_MODEL,
     CROSS_POLLINATION_BENCH_HAIKU_MODEL,
 )
-from scripts.probes.cross_pollination_bench.rows import (
-    REPLY_STATUSES,
-    STATUS_SKIPPED_NO_PEERS,
-    BenchCallRow,
-    append_row,
-    call_key,
-    load_rows,
-    saved_replies,
-)
-from tests.cross_pollination_bench_fakes import write_fake_round
+from tests.backtest.backtest_fakes import write_fake_round
 
 
 def test_the_leak_rule_is_a_utc_date_comparison(tmp_path: Path) -> None:
@@ -334,26 +329,27 @@ def test_the_prompt_shows_the_archive_date_and_a_blank_background(tmp_path: Path
     entry = next(question for question in result.questions if question.question_id == 108)
     original_window = prompts._forecasting_window_str
     context = next(context for context in build_contexts(result, fake_round.archive_dir) if context.entry == entry)
-    assert "Today: 2026-10-18" in context.prompt
-    assert "Question background:\n\n" in context.prompt
-    assert "Question background:\nNone" not in context.prompt
-    assert "Archived research for question 108." in context.prompt
+    prompt = render_in_question_clock(context, render_prompt)
+    assert "Today: 2026-10-18" in prompt
+    assert "Question background:\n\n" in prompt
+    assert "Question background:\nNone" not in prompt
+    assert "Archived research for question 108." in prompt
     assert prompts._forecasting_window_str is original_window
 
 
 def test_saved_replies_keeps_the_last_paid_reply_per_key(tmp_path: Path) -> None:
     path = tmp_path / "calls.jsonl"
-    row = BenchCallRow(101, "binary", "haiku", 0, "first", "api_error", "hash", None, None, key_alias="personal")
+    row = CallRow(101, "binary", "production_prompt", "haiku", 1, "api_error", "hash", key_alias="personal")
     append_row(path, row)
     paid = replace(row, status="scored", score=1.0, forecast=0.7)
     append_row(path, paid)
     skipped = replace(row, question_id=102, status="skipped_spend_cap")
     append_row(path, skipped)
     loaded = load_rows(path)
-    result = saved_replies(loaded)
-    assert result[call_key(paid)] == paid
-    assert call_key(skipped) not in result
-    assert STATUS_SKIPPED_NO_PEERS not in REPLY_STATUSES
+    result = {row_key(saved): saved for saved in loaded}
+    assert result[row_key(paid)] == paid
+    assert _kept(row_key(paid), paid, result, [])
+    assert not _kept(row_key(skipped), skipped, result, [])
 
 
 def test_bench_models_pin_provider_key_and_price() -> None:

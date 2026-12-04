@@ -11,10 +11,10 @@ from math import ceil
 import metaculus_bot.backtest.runner as runner
 from metaculus_bot.backtest.batch_call import MAX_REQUESTS_PER_BATCH
 from metaculus_bot.backtest.experiment import Arm, ArmSkip
-from metaculus_bot.backtest.manifest import QuestionContext
+from metaculus_bot.backtest.manifest import QuestionContext, render_in_question_clock
 from metaculus_bot.backtest.model_call import CallKey, custom_id, message_sha256
 from metaculus_bot.backtest.models import BacktestModel
-from metaculus_bot.backtest.prompting import count_tokens
+from metaculus_bot.backtest.prompting import count_tokens, render_prompt
 from metaculus_bot.backtest.run_dir import CallRow
 
 
@@ -48,7 +48,8 @@ def _tokens_for_call(
         return None, True
     parents = runner._parents(context, arm, draw, inputs.models, saved=inputs.saved)
     if any((parent, model.label) not in parents for parent in arm.depends_on):
-        return count_tokens(model.slug, context.prompt) + inputs.answer_tokens * len(inputs.models), False
+        prompt = render_in_question_clock(context, render_prompt)
+        return count_tokens(model.slug, prompt) + inputs.answer_tokens * len(inputs.models), False
     request = runner._request(context, arm, model, draw, parents=parents)
     if isinstance(request, ArmSkip):
         return None, False
@@ -69,7 +70,10 @@ def estimate_plan(
     recovered_ids: frozenset[str] = frozenset(),
     selected_names: frozenset[str] | None = None,
     frozen: frozenset[tuple[int, str, int]] = frozenset(),
+    max_draw: int | None = None,
 ) -> PlanEstimate:
+    if max_draw is not None and max_draw < 1:
+        raise ValueError("max_draw must be positive")
     costs = {model.label: 0.0 for model in models}
     n_calls = reused = n_batches = 0
     inputs = _Inputs(models, arms, saved, recovered_ids, answer_tokens, frozen)
@@ -82,7 +86,9 @@ def estimate_plan(
             if input_price is None or output_price is None:
                 raise ValueError(f"model {model.label} has no batch variant")
             choices = (
-                (context, arm, draw) for context, arm in product(contexts, active) for draw in range(1, arm.draws + 1)
+                (context, arm, draw)
+                for context, arm in product(contexts, active)
+                for draw in range(1, min(arm.draws, max_draw or arm.draws) + 1)
             )
             for context, arm, draw in choices:
                 input_tokens, is_reused = _tokens_for_call(context, arm, model, draw, inputs=inputs)

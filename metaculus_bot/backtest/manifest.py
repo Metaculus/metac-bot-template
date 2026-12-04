@@ -14,7 +14,7 @@ from typing import Any, cast
 from forecasting_tools import BinaryQuestion, MetaculusApi, MultipleChoiceQuestion, NumericQuestion
 from forecasting_tools.data_models.questions import DiscreteQuestion, MetaculusQuestion, QuestionState
 
-from metaculus_bot.backtest.prompting import prompt_clock, render_prompt
+from metaculus_bot.backtest.prompting import prompt_clock
 from metaculus_bot.backtest.reply_scoring import Resolution, typed_resolution
 from metaculus_bot.constants import PLATFORM_METACULUS
 from metaculus_bot.performance_analysis.id_mapping import record_platform
@@ -69,7 +69,6 @@ class QuestionContext:
     resolution: Resolution
     research: str
     archive_time: datetime
-    prompt: str
 
 
 QuestionFetch = Callable[[int, int], MetaculusQuestion | list[MetaculusQuestion]]
@@ -372,15 +371,11 @@ def render_in_question_clock(context: QuestionContext, render: Callable[[Metacul
 def build_contexts(
     manifest: Manifest,
     archive_dir: Path,
-    *,
-    render: Callable[[MetaculusQuestion, str], str] = render_prompt,
 ) -> list[QuestionContext]:
     contexts: list[QuestionContext] = []
     for entry in manifest.questions:
         question = rebuild_question(entry)
         timestamp = datetime.fromisoformat(entry.archive_timestamp.replace("Z", "+00:00"))
         research = research_text(entry, archive_dir)
-        context = QuestionContext(entry, question, bench_resolution(entry, question), research, timestamp, "")
-        prompt = render_in_question_clock(context, render)
-        contexts.append(QuestionContext(entry, question, context.resolution, research, timestamp, prompt))
+        contexts.append(QuestionContext(entry, question, bench_resolution(entry, question), research, timestamp))
     return contexts

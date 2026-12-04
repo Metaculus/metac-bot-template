@@ -222,6 +222,7 @@ max-nested-blocks = 4
 "main.py" = ["T201"]
 "metaculus_bot/check_openrouter_credits.py" = ["T201"]
 "metaculus_bot/performance_analysis/cli.py" = ["T201"]
+"metaculus_bot/backtest/cli.py" = ["T201"]
 # Monkey-patch modules: module-global state IS the design (patch flags, counters
 # whose bytecode-atomic increments are documented load-bearing in AGENTS.md).
 # scoring_patches.py is deliberately absent: its counters moved into the

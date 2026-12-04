@@ -10,10 +10,7 @@ from forecasting_tools.data_models.multiple_choice_report import PredictedOption
 from forecasting_tools.data_models.questions import MetaculusQuestion, NumericQuestion
 
 from metaculus_bot.aggregation_strategies import aggregate_multiple_choice_median
-from metaculus_bot.backtest.manifest import Manifest, build_manifest, rebuild_question
-from metaculus_bot.backtest.reply_scoring import STATUS_SCORED
-from metaculus_bot.numeric.utils import aggregate_numeric
-from scripts.probes.cross_pollination_bench.aggregate import (
+from metaculus_bot.backtest.experiments.cross_pollination_aggregate import (
     FIRST_MEDIAN,
     MECHANICAL_BLEND,
     POOLED_FIRST_DRAWS,
@@ -26,8 +23,11 @@ from scripts.probes.cross_pollination_bench.aggregate import (
     paired_rows,
     panel,
 )
-from scripts.probes.cross_pollination_bench.rows import STAGE_FIRST, VARIANT_PEERS_FULL, BenchCallRow
-from tests.cross_pollination_bench_fakes import write_fake_round
+from metaculus_bot.backtest.experiments.cross_pollination_rows import STAGE_FIRST, VARIANT_PEERS_FULL, CallRow
+from metaculus_bot.backtest.manifest import Manifest, build_manifest, rebuild_question
+from metaculus_bot.backtest.reply_scoring import STATUS_SCORED
+from metaculus_bot.numeric.utils import aggregate_numeric
+from tests.backtest.backtest_fakes import write_fake_round
 
 
 @pytest.fixture
@@ -55,13 +55,13 @@ def _row(
     *,
     status: str = STATUS_SCORED,
     score: float | None = 0.0,
-) -> BenchCallRow:
-    return BenchCallRow(
+) -> CallRow:
+    return CallRow(
         question_id=question_id,
         qtype=qtype,
         model=model,
         draw=draw,
-        stage=stage,
+        arm=stage,
         status=status,
         prompt_sha256="prompt",
         forecast=forecast,
@@ -69,9 +69,7 @@ def _row(
     )
 
 
-def _first_rows(
-    question_id: int, qtype: str, forecasts: list[float | list[float]], draw: int = 0
-) -> list[BenchCallRow]:
+def _first_rows(question_id: int, qtype: str, forecasts: list[float | list[float]], draw: int = 0) -> list[CallRow]:
     return [
         _row(question_id, qtype, f"model-{index}", draw, STAGE_FIRST, forecast)
         for index, forecast in enumerate(forecasts)

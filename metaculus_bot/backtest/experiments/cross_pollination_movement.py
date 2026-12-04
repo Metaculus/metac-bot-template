@@ -11,16 +11,16 @@ from typing import Any
 
 from forecasting_tools import BinaryQuestion
 
-from metaculus_bot.backtest.manifest import Manifest, bench_resolution, rebuild_question
-from metaculus_bot.scoring_common import baseline_to_peer_factor
-from scripts.probes.cross_pollination_bench.aggregate import (
+from metaculus_bot.backtest.experiments.cross_pollination_aggregate import (
     FIRST_MEDIAN,
     AggregateScore,
     panel,
     score_forecast,
     variant_median,
 )
-from scripts.probes.cross_pollination_bench.rows import STAGE_FIRST, UPDATE_VARIANTS, BenchCallRow
+from metaculus_bot.backtest.experiments.cross_pollination_rows import STAGE_FIRST, UPDATE_VARIANTS, CallRow
+from metaculus_bot.backtest.manifest import Manifest, bench_resolution, rebuild_question
+from metaculus_bot.scoring_common import baseline_to_peer_factor
 
 
 def forecast_distance(qtype: str, a: float | Sequence[float], b: float | Sequence[float]) -> float:
@@ -126,7 +126,7 @@ def spread(qtype: str, forecasts: Sequence[float | Sequence[float]]) -> float:
     return max(forecast_distance(qtype, left, right) for left, right in itertools.combinations(forecasts, 2))
 
 
-def spread_change(rows: Sequence[BenchCallRow], manifest: Manifest) -> dict[str, Any]:
+def spread_change(rows: Sequence[CallRow], manifest: Manifest) -> dict[str, Any]:
     entries = {entry.question_id: entry for entry in manifest.questions}
     values: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
     for qid, draw in sorted({(row.question_id, row.draw) for row in rows}):
@@ -150,9 +150,9 @@ def spread_change(rows: Sequence[BenchCallRow], manifest: Manifest) -> dict[str,
     }
 
 
-def member_changes(rows: Sequence[BenchCallRow], manifest: Manifest) -> dict[str, Any]:
+def member_changes(rows: Sequence[CallRow], manifest: Manifest) -> dict[str, Any]:
     entries = {entry.question_id: entry for entry in manifest.questions}
-    by_key = {(row.question_id, row.draw, row.model, row.stage): row for row in rows}
+    by_key = {(row.question_id, row.draw, row.model, row.arm): row for row in rows}
     changes: dict[str, dict[str, list[tuple[float, float]]]] = defaultdict(lambda: defaultdict(list))
     for (qid, draw, model, stage), update in by_key.items():
         if stage not in UPDATE_VARIANTS or update.status != "scored" or update.score is None or update.forecast is None:
@@ -185,11 +185,11 @@ def member_changes(rows: Sequence[BenchCallRow], manifest: Manifest) -> dict[str
     return result
 
 
-def correction_counts(rows: Sequence[BenchCallRow]) -> dict[str, dict[str, int]]:
+def correction_counts(rows: Sequence[CallRow]) -> dict[str, dict[str, int]]:
     counts: dict[str, Counter[str]] = defaultdict(Counter)
     for row in rows:
-        if row.stage in UPDATE_VARIANTS:
-            counts[row.stage][row.correction_kind or "unparsed"] += 1
+        if row.arm in UPDATE_VARIANTS:
+            counts[row.arm][row.extra.get("correction_kind") or "unparsed"] += 1
     return {variant: dict(counts[variant]) for variant in UPDATE_VARIANTS}
 
 
@@ -244,7 +244,7 @@ def likelihood_ratio(differences_peer_points: Sequence[float]) -> float:
 
 
 def contrast_by_first_spread(
-    paired: Sequence[dict[str, Any]], rows: Sequence[BenchCallRow], manifest: Manifest
+    paired: Sequence[dict[str, Any]], rows: Sequence[CallRow], manifest: Manifest
 ) -> dict[str, Any]:
     entries = {entry.question_id: entry for entry in manifest.questions}
     by_question: dict[int, list[float]] = defaultdict(list)

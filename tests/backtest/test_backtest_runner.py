@@ -20,8 +20,7 @@ from metaculus_bot.backtest.models import BENCH_MODELS
 from metaculus_bot.backtest.run_dir import CallRow, append_row, load_rows, read_run_meta, row_key
 from metaculus_bot.backtest.runner import arm_rounds
 from metaculus_bot.credit_telemetry import TokenCounts
-from tests.backtest.backtest_fakes import FakeBatchServer
-from tests.cross_pollination_bench_fakes import first_reply, write_fake_round
+from tests.backtest.backtest_fakes import FakeBatchServer, first_reply, write_fake_round
 
 
 def request(context, model, draw, parents):
@@ -75,7 +74,7 @@ def setup_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]
 
     first_arm = Arm("first_answer", 2, first)
     second_arm = Arm("second_answer", 2, second, depends_on=("first_answer",))
-    experiment = Experiment("toy", (first_arm, second_arm), ("haiku", "deepseek"), "mean", (), lambda: None)
+    experiment = Experiment("toy", (first_arm, second_arm), ("haiku", "deepseek"), "mean", (), lambda _inputs: None)
     options = runner.RunOptions(experiment, ("first_answer", "second_answer"), BENCH_MODELS[:2], None, False, 10, 10, 1)
     monkeypatch.setattr(runner, "load_keys", lambda models: BacktestKeys("fake", "fake"))
 
@@ -100,6 +99,19 @@ async def test_sync_run_writes_scored_rows_for_every_key(setup_run) -> None:
     assert meta["format_version"] == 2
     assert len(meta["invocations"]) == 1
     assert set(meta["arms"]) == {"first_answer", "second_answer"}
+
+
+async def test_max_draw_then_resume_sends_only_remaining_draws(setup_run) -> None:
+    limited = replace(setup_run["options"], max_draw=1)
+    assert await setup_run["execute"](limited) == 0
+    calls = setup_run["calls"]
+    assert {call.key.draw for call in calls} == {1}
+    assert {call.key.arm for call in calls} == {"first_answer", "second_answer"}
+    first_count = len(calls)
+    assert await setup_run["execute"]() == 0
+    assert {call.key.draw for call in calls[first_count:]} == {2}
+    assert {call.key.arm for call in calls[first_count:]} == {"first_answer", "second_answer"}
+    assert len(calls[first_count:]) == first_count
 
 
 async def test_second_round_reads_parent_rows(setup_run) -> None:

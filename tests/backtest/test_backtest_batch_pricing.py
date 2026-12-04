@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import pytest
 
+from metaculus_bot.backtest.experiments import cross_pollination_report as report
 from metaculus_bot.backtest.manifest import Manifest
 from metaculus_bot.backtest.models import ALL_BENCH_MODELS, BENCH_MODELS, model_by_label
+from metaculus_bot.backtest.run_dir import CallRow
 from metaculus_bot.constants import CROSS_POLLINATION_BENCH_SONNET_MODEL
-from scripts.probes.cross_pollination_bench import report
-from scripts.probes.cross_pollination_bench.rows import BenchCallRow
 
 
 def test_sonnet_is_selectable_without_changing_the_default_cross_pollination_roster() -> None:
@@ -65,12 +65,12 @@ def test_batch_smoke_cost_and_uncached_summary_use_batch_rates() -> None:
     assert model.batch_input_usd_per_m is not None
     assert model.batch_output_usd_per_m is not None
     assert model.batch_cache_read_usd_per_m is not None
-    first = BenchCallRow(
+    first = CallRow(
         101,
         "binary",
+        "production_prompt",
         "haiku",
         1,
-        "first",
         "scored",
         "first-digest",
         prompt_tokens=100,
@@ -81,12 +81,12 @@ def test_batch_smoke_cost_and_uncached_summary_use_batch_rates() -> None:
     batch_cost = (
         10 * model.batch_input_usd_per_m + 90 * model.batch_cache_read_usd_per_m + 10 * model.batch_output_usd_per_m
     ) / 1_000_000
-    update = BenchCallRow(
+    update = CallRow(
         101,
         "binary",
+        "peers_full",
         "haiku",
         1,
-        "peers_full",
         "scored",
         "update-digest",
         prompt_tokens=100,
@@ -112,17 +112,32 @@ def test_batch_smoke_cost_and_uncached_summary_use_batch_rates() -> None:
     assert sync_cost_check["passed"] is False
 
 
+def test_cache_summary_uses_each_arm_recorded_mode() -> None:
+    model = model_by_label("haiku")
+    first = CallRow(101, "binary", "production_prompt", "haiku", 1, "scored", "x", prompt_tokens=100, reply_text="x")
+    update = CallRow(101, "binary", "peers_full", "haiku", 1, "scored", "x", prompt_tokens=100, reply_text="x")
+    result = report.cache_summary(
+        [first, update],
+        [model],
+        batch_modes={
+            (first.arm, first.model): False,
+            (update.arm, update.model): True,
+        },
+    )
+    assert result["haiku"]["uncached_rate_usd"] == pytest.approx(100 * (0.10 + 0.05) / 1_000_000)
+
+
 def test_build_results_reads_batch_mode_from_run_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
     model = model_by_label("haiku")
     assert model.batch_input_usd_per_m is not None
     assert model.batch_output_usd_per_m is not None
     assert model.batch_cache_read_usd_per_m is not None
-    first = BenchCallRow(
+    first = CallRow(
         101,
         "binary",
+        "production_prompt",
         "haiku",
         1,
-        "first",
         "scored",
         "first-digest",
         prompt_tokens=100,
@@ -130,12 +145,12 @@ def test_build_results_reads_batch_mode_from_run_metadata(monkeypatch: pytest.Mo
         rung="block",
         upstream_provider="Anthropic",
     )
-    update = BenchCallRow(
+    update = CallRow(
         101,
         "binary",
+        "peers_full",
         "haiku",
         1,
-        "peers_full",
         "scored",
         "update-digest",
         prompt_tokens=100,

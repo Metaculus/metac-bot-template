@@ -8,12 +8,34 @@ from pathlib import Path
 import pytest
 
 from metaculus_bot.backtest.legacy import convert_legacy_run
+from metaculus_bot.backtest.models import model_by_label
 from metaculus_bot.backtest.run_dir import load_rows, read_run_meta
+from metaculus_bot.backtest.runner import _model_metadata
 
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "backtest_legacy"
 
 
 class TestLegacyConversion:
+    def test_metadata_matches_runner_and_preserves_legacy_blocks(self, tmp_path: Path) -> None:
+        source = FIXTURES / "cross_pollination_main"
+        trimmed = FIXTURES / "prompt_trim_trimmed"
+        out = tmp_path / "converted"
+        convert_legacy_run(source, trimmed, out)
+        metadata = read_run_meta(out)
+        for arm in ("production_prompt", "trimmed_prompt"):
+            assert metadata["arms"][arm]["models"]["haiku"] == _model_metadata(model_by_label("haiku"), False)
+        assert metadata["legacy_model_metadata"][0]["models"] == json.loads((source / "run.json").read_text())["models"]
+
+    def test_retains_changed_legacy_reasoning(self, tmp_path: Path) -> None:
+        source = tmp_path / "source"
+        shutil.copytree(FIXTURES / "cross_pollination_main", source)
+        metadata = json.loads((source / "run.json").read_text())
+        metadata["models"][0]["reasoning"] = {"effort": "high"}
+        (source / "run.json").write_text(json.dumps(metadata))
+        out = tmp_path / "converted"
+        convert_legacy_run(source, None, out)
+        assert read_run_meta(out)["arms"]["production_prompt"]["models"]["haiku"]["reasoning"] == {"effort": "high"}
+
     def test_converts_calls_and_labels(self, tmp_path: Path) -> None:
         out = tmp_path / "converted"
         convert_legacy_run(FIXTURES / "cross_pollination_main", FIXTURES / "prompt_trim_trimmed", out)
