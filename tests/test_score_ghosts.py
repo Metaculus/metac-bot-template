@@ -18,6 +18,8 @@ import numpy as np
 import pytest
 
 import metaculus_bot.numeric.pchip_cdf as pchip_mod
+from metaculus_bot.constants import GAP_FILL_V2_FALLBACK_CONFIG
+from metaculus_bot.llm_configs import OPUS_FORECASTER
 from metaculus_bot.numeric.config import grid_step_constraints
 from metaculus_bot.numeric.pchip_cdf import generate_pchip_cdf
 from metaculus_bot.performance_analysis.ghosts import parse_ghost_summary
@@ -450,6 +452,29 @@ class TestMainReadsThePreMarkerFromTheArchive:
         assert summary["n_scored"] == 1
         assert summary["split_by_pre_identity"]["no_pre_marker"]["n"] == 1
 
+    def test_main_reads_member_forecasts_for_the_opus_continuation_read(self, tmp_path: Path, monkeypatch):
+        member = {
+            "marker": "member_forecast",
+            "qid": 100_001,
+            "qid_kind": "question_id",
+            "run_id": "run-1",
+            "model": OPUS_FORECASTER.model,
+            "role": "member",
+            "qtype": "binary",
+            "raw": "0.8",
+            "forecast_method": "continuation",
+        }
+        summary = self._run_main(
+            tmp_path,
+            monkeypatch,
+            [
+                _json_ghost(1, {"qtype": "binary", "prob": 0.5}),
+                _pre_ghost(1, {"qtype": "binary", "prob": 0.3}),
+                member,
+            ],
+        )
+        assert summary["opus_continuation"]["n_paired"] == 1
+
 
 class TestNumericPairedScoring:
     def test_tight_json_numeric_ghost_beats_wide_published(self):
@@ -763,6 +788,118 @@ class TestSameDriverPairedReads:
         assert block["moved"]["right_mean"] == pytest.approx(binary_log_score(0.80, True))
         assert block["moved"]["published_mean"] == pytest.approx(binary_log_score(0.50, True))
         assert block["unpaired"] == {}
+
+    def test_opus_continuation_uses_question_mapping_same_run_and_raw_values(self):
+        record = _binary_record(42, True, 0.05)
+        pre = _pre_ghost(42, {"qtype": "binary", "prob": 0.30})
+        member = {
+            "qid": 100_042,
+            "qid_kind": "question_id",
+            "run_id": "run-1",
+            "model": OPUS_FORECASTER.model,
+            "role": "member",
+            "qtype": "binary",
+            "raw": "0.80",
+            "published": "0.05",
+            "forecast_method": "continuation",
+        }
+
+        summary = join_and_score([], [], [record], pre_ghosts=[pre], member_forecasts=[member])
+
+        block = summary["opus_continuation"]
+        assert block["n_paired"] == 1
+        assert block["by_type"]["binary"]["mean_delta"] == pytest.approx(
+            binary_log_score(0.80, True) - binary_log_score(0.30, True)
+        )
+        assert block["unmatched"] == block["fallback"] == block["single_call"] == 0
+        expected_delta = binary_log_score(0.80, True) - binary_log_score(0.30, True)
+        assert f"binary: n=1 moved toward=1/1 (100.0%); mean score change={expected_delta:+.4f}" in render_report(
+            summary
+        )
+
+    def test_opus_continuation_scores_raw_per_bin_numeric_member_values(self):
+        published_cdf = [index / 200 for index in range(201)]
+        record = _numeric_record(42, 50.0, published_cdf)
+        pre = _pre_ghost(
+            42,
+            {
+                "qtype": "numeric",
+                "declared_percentiles": {"0.05": 5, "0.5": 50, "0.95": 95},
+            },
+        )
+        member = {
+            "qid": 100_042,
+            "qid_kind": "question_id",
+            "run_id": "run-1",
+            "model": OPUS_FORECASTER.model,
+            "role": "member",
+            "qtype": "numeric",
+            "raw": json.dumps([0.0, *([0.005] * 200), 0.0]),
+            "elicitation": "pmf",
+            "forecast_method": "continuation",
+        }
+
+        block = join_and_score([], [], [record], pre_ghosts=[pre], member_forecasts=[member])["opus_continuation"]
+
+        assert block["by_type"]["numeric"]["n"] == 1
+
+    def test_opus_continuation_excludes_fallback_and_single_call_and_counts_unmatched(self):
+        records = [_binary_record(42, True, 0.5), _binary_record(43, True, 0.5)]
+        pre = [
+            _pre_ghost(42, {"qtype": "binary", "prob": 0.3}),
+            _pre_ghost(43, {"qtype": "binary", "prob": 0.3}),
+            _pre_ghost(44, {"qtype": "binary", "prob": 0.3}),
+        ]
+        members = [
+            {
+                "qid": 100_042,
+                "qid_kind": "question_id",
+                "run_id": "run-1",
+                "model": f"openrouter/{GAP_FILL_V2_FALLBACK_CONFIG.model}",
+                "role": "member",
+                "qtype": "binary",
+                "raw": "0.8",
+                "forecast_method": "fallback",
+            },
+            {
+                "qid": 100_043,
+                "qid_kind": "question_id",
+                "run_id": "run-1",
+                "model": OPUS_FORECASTER.model,
+                "role": "member",
+                "qtype": "binary",
+                "raw": "0.8",
+                "forecast_method": "single_call",
+            },
+        ]
+
+        summary = join_and_score([], [], records, pre_ghosts=pre, member_forecasts=members)
+
+        block = summary["opus_continuation"]
+        assert block["n_paired"] == 0
+        assert block["fallback"] == 1
+        assert block["single_call"] == 1
+        assert block["unmatched"] == 1
+
+    def test_opus_member_from_another_run_is_unmatched(self):
+        pre = [_pre_ghost(42, {"qtype": "binary", "prob": 0.3}, run_id="run-1")]
+        member = {
+            "qid": 100_042,
+            "qid_kind": "question_id",
+            "run_id": "run-2",
+            "model": OPUS_FORECASTER.model,
+            "role": "member",
+            "qtype": "binary",
+            "raw": "0.8",
+            "forecast_method": "continuation",
+        }
+
+        block = join_and_score([], [], [_binary_record(42, True, 0.5)], pre_ghosts=pre, member_forecasts=[member])[
+            "opus_continuation"
+        ]
+
+        assert block["n_paired"] == 0
+        assert block["unmatched"] == 1
 
     def test_partners_from_other_runs_missing_or_unscoreable_are_counted_not_paired(self):
         json_ghosts = [

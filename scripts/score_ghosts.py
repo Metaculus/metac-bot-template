@@ -30,10 +30,12 @@ import logging
 import math
 import sys
 from dataclasses import dataclass, field
+from itertools import accumulate
 from pathlib import Path
 from statistics import mean, median
 
 from metaculus_bot.api_preflight import verify_metaculus_api_identity
+from metaculus_bot.llm_configs import OPUS_FORECASTER
 from metaculus_bot.performance_analysis.collector import (
     build_performance_dataset,
     load_dataset,
@@ -49,10 +51,12 @@ from metaculus_bot.performance_analysis.ghosts import (
     records_by_post_id,
     select_ghost_per_qid,
 )
+from metaculus_bot.performance_analysis.id_mapping import QuestionIdMap
 from metaculus_bot.scoring_common import binary_log_score, mc_log_score, numeric_log_score
 from scripts.telemetry.archive import load_marker_records
 
 logger = logging.getLogger(__name__)
+OPUS_FORECASTER_MODEL = OPUS_FORECASTER.model
 
 
 def _score_binary(ghost: dict, record: dict) -> dict | None:
@@ -252,6 +256,173 @@ def _ghost_and_published_log_scores(ghost: dict, record: dict) -> tuple[float, f
     return None if row is None else (row["ghost_log_score"], row["published_log_score"])
 
 
+def _raw_forecast_log_score(qtype: str, raw: object, record: dict, *, elicitation: str | None = None) -> float | None:
+    """Score one unmodified declared value against its resolution."""
+    resolution = record.get("resolution_parsed")
+    if qtype == "binary" and isinstance(resolution, bool) and isinstance(raw, (int, float)):
+        return binary_log_score(float(raw), resolution)
+    if qtype == "multiple_choice" and isinstance(resolution, str):
+        options = record.get("options") or []
+        if resolution not in options or not isinstance(raw, list) or len(raw) != len(options):
+            return None
+        return mc_log_score(raw, options.index(resolution))
+    if qtype == "numeric" and isinstance(raw, list):
+        if elicitation == "pmf":
+            if len(raw) < 3:
+                return None
+            cdf = list(accumulate(float(mass) for mass in raw[:-1]))
+            score_inputs = resolve_numeric_record_to_score_inputs(record)
+            if score_inputs is None:
+                return None
+            resolution, lower, upper, zero_point = score_inputs
+            try:
+                return numeric_log_score(
+                    cdf,
+                    resolution,
+                    lower,
+                    upper,
+                    open_lower_bound=bool(record.get("open_lower_bound", False)),
+                    open_upper_bound=bool(record.get("open_upper_bound", False)),
+                    zero_point=zero_point,
+                )
+            except (ValueError, ZeroDivisionError):
+                return None
+        try:
+            declared = {float(percentile): float(value) for percentile, value in raw}
+        except (TypeError, ValueError):
+            return None
+        ghost = {
+            "qid": record.get("post_id"),
+            "qtype": "numeric",
+            "source": "json",
+            "payload": {"declared_percentiles": declared},
+        }
+        scored = _score_numeric(ghost, record)
+        return scored["ghost_log_score"] if scored["scoreable"] else None
+    return None
+
+
+def _pre_raw_value(qtype: str, payload: dict, record: dict) -> object:
+    if qtype == "binary":
+        return payload.get("prob")
+    if qtype == "multiple_choice":
+        return [payload["option_probs"][option] for option in record.get("options", [])]
+    if qtype == "numeric":
+        return [[float(percentile), value] for percentile, value in payload["declared_percentiles"].items()]
+    return None
+
+
+def _select_opus_member(candidates: list[dict]) -> tuple[dict | None, str | None]:
+    if any(member.get("forecast_method") == "fallback" for member in candidates):
+        return None, "fallback"
+    if any(
+        member.get("model") == OPUS_FORECASTER_MODEL and member.get("forecast_method") == "single_call"
+        for member in candidates
+    ):
+        return None, "single_call"
+    continuation = next(
+        (
+            member
+            for member in candidates
+            if member.get("model") == OPUS_FORECASTER_MODEL
+            and member.get("role") == "member"
+            and member.get("forecast_method") == "continuation"
+        ),
+        None,
+    )
+    return (continuation, None) if continuation is not None else (None, "unmatched")
+
+
+def _score_opus_pair(pre: dict, member: dict, record: dict) -> tuple[str, float] | None:
+    qtype = pre["qtype"]
+    if qtype != member.get("qtype"):
+        return None
+    try:
+        pre_value = _pre_raw_value(qtype, pre["payload"], record)
+        opus_value = json.loads(member["raw"])
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+        return None
+    pre_score = _raw_forecast_log_score(qtype, pre_value, record)
+    opus_score = _raw_forecast_log_score(qtype, opus_value, record, elicitation=member.get("elicitation"))
+    if pre_score is None or opus_score is None:
+        return None
+    return qtype, opus_score - pre_score
+
+
+def _members_by_post_run(member_forecasts: list[dict], records: list[dict]) -> dict[tuple[int, str], list[dict]]:
+    ids_by_telemetry_id = QuestionIdMap.from_perf_records(records)
+    members_by_pair: dict[tuple[int, str], list[dict]] = {}
+    for member in member_forecasts:
+        if member.get("role") != "member":
+            continue
+        ids = ids_by_telemetry_id.resolve_marker_record(member)
+        run_id = member.get("run_id")
+        if ids is None or ids.post_id is None or not isinstance(run_id, str):
+            continue
+        members_by_pair.setdefault((ids.post_id, run_id), []).append(member)
+    return members_by_pair
+
+
+def _summarize_opus_tally(tally: dict) -> dict:
+    type_stats = {
+        qtype: {
+            "n": len(deltas),
+            "mean_delta": mean(deltas),
+            "n_toward": sum(delta > 0 for delta in deltas),
+            "n_away": sum(delta < 0 for delta in deltas),
+            "share_toward": sum(delta > 0 for delta in deltas) / len(deltas),
+        }
+        for qtype, deltas in sorted(tally["by_type"].items())
+    }
+    paired = sum(stats["n"] for stats in type_stats.values())
+    toward = sum(stats["n_toward"] for stats in type_stats.values())
+    away = sum(stats["n_away"] for stats in type_stats.values())
+    all_deltas = [delta for values in tally["by_type"].values() for delta in values]
+    return {
+        "n_paired": paired,
+        "n_toward": toward,
+        "n_away": away,
+        "share_toward": toward / paired if paired else None,
+        "mean_delta": mean(all_deltas) if paired else None,
+        "by_type": type_stats,
+        "unmatched": tally["unmatched"],
+        "fallback": tally["fallback"],
+        "single_call": tally["single_call"],
+    }
+
+
+def _score_opus_continuations(pre_ghosts: list[dict], member_forecasts: list[dict], records: list[dict]) -> dict:
+    """Pair pre-research values with same-run Opus continuation values in raw form."""
+    resolved_records_by_post_id = records_by_post_id(records)
+    members_by_pair = _members_by_post_run(member_forecasts, records)
+    tally = {"unmatched": 0, "fallback": 0, "single_call": 0, "by_type": {}}
+    for pre_record in pre_ghosts:
+        pre = normalize_json_ghost(pre_record)
+        if pre is None or not isinstance(pre.get("run_id"), str):
+            tally["unmatched"] += 1
+            continue
+        candidates = members_by_pair.get((pre["qid"], pre["run_id"]), [])
+        if not candidates:
+            tally["unmatched"] += 1
+            continue
+        continuation, reason = _select_opus_member(candidates)
+        if reason is not None:
+            tally[reason] += 1
+            continue
+        if continuation is None:
+            tally["unmatched"] += 1
+            continue
+        record = resolved_records_by_post_id.get(pre["qid"])
+        scored_pair = _score_opus_pair(pre, continuation, record) if record is not None else None
+        if scored_pair is None:
+            tally["unmatched"] += 1
+            continue
+        qtype, delta = scored_pair
+        tally["by_type"].setdefault(qtype, []).append(delta)
+
+    return _summarize_opus_tally(tally)
+
+
 def _sign_test_p(n_pos: int, n_neg: int) -> float | None:
     """Two-sided exact binomial sign test on the non-tied pairs; None when there are none."""
     n = n_pos + n_neg
@@ -430,6 +601,7 @@ def join_and_score(
     *,
     pre_ghosts: list[dict] | None = None,
     v1_ghosts: list[dict] | None = None,
+    member_forecasts: list[dict] | None = None,
 ) -> dict:
     """Join the latest ghost per qid to resolved records and compute paired log-score deltas.
 
@@ -461,6 +633,7 @@ def join_and_score(
     return {
         # delta = post minus pre: what v2's own research did to the driver, the instrument for v2.
         "pre_post": paired_same_run_read(pre_by_qid, post_by_qid, post_id_records),
+        "opus_continuation": _score_opus_continuations(pre_ghosts or [], member_forecasts or [], records),
         # delta = with-v1 minus plain: v1's marginal value on the same driver, the mirror read for v1.
         "v1_pairs": paired_same_run_read(post_by_qid, _json_ghosts_by_qid(v1_ghosts), post_id_records),
         "n_ghosts": len(selected),
@@ -607,6 +780,22 @@ def render_report(summary: dict) -> str:
             lines.append(f"    - {reason}: {count}")
     lines.extend(_pre_identity_lines(summary))
     lines.extend(_same_driver_read_lines(summary))
+    opus = summary["opus_continuation"]
+    lines.append(
+        "Pre-research forecast vs Opus continuation (same question and run; both raw, pre-clamp values): "
+        f"paired={opus['n_paired']} unmatched={opus['unmatched']} fallback={opus['fallback']} "
+        f"single_call={opus['single_call']}"
+    )
+    if opus["n_paired"]:
+        lines.append(
+            f"  moved toward outcome={opus['n_toward']}/{opus['n_paired']} "
+            f"({opus['share_toward']:.1%}); mean score change={opus['mean_delta']:+.4f}"
+        )
+        for qtype, stats in opus["by_type"].items():
+            lines.append(
+                f"    {qtype}: n={stats['n']} moved toward={stats['n_toward']}/{stats['n']} "
+                f"({stats['share_toward']:.1%}); mean score change={stats['mean_delta']:+.4f}"
+            )
     return "\n".join(lines)
 
 
@@ -638,14 +827,23 @@ def main() -> None:
     json_ghosts = load_marker_records(Path(args.archive_dir), "ghost_forecast_json")
     legacy_ghosts = load_marker_records(Path(args.archive_dir), "ghost_forecast")
     pre_ghosts = load_marker_records(Path(args.archive_dir), "ghost_pre_json")
+    member_forecasts = load_marker_records(Path(args.archive_dir), "member_forecast")
     v1_ghosts = load_marker_records(Path(args.archive_dir), "ghost_forecast_v1_json")
     logger.info(
         f"Loaded {len(json_ghosts)} ghost_forecast_json + {len(legacy_ghosts)} legacy ghost_forecast "
-        f"+ {len(pre_ghosts)} ghost_pre_json + {len(v1_ghosts)} ghost_forecast_v1_json record(s) from {args.archive_dir}"
+        f"+ {len(pre_ghosts)} ghost_pre_json + {len(v1_ghosts)} ghost_forecast_v1_json "
+        f"+ {len(member_forecasts)} member_forecast record(s) from {args.archive_dir}"
     )
 
     records = _load_records(args.perf_json, args.tournament)
-    summary = join_and_score(json_ghosts, legacy_ghosts, records, pre_ghosts=pre_ghosts, v1_ghosts=v1_ghosts)
+    summary = join_and_score(
+        json_ghosts,
+        legacy_ghosts,
+        records,
+        pre_ghosts=pre_ghosts,
+        v1_ghosts=v1_ghosts,
+        member_forecasts=member_forecasts,
+    )
     print(render_report(summary))
 
     if args.output:

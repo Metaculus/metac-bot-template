@@ -1203,8 +1203,11 @@ clip-threshold sweep. Any change motivated by these diagnostics still needs the 
 above before it ships.
 
 Ghost marker parsing and joining now live in `metaculus_bot/performance_analysis/ghosts.py`, shared with
-`scripts/score_ghosts.py`; the report joins ghost records by post id. The report is an offline analysis of cached
-round data and a local telemetry archive, so it makes no paid research or model calls.
+`scripts/score_ghosts.py`; the historical ghost report joins records by post id. Its Opus continuation read pairs
+`GHOST_PRE_JSON` post ids with `member_forecast` question ids through `performance_analysis.id_mapping`, then requires
+the same run and `forecast_method=continuation`. It scores the raw pre-research and member values before publish
+clamping and reports unmatched, fallback and single-call exclusions separately. The report is an offline analysis of
+cached round data and a local telemetry archive, so it makes no paid research or model calls.
 
 ## Receipts behind the survivor-conditional markers
 
