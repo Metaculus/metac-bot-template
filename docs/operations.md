@@ -1662,14 +1662,6 @@ The paid run is the operator's last step.
   jobs that dispatch the bot workflows, so every firing it adds is a paid, publishing bot
   run. The desired spec includes the Mantic job as enabled because its workflow is on
   `main`. See "Scheduling reliability" above.
-- `make probe_resolver QUESTION=<id>`: replays the gaps the archive recorded for one
-  question through the production gap-fill v1 resolver path at every model and
-  search-context cell of a grid (default: the current resolver model and `gpt-6-luna`,
-  each at high, medium and low) and writes the answers beside OpenRouter's per-call cost
-  to `scratch/probes/`. Up to about $0.20 a call on the operator's personal OpenRouter key
-  (the donated key is forced off); the script prints its ceiling first and refuses without
-  `ARGS="--i-accept-spend"`. Narrow with `ARGS="--grid current:high luna:low"` or
-  `ARGS="--gaps 1,2"`.
 - Any script that invokes a research provider or the ensemble against real
   questions, including one an agent writes on the spot.
 

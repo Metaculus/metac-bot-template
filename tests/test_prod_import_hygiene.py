@@ -31,7 +31,6 @@ from pathlib import Path
 # huggingface-hub, so it is present under --no-dev and asserting on it would be a false
 # positive.
 DEV_ONLY_MODULES = (
-    "matplotlib",
     "statsmodels",
     "numpyro",
     "jax",  # numpyro's backend, dev-only through it

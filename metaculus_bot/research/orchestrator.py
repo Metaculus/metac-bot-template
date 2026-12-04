@@ -97,8 +97,6 @@ class ResearchOrchestrator:
         self.provider_failure_count: int = 0
         # Alertable: ships raw articles as the briefing. See docs/research.md "Orchestrator implementation notes".
         self.summarizer_failure_count: int = 0
-        # Genuine v1 failures only, and alertable. See docs/research.md "Orchestrator implementation notes".
-        self.gap_fill_v1_error_count: int = 0
         # Genuine v2 crashes only, and alertable. See docs/research.md "Orchestrator implementation notes".
         self.gap_fill_v2_error_count: int = 0
         # Off-fast-path budget thinning, deduped. See docs/research.md "Orchestrator implementation notes".
@@ -167,8 +165,6 @@ class ResearchOrchestrator:
             if result_sink is not None and v2_result is not None:
                 result_sink(v2_result)
 
-            gap_fill_used = "## Targeted Gap-Fill (second pass)" in research
-
             # Deliberately kept out of the returned research. See docs/research.md "Orchestrator implementation notes".
             diagnostics_block = format_provider_diagnostics_block(provider_results)
             qid = getattr(question, "id_of_question", None)
@@ -190,7 +186,7 @@ class ResearchOrchestrator:
                         question_text=question.question_text,
                         research_text=research,
                         providers_used=provider_names,
-                        gap_fill_used=gap_fill_used,
+                        gap_fill_used=False,
                         provider_results=[asdict(r) for r in provider_results],
                         providers_attempted=provider_names,
                         providers_succeeded=[r.name for r in provider_results if r.status in SUCCEEDED_STATUSES],
@@ -418,13 +414,7 @@ class ResearchOrchestrator:
         fast_path: bool,
         time_budget: QuestionTimeBudget | None,
     ) -> tuple[str, dict | None, ResearchLoopResult | None]:
-        """Run both gap-fill passes and absorb their accounting into this bot's counters.
-
-        ``gap_fill_stages`` returns what happened rather than counting it, so this is
-        the one place a v1 or v2 crash bumps its corresponding error counter and the one place a
-        budget cut reaches ``_record_research_budget_cut`` (whose per-question dedup and
-        fast-path suppression then apply once, however many stages were cut).
-        """
+        """Run agentic research and record failures and budget cuts."""
         outcome = await run_gap_fill_passes(
             question,
             research,
@@ -432,7 +422,6 @@ class ResearchOrchestrator:
             is_benchmarking=self._is_benchmarking,
             time_budget=time_budget,
         )
-        self.gap_fill_v1_error_count += outcome.v1_errors
         self.gap_fill_v2_error_count += outcome.v2_errors
         if outcome.budget_cut:
             self._record_research_budget_cut(question, fast_path=fast_path)

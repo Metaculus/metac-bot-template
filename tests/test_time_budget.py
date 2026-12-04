@@ -474,10 +474,9 @@ class TestResearchPhaseDeadline:
 
 class TestGapFillSkippedOnTheFastPath:
     @pytest.mark.asyncio
-    async def test_fast_path_skips_both_gap_fill_passes(self, monkeypatch, caplog):
+    async def test_fast_path_skips_agentic_research(self, monkeypatch, caplog):
         """Gap-fill is the research phase's largest optional cost (v1's configured worst
         case is 555 s), so it is the first thing a thin window drops."""
-        monkeypatch.setenv("GAP_FILL_ENABLED", "true")
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
         orchestrator = ResearchOrchestrator(default_llm=MagicMock(), summarizer_llm=MagicMock())
 
@@ -486,9 +485,6 @@ class TestGapFillSkippedOnTheFastPath:
 
         with (
             patch.object(orchestrator, "_select_research_providers", return_value=[(provider, "native_search")]),
-            patch(
-                "metaculus_bot.research.targeted.run_gap_fill_pass", new_callable=AsyncMock, return_value="v1 addendum"
-            ) as v1,
             patch(
                 "metaculus_bot.research.agentic_gap_fill.run_gap_fill_v2",
                 new_callable=AsyncMock,
@@ -499,17 +495,15 @@ class TestGapFillSkippedOnTheFastPath:
                 make_real_binary_question(qid=7201), time_budget=_budget(TIME_BUDGET_FAST_PATH_THRESHOLD - 1)
             )
 
-        v1.assert_not_called()
         v2.assert_not_called()
         assert "Targeted Gap-Fill" not in research
         assert "Agentic Research Findings" not in research
         assert any("GAP_FILL_SKIPPED_FOR_BUDGET" in message for message in caplog.messages)
 
     @pytest.mark.asyncio
-    async def test_a_roomy_budget_still_runs_both_passes(self, monkeypatch):
+    async def test_a_roomy_budget_runs_agentic_research(self, monkeypatch):
         """The guarantee that nothing changes on an ordinary question: the static
         budget's research share (~1755 s) exceeds the phase's 1155 s worst case."""
-        monkeypatch.setenv("GAP_FILL_ENABLED", "true")
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
         orchestrator = ResearchOrchestrator(default_llm=MagicMock(), summarizer_llm=MagicMock())
 
@@ -518,9 +512,6 @@ class TestGapFillSkippedOnTheFastPath:
 
         with (
             patch.object(orchestrator, "_select_research_providers", return_value=[(provider, "native_search")]),
-            patch(
-                "metaculus_bot.research.targeted.run_gap_fill_pass", new_callable=AsyncMock, return_value="v1 addendum"
-            ) as v1,
             patch(
                 "metaculus_bot.research.agentic_gap_fill.run_gap_fill_v2",
                 new_callable=AsyncMock,
@@ -532,9 +523,7 @@ class TestGapFillSkippedOnTheFastPath:
                 time_budget=_budget(PER_QUESTION_WALL_CLOCK_DEADLINE, close_limited=False),
             )
 
-        v1.assert_awaited_once()
         v2.assert_awaited_once()
-        assert "Targeted Gap-Fill" in research
         assert "Agentic Research Findings" in research
 
 
@@ -549,7 +538,6 @@ class TestGapFillCutByTheResearchPhaseBudget:
 
     @pytest.fixture(autouse=True)
     def _both_passes_enabled(self, monkeypatch):
-        monkeypatch.setenv("GAP_FILL_ENABLED", "true")
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
 
     @staticmethod
@@ -563,7 +551,7 @@ class TestGapFillCutByTheResearchPhaseBudget:
         return "too late to matter"
 
     @pytest.mark.asyncio
-    async def test_both_passes_are_cut_and_neither_counts_as_a_failure(self, caplog):
+    async def test_agentic_cut_does_not_count_as_a_failure(self, caplog):
         """v2's cut must not bump ``gap_fill_v2_error_count``: that counter exists to
         redden CI on a DEAD v2 feature, and a budget cut is our own decision — alertable
         instead through ``research_budget_cut_count``. Folding the two together would
@@ -584,19 +572,16 @@ class TestGapFillCutByTheResearchPhaseBudget:
             patch.object(
                 orchestrator, "_select_research_providers", return_value=[(self._instant_provider, "native_search")]
             ),
-            patch("metaculus_bot.research.targeted.run_gap_fill_pass", new=self._never_returns),
             patch("metaculus_bot.research.agentic_gap_fill.run_gap_fill_v2", new=self._never_returns),
         ):
             research = await orchestrator.run_research(make_real_binary_question(qid=7203), time_budget=budget)
 
-        assert any("GAP_FILL_V1_CUT_FOR_BUDGET" in message for message in caplog.messages), caplog.messages
         assert any("GAP_FILL_V2_CUT_FOR_BUDGET" in message for message in caplog.messages), caplog.messages
         assert not any("GAP_FILL_SKIPPED_FOR_BUDGET" in message for message in caplog.messages), caplog.messages
         # The bundle survives the cut with the primary provider's text intact.
         assert "x" * 2000 in research
         assert "Targeted Gap-Fill" not in research
         assert "Agentic Research Findings" not in research
-        assert orchestrator.gap_fill_v1_error_count == 0
         assert orchestrator.gap_fill_v2_error_count == 0
         # The cut IS alertable, once: both passes cut on one question dedupe to a
         # single research_budget_cut_count bump — the off-fast-path counter that
@@ -621,15 +606,11 @@ class TestGapFillCutByTheResearchPhaseBudget:
                 orchestrator, "_select_research_providers", return_value=[(self._instant_provider, "native_search")]
             ),
             patch(
-                "metaculus_bot.research.targeted.run_gap_fill_pass", new_callable=AsyncMock, return_value="v1 addendum"
-            ) as v1,
-            patch(
                 "metaculus_bot.research.agentic_gap_fill.run_gap_fill_v2", new_callable=AsyncMock, return_value="v2"
             ) as v2,
         ):
             await orchestrator.run_research(make_real_binary_question(qid=7204), time_budget=budget)
 
-        v1.assert_not_called()
         v2.assert_not_called()
         skip_lines = [message for message in caplog.messages if "GAP_FILL_SKIPPED_FOR_BUDGET" in message]
         assert len(skip_lines) == 1, caplog.messages

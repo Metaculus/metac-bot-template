@@ -543,176 +543,72 @@ def mock_llm() -> GeneralLlm:
     return GeneralLlm(model="test/model", temperature=0.0)
 
 
-class TestOrchestratorBothFlags:
-    """Orchestrator-level wiring: v1 and v2 sections coexist; archive carries the trace."""
+class TestOrchestratorAgenticResearch:
+    """The agentic pass appends findings and preserves research on failure."""
 
     @pytest.mark.asyncio
-    async def test_both_sections_render_and_v2_appends_after_v1(
-        self, mock_llm: GeneralLlm, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setenv("GAP_FILL_ENABLED", "true")
+    async def test_agentic_findings_are_appended(self, mock_llm, monkeypatch):
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
-
         orch = ResearchOrchestrator(default_llm=mock_llm, summarizer_llm=mock_llm)
-        provider = AsyncMock(
-            # Long enough to clear GAP_FILL_MIN_RESEARCH_CHARS (200) so the v1 gate opens.
-            return_value="First-pass research prose long enough to pass the gap-fill min-chars gate. " * 4
-        )
-        v2_section = "## Agentic Research Findings\n\n### labor-market\n\nClaim: BLS says 4.1%."
-
+        provider = AsyncMock(return_value="First-pass research")
         with (
             patch.object(orch, "_select_research_providers", return_value=[(provider, "native_search")]),
             patch(
-                "metaculus_bot.research.targeted.run_gap_fill_pass",
-                new_callable=AsyncMock,
-                return_value="v1 gap-fill addendum text",
-            ) as v1_mock,
-            patch(
                 "metaculus_bot.research.agentic_gap_fill.run_gap_fill_v2",
                 new_callable=AsyncMock,
-                return_value=v2_section,
-            ) as v2_mock,
+                return_value="## Agentic Research Findings\n\nEvidence",
+            ) as agentic,
         ):
             research = await orch.run_research(make_real_binary_question())
-
-        v1_mock.assert_awaited_once()
-        v2_mock.assert_awaited_once()
-        assert "## Targeted Gap-Fill (second pass)" in research
+        agentic.assert_awaited_once()
+        assert "First-pass research" in research
         assert "## Agentic Research Findings" in research
-        assert research.index("## Targeted Gap-Fill (second pass)") < research.index("## Agentic Research Findings")
 
     @pytest.mark.asyncio
-    async def test_v2_flag_off_leaves_v1_path_untouched(
-        self, mock_llm: GeneralLlm, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setenv("GAP_FILL_ENABLED", "true")
+    async def test_disabled_agentic_pass_keeps_first_pass(self, mock_llm, monkeypatch):
         monkeypatch.delenv("GAP_FILL_V2_ENABLED", raising=False)
-
         orch = ResearchOrchestrator(default_llm=mock_llm, summarizer_llm=mock_llm)
-        provider = AsyncMock(
-            # Long enough to clear GAP_FILL_MIN_RESEARCH_CHARS (200) so the v1 gate opens.
-            return_value="First-pass research prose long enough to pass the gap-fill min-chars gate. " * 4
-        )
-
+        provider = AsyncMock(return_value="First-pass research")
         with (
             patch.object(orch, "_select_research_providers", return_value=[(provider, "native_search")]),
-            patch(
-                "metaculus_bot.research.targeted.run_gap_fill_pass",
-                new_callable=AsyncMock,
-                return_value="v1 gap-fill addendum text",
-            ),
-            patch(
-                "metaculus_bot.research.agentic_gap_fill.run_gap_fill_v2",
-                new_callable=AsyncMock,
-            ) as v2_mock,
+            patch("metaculus_bot.research.agentic_gap_fill.run_gap_fill_v2", new_callable=AsyncMock) as agentic,
         ):
             research = await orch.run_research(make_real_binary_question())
-
-        # The stage gates on the v2 flag before awaiting the seam, so the seam is never called when the flag is off.
-        assert v2_mock.await_count == 0
-        assert "## Targeted Gap-Fill (second pass)" in research
-        assert "## Agentic Research Findings" not in research
+        agentic.assert_not_awaited()
+        assert "First-pass research" in research
 
     @pytest.mark.asyncio
-    async def test_v2_import_error_leaves_v1_addendum_intact(
-        self, mock_llm: GeneralLlm, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A v2 module-level import failure must degrade only v2, never v1.
-
-        Regression guard for the merged-guard bug: with one shared try block, a
-        broken v2 import zeroed v1's addendum too even with the v2 flag off in
-        every other respect.
-        """
-        monkeypatch.setenv("GAP_FILL_ENABLED", "true")
+    async def test_agentic_import_failure_keeps_first_pass(self, mock_llm, monkeypatch):
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
-
-        orch = ResearchOrchestrator(default_llm=mock_llm, summarizer_llm=mock_llm)
-        provider = AsyncMock(
-            return_value="First-pass research prose long enough to pass the gap-fill min-chars gate. " * 4
-        )
-
-        # None in sys.modules makes the stage's function-level import raise ImportError, as a broken v2 tree would.
         monkeypatch.setitem(sys.modules, "metaculus_bot.research.agentic_gap_fill", None)
-
-        with (
-            patch.object(orch, "_select_research_providers", return_value=[(provider, "native_search")]),
-            patch(
-                "metaculus_bot.research.targeted.run_gap_fill_pass",
-                new_callable=AsyncMock,
-                return_value="v1 gap-fill addendum text",
-            ),
-        ):
+        orch = ResearchOrchestrator(default_llm=mock_llm, summarizer_llm=mock_llm)
+        provider = AsyncMock(return_value="First-pass research")
+        with patch.object(orch, "_select_research_providers", return_value=[(provider, "native_search")]):
             research = await orch.run_research(make_real_binary_question())
-
-        assert "## Targeted Gap-Fill (second pass)" in research
-        assert "v1 gap-fill addendum text" in research
-        assert "## Agentic Research Findings" not in research
+        assert "First-pass research" in research
+        assert orch.gap_fill_v2_error_count == 1
 
     @pytest.mark.asyncio
-    async def test_v2_runtime_error_leaves_v1_addendum_intact(
-        self, mock_llm: GeneralLlm, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setenv("GAP_FILL_ENABLED", "true")
+    async def test_agentic_runtime_failure_keeps_first_pass(self, mock_llm, monkeypatch):
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
-
         orch = ResearchOrchestrator(default_llm=mock_llm, summarizer_llm=mock_llm)
-        provider = AsyncMock(
-            return_value="First-pass research prose long enough to pass the gap-fill min-chars gate. " * 4
-        )
-
+        provider = AsyncMock(return_value="First-pass research")
         with (
             patch.object(orch, "_select_research_providers", return_value=[(provider, "native_search")]),
-            patch(
-                "metaculus_bot.research.targeted.run_gap_fill_pass",
-                new_callable=AsyncMock,
-                return_value="v1 gap-fill addendum text",
-            ),
             patch(
                 "metaculus_bot.research.agentic_gap_fill.run_gap_fill_v2",
                 new_callable=AsyncMock,
-                side_effect=RuntimeError("v2 exploded"),
+                side_effect=RuntimeError("agentic research failed"),
             ),
         ):
             research = await orch.run_research(make_real_binary_question())
-
-        assert "## Targeted Gap-Fill (second pass)" in research
-        assert "## Agentic Research Findings" not in research
-
-    @pytest.mark.asyncio
-    async def test_v1_runtime_error_leaves_v2_findings_intact(
-        self, mock_llm: GeneralLlm, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setenv("GAP_FILL_ENABLED", "true")
-        monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
-
-        orch = ResearchOrchestrator(default_llm=mock_llm, summarizer_llm=mock_llm)
-        provider = AsyncMock(
-            return_value="First-pass research prose long enough to pass the gap-fill min-chars gate. " * 4
-        )
-
-        with (
-            patch.object(orch, "_select_research_providers", return_value=[(provider, "native_search")]),
-            patch(
-                "metaculus_bot.research.targeted.run_gap_fill_pass",
-                new_callable=AsyncMock,
-                side_effect=RuntimeError("v1 exploded"),
-            ),
-            patch(
-                "metaculus_bot.research.agentic_gap_fill.run_gap_fill_v2",
-                new_callable=AsyncMock,
-                return_value="## Agentic Research Findings\n\nClaim: BLS says 4.1%.",
-            ),
-        ):
-            research = await orch.run_research(make_real_binary_question())
-
-        assert "## Targeted Gap-Fill (second pass)" not in research
-        assert "## Agentic Research Findings" in research
+        assert "First-pass research" in research
+        assert orch.gap_fill_v2_error_count == 1
 
     @pytest.mark.asyncio
     async def test_archive_payload_carries_gap_fill_v2_key(
         self, mock_llm: GeneralLlm, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.delenv("GAP_FILL_ENABLED", raising=False)
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
 
         captured: dict = {}
@@ -754,7 +650,6 @@ class TestOrchestratorBothFlags:
     async def test_archive_payload_omits_key_when_v2_off(
         self, mock_llm: GeneralLlm, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.delenv("GAP_FILL_ENABLED", raising=False)
         monkeypatch.delenv("GAP_FILL_V2_ENABLED", raising=False)
 
         captured: dict = {}
@@ -850,7 +745,6 @@ class TestGapFillV2CrashCounter:
         """Path (b) end-to-end: the REAL run_gap_fill_v2 seam crashes in tool
         construction, soft-fails to "", and its on_error callback bumps the
         orchestrator counter exactly once (no payload -> post-gather check is a no-op)."""
-        monkeypatch.delenv("GAP_FILL_ENABLED", raising=False)
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
 
         orch = ResearchOrchestrator(default_llm=mock_llm, summarizer_llm=mock_llm)
@@ -875,7 +769,6 @@ class TestGapFillV2CrashCounter:
         """Path (a): the loop ran but hit its catch-all soft-fail, stamping
         telemetry.error and returning normally. The orchestrator's post-gather
         check reads the archived telemetry error and bumps the counter."""
-        monkeypatch.delenv("GAP_FILL_ENABLED", raising=False)
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
 
         orch = ResearchOrchestrator(default_llm=mock_llm, summarizer_llm=mock_llm)
@@ -912,7 +805,6 @@ class TestGapFillV2CrashCounter:
     ) -> None:
         """Path (c): an error escaping the seam entirely (e.g. a broken import)
         is caught by _run_v2's own except, which counts it directly."""
-        monkeypatch.delenv("GAP_FILL_ENABLED", raising=False)
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
 
         orch = ResearchOrchestrator(default_llm=mock_llm, summarizer_llm=mock_llm)
@@ -935,7 +827,6 @@ class TestGapFillV2CrashCounter:
         """Negative control: a clean run that legitimately found nothing (telemetry
         error is None) must NOT bump the counter — otherwise every empty-findings
         question would falsely redden CI. This is the byte-identical-marker case."""
-        monkeypatch.delenv("GAP_FILL_ENABLED", raising=False)
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
 
         orch = ResearchOrchestrator(default_llm=mock_llm, summarizer_llm=mock_llm)
@@ -971,7 +862,6 @@ class TestGapFillV2CrashCounter:
         deadline is a genuine deadline hit, not a crash — deadline_hit=True, no
         stamped error, counter stays 0. An expected-degradation deadline must not
         redden CI (the class's 'a deadline hit must NOT [bump]' contract)."""
-        monkeypatch.delenv("GAP_FILL_ENABLED", raising=False)
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
         monkeypatch.setenv("GAP_FILL_V2_REVERT_TO_TERRA", "true")
         monkeypatch.setattr(
@@ -1005,7 +895,6 @@ class TestGapFillV2CrashCounter:
         TimeoutError, so pre-fix code stamped deadline_hit=True and never counted it.
         Post-fix: error is stamped, deadline_hit=False, and the counter bumps once
         via the orchestrator's post-gather archive-telemetry path."""
-        monkeypatch.delenv("GAP_FILL_ENABLED", raising=False)
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
         monkeypatch.setenv("GAP_FILL_V2_REVERT_TO_TERRA", "true")
         # Default wall deadline: the driver raises at once, so elapsed ~0 forces the crash classification.

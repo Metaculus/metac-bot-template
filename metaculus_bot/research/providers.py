@@ -349,8 +349,7 @@ def build_native_search_llm(
 ) -> GeneralLlm:
     """Build a GeneralLlm configured for OpenAI native web search via OpenRouter.
 
-    Shared by the native search research provider, the targeted research module, the gap-fill
-    resolver and the resolver probe (``scripts/probes/gap_fill_resolver_probe.py``). ``role`` is
+    Shared by the native search research provider and the targeted research module. ``role`` is
     the CREDIT_ROLE_SPEND line the completions book under, so the search spend lines stay
     separable in the run log.
 

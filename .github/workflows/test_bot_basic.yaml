@@ -5,7 +5,7 @@ name: Test Bot Basic (1 numeric Q smoke)
 # because numeric has the deepest type-specific pipeline and is the most likely
 # to break. Every research flag matches test_bot.yaml so this exercises the
 # whole pipeline (AskNews + native search + Gemini grounded + financial data +
-# gap-fill v1/v2 + prediction markets + resolution source + TS anchor) end-to-end
+# agentic gap-fill + prediction markets + resolution source + TS anchor) end-to-end
 # on one question, in prod mode (is_benchmarking=False → publishes to Metaculus).
 #
 # COST: ~$2.60/question at current config — a single run spends real OpenRouter /
@@ -148,12 +148,7 @@ jobs:
           # (DONATED_KEY_BLOCKED_GOOGLE_MODELS blocklist; no donated attempt, no
           # 429) pending the Metaculus BYOK fix.
           GEMINI_USE_DONATED_OPENROUTER_KEY: 'true'
-          # Second-pass gap-fill: analyzer identifies gaps in first-pass research,
-          # parallel grounded Gemini searches resolve each. Fails soft.
-          GAP_FILL_ENABLED: 'true'
-          # Agentic gap-fill v2 (bounded research loop; runs concurrently with
-          # v1 when both are on). ON since 2026-07-17 after smoke + blind driver
-          # eval + Exa confirmation; v1 stays on for an overlap window.
+          # Agentic gap-fill research.
           GAP_FILL_V2_ENABLED: 'true'
           # Prediction-market snapshot provider: Polymarket + Kalshi + Manifold.
           # Manual workflow_dispatch runs use this for end-to-end testing in prod

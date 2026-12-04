@@ -330,9 +330,7 @@ The web plugin itself runs at `NATIVE_SEARCH_CONTEXT_SIZE` (`constants.py`, curr
 which is OpenAI's `search_context_size`: it sets how much retrieved page text comes back as input
 tokens, and that text is billed. `build_native_search_llm` takes a per-call
 `search_context_size` override the same way it takes `reasoning_effort` and `verbosity`, with no
-env read behind it because production runs a single size. The one consumer of that override is
-`scripts/probes/gap_fill_resolver_probe.py`, a paid, operator-gated probe that compares the
-gap-fill resolver's answers across context sizes and models.
+env read behind it because production runs a single size. The retired gap-fill resolver probe used that override to compare context sizes and models.
 
 The forecaster-facing text goes through `_strip_utm_source`, which removes the
 `?utm_source=openai` param OpenAI native search tags onto every citation URL. It is pure tracking

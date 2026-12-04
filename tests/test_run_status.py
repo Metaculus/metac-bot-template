@@ -283,12 +283,12 @@ def test_free_text_inside_source_token_never_reaches_the_status_payload() -> Non
 
 def test_legacy_degradation_cause_has_unknown_denominator_even_with_other_unit() -> None:
     status = RunStatus()
-    status.record_research_attempt("gap_fill_v1")
-    status.record_legacy_cause("gap_fill_v1", error_type="provider_failure", affected=2)
+    status.record_research_attempt("gap_fill_v2")
+    status.record_legacy_cause("gap_fill_v2", error_type="provider_failure", affected=2)
 
     assert status.payload()["causes"] == [
         {
-            "component": "gap_fill_v1",
+            "component": "gap_fill_v2",
             "unit": "alerts",
             "affected": 2,
             "attempted": None,
@@ -301,7 +301,7 @@ def test_legacy_degradation_cause_has_unknown_denominator_even_with_other_unit()
 def test_snapshot_fills_legacy_cause_gaps_without_repeating_source_failures() -> None:
     values = {field.name: 0 for field in fields(DegradationSnapshot)}
     values.update(
-        gap_fill_v1_errors=2,
+        gap_fill_v2_errors=2,
         prediction_market_source_losses=1,
         provider_degradation=1,
         stacker_fallback_used=1,
@@ -322,7 +322,7 @@ def test_snapshot_fills_legacy_cause_gaps_without_repeating_source_failures() ->
             "http_status": None,
         },
         {
-            "component": "gap_fill_v1",
+            "component": "gap_fill_v2",
             "unit": "alerts",
             "affected": 2,
             "attempted": None,

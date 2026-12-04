@@ -2,8 +2,7 @@
 
 Keeps ``ResearchOrchestrator`` thin: this module owns prompt/tool/config
 construction and the soft-fail boundary, and the orchestrator just gathers the
-returned section. Contract mirrors v1 (``research/targeted.py``
-``run_gap_fill_pass``): never raises, returns ``""`` when disabled,
+returned section. The pass never raises and returns ``""`` when disabled,
 benchmarking, unsupported question type, or on any failure.
 
 The archive sink receives the trace; the result sink carries the per-question continuation and peer transcript.

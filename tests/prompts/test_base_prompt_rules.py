@@ -17,7 +17,6 @@ from metaculus_bot.prompts import (
     _HISTORY_DISCHARGED_RULE,
     _SOFT_CLOCK_RULE,
     binary_prompt,
-    gap_fill_analyzer_prompt,
     multiple_choice_prompt,
     numeric_prompt,
     stacking_binary_prompt,
@@ -255,22 +254,6 @@ class TestNullResultReadingClause:
         prod-disabled, so the diff stays minimal)."""
         stacked = stacking_binary_prompt(_binary_q(), research="r", base_predictions=["a1", "a2"])
         assert "Read a null search result" not in stacked
-
-    def test_gap_fill_analyzer_carries_the_auditor_version(self) -> None:
-        """Auditor phrasing, not forecaster phrasing: the analyzer must not bank a
-        first-pass "found nothing" as an established negative, and must point the
-        gap at the authoritative place that would hold the record."""
-        prompt = gap_fill_analyzer_prompt(
-            "Will the permit be granted?",
-            "Resolves YES if the regulator lists the permit.",
-            "See the regulator's public register.",
-            "First pass: no authoritative public record found.",
-            is_benchmarking=False,
-        )
-        lowered = " ".join(prompt.lower().split())
-        assert "null results are search outcomes" in lowered
-        assert "not as an established negative fact" in lowered
-        assert "name that source in the search query" in lowered
 
 
 class TestOutsideViewRubricRules:

@@ -381,11 +381,6 @@ class RunStatus:
             error_type="aggregation_failure",
         )
         self._record_snapshot_cause(
-            snapshot.gap_fill_v1_errors,
-            component="gap_fill_v1",
-            error_type="provider_failure",
-        )
-        self._record_snapshot_cause(
             snapshot.gap_fill_v2_errors,
             component="gap_fill_v2",
             error_type="provider_failure",

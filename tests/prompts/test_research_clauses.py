@@ -11,6 +11,7 @@ from typing import ClassVar
 
 import pytest
 
+from metaculus_bot import prompts
 from metaculus_bot.prompts import (
     _OUTSIDE_VENUE_MARKET_ODDS_BULLET,
     _SEARCH_LINK_CITATION_CLAUSE,
@@ -19,8 +20,6 @@ from metaculus_bot.prompts import (
     MARKET_SNAPSHOT_SECTION_HEADER,
     TS_ANCHOR_SECTION_HEADER,
     binary_prompt,
-    gap_fill_analyzer_prompt,
-    gap_fill_search_prompt,
     multiple_choice_prompt,
     numeric_prompt,
     stacking_binary_prompt,
@@ -33,11 +32,17 @@ from metaculus_bot.research.section_format import PROVIDER_SECTION_HEADERS
 from tests.prompt_builders import (
     _RESEARCH_WITH_MARKETS,
     _binary_q,
-    _flat,
     _mc_q,
     _numeric_q,
     _summarizer_prompt,
 )
+
+
+class TestRetiredGapFillPrompts:
+    def test_analyzer_resolver_and_section_header_are_absent(self) -> None:
+        assert not hasattr(prompts, "gap_fill_analyzer_prompt")
+        assert not hasattr(prompts, "gap_fill_search_prompt")
+        assert not hasattr(prompts, "GAP_FILL_V1_SECTION_HEADER")
 
 
 class TestDriverSystemPromptSourceAttribution:
@@ -57,213 +62,6 @@ class TestDriverSystemPromptSourceAttribution:
         assert "delivered image_id, its exact source or final URL, and visual_observation" in collapsed
         assert "label numerical readings as transcribed or estimated" in collapsed
         assert "delivery proves which source pixels you saw, not that your interpretation is correct" in collapsed
-
-
-class TestGapFillAnalyzerPrompt:
-    """Covers the benchmarking carve-out in the analyzer prompt."""
-
-    def test_benchmarking_true_includes_warning_and_bans_prediction_markets(self) -> None:
-        """When benchmarking, the prompt must BOTH mark itself as benchmarking AND ban prediction markets."""
-        result = gap_fill_analyzer_prompt(
-            question_text="Will X happen?",
-            resolution_criteria="resolves YES if X",
-            fine_print="see bls.gov",
-            first_pass_research="some research",
-            is_benchmarking=True,
-        )
-
-        lowered = result.lower()
-        # The benchmarking marker must be present so downstream reviewers can grep for it.
-        assert "benchmarking run" in lowered
-        # Both halves matter: the DO NOT directive and its attachment to "prediction market".
-        assert "do not flag prediction-market" in lowered or "do not request searches for prediction markets" in lowered
-        # Data-leakage framing must be present so the model understands *why*.
-        assert "data leakage" in lowered
-
-    def test_benchmarking_false_has_no_warning(self) -> None:
-        """Without benchmarking, there must be no benchmarking marker or prediction-market ban."""
-        result = gap_fill_analyzer_prompt(
-            question_text="Will X happen?",
-            resolution_criteria="resolves YES if X",
-            fine_print="see bls.gov",
-            first_pass_research="some research",
-            is_benchmarking=False,
-        )
-
-        lowered = result.lower()
-        assert "benchmarking run" not in lowered
-        # Neither the DO-NOT directive nor the leakage framing should leak in.
-        assert "data leakage" not in lowered
-        assert "prediction-market" not in lowered
-        assert "prediction markets" not in lowered
-
-    def test_threads_question_and_resolution_criteria(self) -> None:
-        """Sanity: the question text, resolution criteria, and fine print all appear in the prompt."""
-        result = gap_fill_analyzer_prompt(
-            question_text="Will BTC exceed $200k by 2027?",
-            resolution_criteria="Resolves YES if BTC USD > 200k on Jan 1 2027.",
-            fine_print="Data source: Coinbase Pro BTC-USD.",
-            first_pass_research="first-pass text",
-            is_benchmarking=False,
-        )
-
-        assert "Will BTC exceed $200k by 2027?" in result
-        assert "Resolves YES if BTC USD > 200k on Jan 1 2027." in result
-        assert "Data source: Coinbase Pro BTC-USD." in result
-        assert "first-pass text" in result
-
-    def test_none_resolution_and_fine_print_render_as_placeholder(self) -> None:
-        """Optional fields default to "(none provided)" rather than crashing."""
-        result = gap_fill_analyzer_prompt(
-            question_text="Question?",
-            resolution_criteria=None,
-            fine_print=None,
-            first_pass_research="x",
-            is_benchmarking=False,
-        )
-
-        assert "(none provided)" in result
-
-
-class TestGapFillSearchPrompt:
-    """The benchmarking carve-out in the per-gap search prompt, and the criteria slot the resolver reads."""
-
-    # q44267 as the API served it: the title names the zone, the criteria pin the zone-entry SUBSET.
-    _Q44267_TITLE = (
-        "What will be the highest daily number of PLA aircraft tracked by Taiwan's Ministry of National "
-        "Defense in Taiwan's air-defense identification zone (ADIZ) in July-August 2026?"
-    )
-    _Q44267_CRITERIA = (
-        "This question resolves as the highest number of PLA aircraft accused by Taiwan's Ministry of "
-        "National Defense (MND) of having been detected in Taiwan's de facto ADIZ for any date after "
-        "June 30, 2026 and before September 1, 2026, as reported by the MND at its "
-        "[Regional Dynamic List ](https://www.mnd.gov.tw/news/plaactlist)portal.&#x20;"
-    )
-    _Q44267_FINE_PRINT = (
-        "This question's information (resolution criteria, fine print, background info, etc) is synced "
-        "with an [original identical question](https://www.metaculus.com/questions/44245) which opened on "
-        "2026-06-26 20:00:00. This question will resolve based on the resolution criteria and fine print "
-        "of the linked original question. However, if this question would resolve differently than the "
-        "original question, then this question will be annulled. Additionally, if the original question's "
-        "resolution could have been known before this question opened, then this question will be annulled."
-    )
-    _Q44267_GAP = (
-        "Clarify whether the question resolves on total PLA aircraft detected around Taiwan in each MND "
-        "daily report or only the subset that crossed the median line or entered ADIZ sectors"
-    )
-
-    def test_benchmarking_true_includes_warning_and_bans_prediction_markets(self) -> None:
-        """The per-gap search prompt also needs the benchmarking carve-out."""
-        result = gap_fill_search_prompt(
-            gap="What was the 2025 GDP?",
-            search_query="US 2025 GDP BEA",
-            question_text="Will GDP exceed 30T?",
-            resolution_criteria="rc",
-            fine_print="fp",
-            is_benchmarking=True,
-        )
-
-        lowered = result.lower()
-        assert "benchmarking run" in lowered
-        # The search-side carve-out text uses slightly different wording than the analyzer.
-        assert "do not search for or include" in lowered
-        assert "prediction-market" in lowered or "prediction market" in lowered
-        assert "data leakage" in lowered
-
-    def test_benchmarking_false_has_no_warning(self) -> None:
-        """Without benchmarking, no benchmarking marker or prediction-market ban."""
-        result = gap_fill_search_prompt(
-            gap="What was the 2025 GDP?",
-            search_query="US 2025 GDP BEA",
-            question_text="Will GDP exceed 30T?",
-            resolution_criteria="rc",
-            fine_print="fp",
-            is_benchmarking=False,
-        )
-
-        lowered = result.lower()
-        assert "benchmarking run" not in lowered
-        assert "data leakage" not in lowered
-        assert "prediction-market" not in lowered
-        assert "prediction market" not in lowered
-
-    def test_threads_gap_and_question(self) -> None:
-        """Sanity: gap text, search query, and question text all appear in the prompt."""
-        result = gap_fill_search_prompt(
-            gap="Was the treaty signed?",
-            search_query="treaty signing Sept 2026",
-            question_text="Will the treaty be in force by 2027?",
-            resolution_criteria="rc",
-            fine_print="fp",
-            is_benchmarking=False,
-        )
-
-        assert "Was the treaty signed?" in result
-        assert "treaty signing Sept 2026" in result
-        assert "Will the treaty be in force by 2027?" in result
-
-    def test_renders_the_resolution_criteria_and_fine_print_after_the_title(self) -> None:
-        """The resolver reads what the question resolves on, labelled so the criteria outrank the
-        title and any sister question it finds, and placed before the search instruction."""
-        result = gap_fill_search_prompt(
-            gap="Which of the two published figures resolves the question?",
-            search_query="official count definition",
-            question_text="Will the count exceed 40?",
-            resolution_criteria="Resolves YES if the official count exceeds 40.",
-            fine_print="Counts from the June revision are used.",
-        )
-
-        assert (
-            "Resolution criteria (what the question actually resolves on):\n"
-            "Resolves YES if the official count exceeds 40." in result
-        )
-        assert "Fine print:\nCounts from the June revision are used." in result
-        assert (
-            result.index("Will the count exceed 40?")
-            < result.index("Resolution criteria (what the question actually resolves on):")
-            < result.index("Fine print:")
-            < result.index("Search the web for CURRENT, AUTHORITATIVE evidence")
-        )
-
-    @pytest.mark.parametrize("fine_print", ["", "   ", None])
-    def test_omits_the_fine_print_line_when_there_is_none(self, fine_print: str | None) -> None:
-        result = gap_fill_search_prompt(
-            gap="g",
-            search_query="q",
-            question_text="Will X happen?",
-            resolution_criteria="Resolves YES if X.",
-            fine_print=fine_print,
-        )
-
-        assert "Fine print" not in result
-        assert "Resolution criteria (what the question actually resolves on):\nResolves YES if X." in result
-
-    def test_missing_criteria_render_the_analyzer_placeholder(self) -> None:
-        """Same ``(none provided)`` label as ``gap_fill_analyzer_prompt``, so a question with no criteria
-        reads the same in both gap-fill prompts."""
-        result = gap_fill_search_prompt(
-            gap="g", search_query="q", question_text="Will X happen?", resolution_criteria=None, fine_print=None
-        )
-
-        assert "Resolution criteria (what the question actually resolves on):\n(none provided)" in result
-
-    def test_q44267_criteria_put_the_adiz_subset_in_front_of_the_resolver(self) -> None:
-        """Regression pin on the 2026-09-09 round's worst miss (q44267, -95.66 spot peer): the resolver was
-        asked which of two figures in a Ministry of National Defense daily report resolved the question,
-        saw only the title, and ruled for the headline sortie count from a sister question's wording.
-        The criteria name the zone-entry subset; they now sit in the prompt."""
-        result = gap_fill_search_prompt(
-            gap=self._Q44267_GAP,
-            search_query="Taiwan MND PLA aircraft daily report ADIZ median line subset definition",
-            question_text=self._Q44267_TITLE,
-            resolution_criteria=self._Q44267_CRITERIA,
-            fine_print=self._Q44267_FINE_PRINT,
-        )
-
-        assert "detected in Taiwan's de facto ADIZ" in result
-        assert "Regional Dynamic List" in result
-        assert "Fine print:\nThis question's information" in result
-        assert result.index(self._Q44267_GAP) < result.index("detected in Taiwan's de facto ADIZ")
 
 
 class TestTsAnchorClause:
@@ -363,7 +161,7 @@ class TestWebResearchPromptPrimarySources:
     sources (government stats, SEC filings, official docs, scientific
     registries, central banks) — the pattern observed in Preseen-Atlas's
     winning spring-AIB-2026 comments. Matches the primary-source hints
-    already present in targeted_search_prompt and gap_fill_search_prompt."""
+    already present in targeted_search_prompt."""
 
     # At least 3 of the 4, so the prompt's domain list can evolve without a rename breaking this.
     _EXAMPLE_DOMAINS = (".gov", "sec.gov", "docs.", "who.int")
@@ -623,156 +421,6 @@ class TestPredictionMarketFraming:
             assert venue not in bench, f"{venue} leaked into a benchmarking prompt"
 
 
-class TestPresentTenseInstrumentGaps:
-    """The Nebraska/Texas natural experiment (44554 miss vs 44556 control — same
-    template, same day, same roster): Texas's gap-fill asked what the polling
-    tracker reads NOW and got a live value; Nebraska asked what the tracker would
-    display on the resolution date and got "August 31, 2026 has not occurred".
-    Scoped to questions resolving off a live data source."""
-
-    def _analyzer(self) -> str:
-        return gap_fill_analyzer_prompt(
-            "Will the challenger lead the polling average on 2026-08-31?",
-            "Resolves YES if the tracker's average shows the challenger ahead.",
-            "The tracker is RaceToTheWH.",
-            "First pass: no current average retrieved.",
-            is_benchmarking=False,
-        )
-
-    def test_analyzer_requires_gaps_answerable_from_todays_sources(self) -> None:
-        lowered = " ".join(self._analyzer().lower().split())
-        assert "answerable from sources that exist today" in lowered
-        # The live-data-source scope, named by instrument kind.
-        assert "tracker, index" in lowered
-        assert "dashboard" in lowered
-
-    def test_analyzer_requires_one_present_tense_current_value_gap(self) -> None:
-        lowered = " ".join(self._analyzer().lower().split())
-        assert "at least one gap must ask what that source reads now" in lowered
-        assert "present tense" in lowered
-
-    def test_analyzer_forbids_future_dated_gaps(self) -> None:
-        lowered = " ".join(self._analyzer().lower().split())
-        assert "never phrase a gap as that source's value on the resolution date" in lowered
-        assert "rewrite it as the present-tense observable or drop it" in lowered
-
-    def test_analyzer_does_not_spend_a_slot_on_a_reading_the_briefing_already_dates(self) -> None:
-        """The present-tense rule says what the resolver has to come back WITH, not that the
-        slot must be spent regardless. On a question whose first pass already reports the
-        source's current dated reading, re-asking buys a value the briefing holds, and this
-        pass is roughly 44% of research spend. The carve-out also keeps the block from
-        fighting the prompt's own "DO NOT invent gaps" discipline."""
-        lowered = " ".join(self._analyzer().lower().split())
-        assert "already states the source's current reading with its as-of date counts as answered" in lowered
-        assert "spend the slot on something the briefing lacks" in lowered
-        # The two conditions that still earn a verify-style gap, in one clause.
-        assert "re-ask only if the stated reading is undated or older than the source's own update cadence" in lowered
-
-    def test_analyzer_states_the_present_tense_mandate_with_its_reason(self) -> None:
-        lowered = " ".join(self._analyzer().lower().split())
-        assert "the current reading is the single fact that most often decides these questions" in lowered
-
-
-class TestGapFillAnalyzerSlotDiscipline:
-    """The analyzer fills every slot whatever it is told: since 2026-07-17 it fills every slot
-    on about half of questions and lists three or more gaps on 96% (an earlier "55-77% at the
-    cap" figure matched no cap-aware reading of the archive), so the old "Most questions have 0-2
-    real gaps; a few have 3-5" was behaviourally dead and "3-5" was stale against
-    GAP_FILL_MAX_GAPS = 4. What earns its place is the discipline with its reason (each gap
-    is a paid search) and the ordering contract the cap relies on (order is the ranking, no
-    rank fields). Receipt: scratch/prompt_bloat_audit_2026-09-02.md section 8."""
-
-    def _analyzer(self) -> str:
-        return gap_fill_analyzer_prompt(
-            "Will X happen?",
-            "Resolves YES if X.",
-            "fp",
-            "First pass.",
-            is_benchmarking=False,
-            max_gaps=4,
-        )
-
-    def test_gap_counts_are_gone_and_the_discipline_keeps_its_reason(self) -> None:
-        flat = " ".join(self._analyzer().lower().split())
-        assert "most questions have 0-2" not in flat
-        assert "a few have 3-5" not in flat
-        assert "be thorough but selective" not in flat
-        assert "do not invent gaps for completeness" in flat
-        assert "each gap is a paid search" in flat
-
-    def test_ordering_contract_is_two_sentences(self) -> None:
-        flat = " ".join(self._analyzer().lower().split())
-        assert "order the gaps most forecast-moving first" in flat
-        assert "the list order is the ranking" in flat
-        assert "do not add rank fields or scores" in flat
-        assert "compare the candidate gaps against each other" not in flat
-        assert "order the gaps by decision-relevance" not in flat
-
-
-class TestLastRealApplicationClause:
-    """qid 45215: the question turned on how an electoral threshold cashed out at the
-    last real election, a training-data fact no research bundle held and no gap asked
-    for. Analyzer-only — it directs a search slot, which a forecaster prompt cannot.
-
-    It shipped as a standalone block whose "one gap MUST ask" mandate pre-committed a paid
-    slot; since the analyzer fills every slot regardless, a mandate does not add spend, it
-    DISPLACES other gaps, and a second mandate beside ANSWERABLE NOW's pre-committed half
-    the slots on a question with both a live instrument and an institutional rule. The gap
-    type is right, so it now lives as a candidate clause inside gap type 6 (base rate /
-    reference class), where the analyzer weighs it against the other gap types."""
-
-    def _analyzer(self) -> str:
-        return gap_fill_analyzer_prompt(
-            "Will party X clear the electoral threshold?",
-            "Resolves YES if the commission seats party X.",
-            "Threshold is 5% nationally.",
-            "First pass: polling summary only.",
-            is_benchmarking=False,
-        )
-
-    def test_last_real_application_is_a_candidate_inside_gap_type_six(self) -> None:
-        flat = _flat(self._analyzer())
-        assert "how that rule actually applied at its most recent real application" in flat
-        assert "as a realized count or outcome" in flat
-        assert "an electoral threshold, a quota, an allocation formula, a cut-off score" in flat
-        # Inside type 6, between the base-rate item and the expert-opinion item.
-        type_six_at = flat.index("6. missing base rate / reference class")
-        type_seven_at = flat.index("7. missing expert opinion")
-        assert type_six_at < flat.index("most recent real application") < type_seven_at
-
-    def test_clause_separates_the_institution_rule_from_the_question_threshold(self) -> None:
-        """The gap is about how the BODY applies its own rule, not a restatement of the
-        question's resolution threshold, which the analyzer already has in front of it."""
-        flat = _flat(self._analyzer())
-        assert "a different fact from the question's own resolution threshold" in flat
-
-    def test_the_clause_keeps_its_scope_limiter(self) -> None:
-        """The condition is what stops the clause fighting the same prompt's "DO NOT invent
-        gaps" discipline: it earns a paid slot only where a discontinuous institutional rule is
-        actually in play. Without this pin a reword could keep the examples and the realized-count
-        wording, drop the condition, and stay green while the clause started firing on every
-        question with a number in it."""
-        flat = _flat(self._analyzer())
-        assert "where the question resolves through an institutional rule" in flat
-
-    def test_the_standalone_mandate_is_gone(self) -> None:
-        prompt = self._analyzer()
-        assert "LAST REAL APPLICATION OF THE RULE" not in prompt
-        flat = " ".join(prompt.lower().split())
-        assert "one gap must ask how that rule" not in flat
-        # ANSWERABLE NOW keeps the one slot mandate the prompt still carries.
-        assert flat.count("must ask") == 1
-
-    def test_forecaster_prompts_do_not_carry_the_gap_clause(self) -> None:
-        """Scope guard: this one is an instruction to the gap AUDITOR."""
-        for prompt in (
-            binary_prompt(_binary_q(), research="r"),
-            multiple_choice_prompt(_mc_q(), research="r"),
-            numeric_prompt(_numeric_q(), research="r", lower_bound_message="lbm", upper_bound_message="ubm"),
-        ):
-            assert "most recent real application" not in prompt
-
-
 class TestResearchPromptsCarryMcOptions:
     """Every research-side prompt that shows the question must show an MC ballot with it.
 
@@ -793,16 +441,6 @@ class TestResearchPromptsCarryMcOptions:
 
     def test_summarizer_prompt_names_the_ballot(self) -> None:
         assert self._LINE in _summarizer_prompt(options=self._BALLOT)
-
-    def test_gap_fill_analyzer_prompt_names_the_ballot(self) -> None:
-        prompt = gap_fill_analyzer_prompt(
-            question_text="Who wins?",
-            resolution_criteria="rc",
-            fine_print="fp",
-            first_pass_research="research",
-            options=self._BALLOT,
-        )
-        assert self._LINE in prompt
 
     @pytest.mark.parametrize("options", [None, [], ()])
     def test_non_mc_questions_carry_no_options_line(self, options) -> None:
@@ -990,71 +628,6 @@ class TestAskNewsSummarizerPrompt:
         assert "organize by recency and relevance to the question" in collapsed
         # The old input-mirroring instruction it replaced must be gone.
         assert "Maintains the section structure" not in collapsed
-
-
-class TestGapFillAnalyzerGradeFields:
-    """The grade-based lean-out of gap-fill v1 (operator ruling, 2026-09-09). Three structured fields
-    beside each gap make the prompt's own discipline rules checkable by code: ``answerable_now`` for the
-    ANSWERABLE NOW rule (future-dated asks were 18% of gaps and a third of gap-one slots),
-    ``already_in_first_pass`` for its dated-reading carve-out (47% of the forced current-reading gaps
-    re-bought a reading the briefing held), and ``same_need_as`` for paraphrase repeats (one question in
-    three). ``research/targeted.py`` ``triage_gaps`` drops a failing gap before its resolver call; a
-    positional cap was rejected because it dropped the useful gap on 4 of 6 traced questions. Receipt:
-    scratch/cost_pass_2026-09-09/v1_gap_redundancy/REDUNDANCY.md."""
-
-    def _analyzer(self) -> str:
-        return gap_fill_analyzer_prompt(
-            "Will the tracker read above 50 on 2026-09-30?",
-            "Resolves YES if the tracker's published reading exceeds 50.",
-            "The tracker is updated weekly.",
-            "First pass: the tracker read 48 as of 2026-09-02.",
-            is_benchmarking=False,
-            max_gaps=4,
-        )
-
-    def test_schema_carries_the_three_grade_fields(self) -> None:
-        flat = _flat(self._analyzer())
-        schema_at = flat.index('{"gaps": [')
-        for field in ('"answerable_now":', '"already_in_first_pass":', '"same_need_as":'):
-            assert flat.index(field) > schema_at, field
-        # The three grades keep the analyzer's own ordering rule intact: still no rank fields.
-        assert "do not add rank fields or scores" in flat
-
-    def test_grade_rule_states_that_code_reads_the_grades_and_why(self) -> None:
-        flat = _flat(self._analyzer())
-        assert "grade every gap" in flat
-        assert "code reads them and drops a failing gap before its search is paid for" in flat
-
-    def test_answerable_now_needs_no_reference_date(self) -> None:
-        """The prompt carries no run date (only the bare year in gap type 8, which offline replay
-        rewrites), so the grade is defined by whether the observation exists yet, not by a date."""
-        flat = _flat(self._analyzer())
-        assert (
-            "answerable_now is false when the gap can only be answered by an observation not yet made "
-            "or a result not yet published" in flat
-        )
-
-    def test_already_in_first_pass_requires_the_dated_value(self) -> None:
-        flat = _flat(self._analyzer())
-        assert (
-            "already_in_first_pass is true when the first-pass research already states the value or fact with its date"
-            in flat
-        )
-
-    def test_same_need_as_is_a_one_based_position_of_an_earlier_gap_else_null(self) -> None:
-        flat = _flat(self._analyzer())
-        assert "same_need_as is the position (1 = the first gap) of an earlier gap in this list" in flat
-        assert "the same fact from the same source would answer, else null" in flat
-
-    def test_same_need_as_names_the_two_commonest_repeat_shapes(self) -> None:
-        """The archive's paraphrase pairs are the dashboard and its monthly summary, and official versus
-        preliminary results (45088, 44880); naming them is what makes the field fire on the real repeats."""
-        flat = _flat(self._analyzer())
-        assert "a dashboard and its monthly summary, or official and preliminary results, are one need" in flat
-
-    def test_grade_rule_sits_beside_the_schema_it_defines(self) -> None:
-        flat = _flat(self._analyzer())
-        assert flat.index("null results are search outcomes") < flat.index("grade every gap") < flat.index('{"gaps": [')
 
 
 class TestWebResearchPromptCarriesCriteria:

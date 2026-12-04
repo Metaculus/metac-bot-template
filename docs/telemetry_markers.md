@@ -74,8 +74,8 @@ incidents behind the design.
 | `TIME_BUDGET_FAST_PATH` | `forecaster.py` | Per-question WARN when the close-derived budget dropped the optional research stages. |
 | `WALLCLOCK_ABORT` | `forecaster.py:_gather_predictions_with_wall_clock` | Per-question WARN when the close-derived budget ran out with forecasters still running. |
 | `RESEARCH_PHASE_DEADLINE` | `research/provider_fanout.py:await_providers_within_deadline` | Research-phase deadline WARN. |
-| `GAP_FILL_SKIPPED_FOR_BUDGET` | `research/gap_fill_stages.py` | Per-question gap-fill skip when both passes were dropped up front. |
-| `GAP_FILL_CUT_FOR_BUDGET` (matches `GAP_FILL_V1_CUT_FOR_BUDGET` / `GAP_FILL_V2_CUT_FOR_BUDGET`) | `research/gap_fill_stages.py` | Per-question mid-phase gap-fill cut. |
+| `GAP_FILL_SKIPPED_FOR_BUDGET` | `research/gap_fill_stages.py` | Per-question skip when agentic research is dropped up front. |
+| `GAP_FILL_CUT_FOR_BUDGET` (matches `GAP_FILL_V1_CUT_FOR_BUDGET` / `GAP_FILL_V2_CUT_FOR_BUDGET`) | `research/gap_fill_stages.py` | Per-question mid-phase gap-fill cut; V1 is historical. |
 | `PAID_PERSONAL_KEY_FALLBACK` (matches the log line `PAID PERSONAL-KEY FALLBACK`) | `fallback_openrouter.py:record_donated_key_fallback` | Per-call donated-to-personal key fallback WARN. |
 | `RUN_STATUS_JSON` | `run_status.py:write_run_status_from_environment` | Exact safe structured status JSON for source, model, and publication evidence. |
 | `RUN_ALERTABLE_SUMMARY` (matches the log line `Run completed ... with N alertable ...`) | `cli.py` | The end-of-run alertable breakdown, emitted on every path. |
@@ -88,11 +88,11 @@ incidents behind the design.
 | `GEMINI_UNSUPPORTED_ATTRIBUTION` | `research/gemini_search.py:_check_attributions` | The embellishment channel, per response. |
 | `GEMINI_USAGE` | `research/gemini_search.py`, `research/agentic/tool_backends.py`, `research/resolution_source.py` | Per-call google-genai token and grounded-query accounting for all three Gemini surfaces. |
 | `AGENTIC_DOCUMENT_UNGROUNDED_SUPPRESSED` | `research/agentic/tools.py:read_document` | The `read_document` twin of `GEMINI_UNGROUNDED_SUPPRESSED`. |
-| `GAP_FILL_ANALYZER_FAILED` | `research/targeted.py:run_gap_fill_pass` | Gap-fill v1's analyzer died. |
-| `GAP_FILL_V1_SEARCH_FAILED` | `research/targeted.py:run_gap_fill_pass` | Per-gap: one gap-fill v1 search died, with its error type and HTTP status. |
+| `GAP_FILL_ANALYZER_FAILED` | Historical, no longer emitted | Gap-fill v1's analyzer died. |
+| `GAP_FILL_V1_SEARCH_FAILED` | Historical, no longer emitted | Per-gap: one gap-fill v1 search died, with its error type and HTTP status. |
 | `RESEARCH_PROVIDER_FAILED` | `research/orchestrator.py:_failed_provider_result` | Per-provider: a research provider raised and was marked `errored`, with its error type and HTTP status. |
 | `LLM_RETRY` | `llm_retry.py:invoke_with_transient_retry` | Per-retry WARN: an LLM call failed and is being retried, with its error type, HTTP status and elapsed time. |
-| `GAP_FILL_V1_TRIAGE` | `research/targeted.py:run_gap_fill_pass` | Per-question gap-fill v1 triage: how many gaps the analyzer listed, how many the resolver searched, and the count dropped per reason before any spend. |
+| `GAP_FILL_V1_TRIAGE` | Historical, no longer emitted | Per-question gap-fill v1 triage: how many gaps the analyzer listed, how many the resolver searched, and the count dropped per reason before any spend. |
 | `CREDIT_BALANCE` / `CREDIT_SPEND` / `CREDIT_ROLE_SPEND` / `CREDIT_FLOOR_BREACH` | `credit_telemetry.py` | OpenRouter credit balance, spend, per-role spend, and floor-breach markers. |
 | `CREDIT_RUN_SUMMARY` | `credit_telemetry.py:log_run_summary` | Per-run, on every path: the role ledger folded to dollars per question, by key, with the run's token totals and largest prompt. |
 | `PROMPT_SIZE_ALERT` | `credit_telemetry.py:_alert_on_oversized_prompt` | Per-call WARN: one LLM call's prompt exceeded `PROMPT_TOKENS_ALERT_THRESHOLD`. |
@@ -258,6 +258,8 @@ under the one-marker-per-line `break`. `qid_kind` is `post_id`.
 
 ### GHOST_FORECAST_V1
 
+Historical: the v1 ghost was removed and no longer emits this marker.
+
 `metaculus_bot/research/agentic/loop.py:run_ghost_v1`, issued by `research/gap_fill_stages.py` after
 both gap-fill passes have landed. Since 2026-09-09 the driver is asked a second private forecast whose
 brief is the plain ghost's plus gap-fill v1's section (`## Targeted Gap-Fill (second pass)`), sent on
@@ -273,6 +275,8 @@ mechanism, so `qid_kind` is `post_id`. The token cannot collide with `GHOST_FORE
 requires the colon right after `GHOST_FORECAST`) or with `GHOST_FORECAST_JSON:`.
 
 ### GHOST_FORECAST_V1_JSON
+
+Historical: the v1 ghost was removed and no longer emits this marker.
 
 The v1 ghost's full-fidelity companion, `GHOST_FORECAST_JSON`'s shape under the `_V1` token, same
 emitter; suppressed when no structured block parsed. Together with `GHOST_FORECAST_JSON` from the same
@@ -971,10 +975,9 @@ One deliberate delta from the old spec: a key absent from an era's line is now a
 record rather than explicitly None; read `record.get(key)` and treat both as "this era didn't
 emit it", never as a measured zero.
 
-`gap_fill_v1_errors` counts analyzer, schema and resolver failures reported by the v1 gap-fill
-pass. A valid empty analysis and gaps dropped by legitimate triage grades leave it at zero; the
-counter is separate from `gap_fill_v2_errors` so a v1 failure remains attributable. Both are
-alertable and the forecast still publishes before the CLI exits non-zero.
+The historical `gap_fill_v1_errors` counted analyzer, schema and resolver failures reported by the v1 gap-fill
+pass. It is no longer emitted. A valid empty analysis and gaps dropped by legitimate triage grades left it at zero;
+the separate `gap_fill_v2_errors` counter remains alertable.
 
 `tests/test_degradation_counters.py` pins the shape of this line, and three of its pins are worth
 knowing before you edit either side. It drives fifteen of the alertable terms with a distinct power
@@ -1144,7 +1147,7 @@ attribution lives.
 
 ### GAP_FILL_SKIPPED_FOR_BUDGET
 
-Per-question gap-fill skip (`research/gap_fill_stages.py`): both passes dropped up front, either
+Per-question gap-fill skip (`research/gap_fill_stages.py`): agentic research dropped up front, either
 on the fast path or because the research phase had no budget left. `research_phase_remaining` is
 "n/a" (fast path, never computed) or "NNNs". `qid_kind` is `question_id` (the orchestrator logs
 `question.id_of_question`).
@@ -1155,7 +1158,7 @@ Per-question mid-phase gap-fill cut (`research/gap_fill_stages.py`): the pass st
 cancelled at the research-phase deadline, the one budget event recoverable from nothing else once
 GHA logs expire (the up-front skip above and the fast path both have their own records).
 `gap_fill_pass` is `V1` or `V2` (the spec matches both `GAP_FILL_V1_CUT_FOR_BUDGET` and
-`GAP_FILL_V2_CUT_FOR_BUDGET`). `qid_kind` is `question_id` (the orchestrator logs
+`GAP_FILL_V2_CUT_FOR_BUDGET`); V1 is historical. `qid_kind` is `question_id` (the orchestrator logs
 `question.id_of_question`).
 
 ### PAID_PERSONAL_KEY_FALLBACK
@@ -1358,6 +1361,8 @@ holds parses byte-identically.
 
 ### GAP_FILL_ANALYZER_FAILED
 
+Historical: gap-fill v1 was removed and no longer emits this marker.
+
 Gap-fill v1's analyzer (`research/targeted.py:run_gap_fill_pass`) died, which gates the whole
 pass: the addendum is silently `""` and the run looks identical to a question that legitimately
 had no gaps. Gap-fill isn't one of the orchestrator's `_run_one` providers, so it has no
@@ -1369,6 +1374,8 @@ LLM provider reported (`llm_retry.llm_error_fields`), or `None` outside the LLM 
 the group is optional so older lines still parse, with `status` read as `None`.
 
 ### GAP_FILL_V1_SEARCH_FAILED
+
+Historical: gap-fill v1 was removed and no longer emits this marker.
 
 Per-gap WARN (`research/targeted.py:run_gap_fill_pass`, added 2026-10-01) when one of gap-fill
 v1's searches raised. It replaced the unparsed `GapFill: gap #N search failed (Type): msg` line.
@@ -1404,6 +1411,8 @@ record of the provider blip it absorbed. The final failed attempt does not emit 
 call site's own failure marker records it. No question ref, so `qid_kind` is None.
 
 ### GAP_FILL_V1_TRIAGE
+
+Historical: gap-fill v1 was removed and no longer emits this marker.
 
 Per-question gap-fill v1 triage (`research/targeted.py:run_gap_fill_pass`, added 2026-09-09), emitted
 once for every question whose analyzer answered, so `listed=0` is "the analyzer answered and produced

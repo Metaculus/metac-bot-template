@@ -551,26 +551,6 @@ GEMINI_SEARCH_HTTP_ATTEMPTS: int = 2
 GAP_FILL_V2_READER_THINKING_LEVEL: str = "low"
 GAP_FILL_V2_READER_HTTP_ATTEMPTS: int = 2
 
-# --- Second-pass gap-fill ---
-
-# Analyzer then parallel resolvers, failing soft to first-pass research alone.
-GAP_FILL_ENABLED_ENV: str = "GAP_FILL_ENABLED"
-# Non-grounded decomposition under a tight wall. terra->sol (GPT-6, no Terra successor) 2026-09-22.
-# gpt-6-sol -> gpt-6.1-sol 2026-09-29; request settings unchanged.
-# Receipt: docs/constants.md "GAP_FILL_ANALYZER_MODEL".
-GAP_FILL_ANALYZER_MODEL: str = "openrouter/openai/gpt-6.1-sol"
-# 5 -> 4 on 2026-07-20; do NOT go below 4. Receipt: docs/constants.md "GAP_FILL_MAX_GAPS".
-GAP_FILL_MAX_GAPS: int = 4
-GAP_FILL_ANALYZER_TIMEOUT: int = 120  # tight, so a hung analyzer cannot hold a research slot
-# Headroom over the request timeout. Receipt: docs/constants.md "GAP_FILL_ANALYZER_WALL_TIMEOUT".
-GAP_FILL_ANALYZER_WALL_TIMEOUT: int = 135
-GAP_FILL_MIN_RESEARCH_CHARS: int = 200  # under this every provider likely soft-failed
-# Moved off grounded Gemini 2026-06-25; sol->terra 2026-07-20; terra->sol (GPT-6, no Terra successor)
-# 2026-09-22; gpt-6-sol -> gpt-6.1-sol 2026-09-29; sol -> gpt-6.1-terra 2026-10-26.
-# Receipt: docs/constants.md "GAP_FILL_RESOLVER_MODEL".
-GAP_FILL_RESOLVER_MODEL: str = "openai/gpt-6.1-terra"
-GAP_FILL_RESOLVER_REASONING_EFFORT: str = "low"
-
 # --- Agentic gap-fill v2 (bounded research loop) ---
 
 # A bounded loop, concurrent with v1 and soft-failing to "". Receipt: docs/agentic_gap_fill.md.

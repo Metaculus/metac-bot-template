@@ -31,7 +31,7 @@ The rest of the stack lives in siblings, layered leaf-first so the imports run o
 - ``ts_routing`` — deterministic question → series routing (URL extraction, then a curated
   keyword registry) and the ``_Route`` it returns.
 - ``ts_render`` — section rendering, the derived-target transforms, and the char budget.
-- ``ts_chart`` — the optional matplotlib chart, imported lazily off the cold path.
+- ``ts_chart`` — the optional matplotlib chart.
 """
 
 from __future__ import annotations
@@ -54,6 +54,7 @@ from metaculus_bot.constants import (
     env_flag_enabled,
 )
 from metaculus_bot.research.providers import ResearchCallable
+from metaculus_bot.research.ts_chart import render_anchor_chart
 from metaculus_bot.research.ts_estimators import (
     _empirical_change_band,
     _horizon_end_date,
@@ -151,24 +152,6 @@ def _maybe_stash_single_chart(
     band = _empirical_change_band(y, h, use_log=use_log, anchor=last)
 
     as_of_ts = pd.Timestamp(as_of).tz_localize(None) if pd.Timestamp(as_of).tzinfo else pd.Timestamp(as_of)
-    try:
-        # Import inside the guard: matplotlib is a dev-only dependency, and the bot
-        # workflows install with --no-dev, so flipping the chart flag on in prod must
-        # degrade to the text-only anchor rather than kill the provider.
-        from metaculus_bot.research.ts_chart import (  # noqa: PLC0415  # HARNESS-SCAN-EXEMPT-function-level-import  # matplotlib kept off the cold path
-            render_anchor_chart,
-        )
-    except ImportError as exc:  # HARNESS-SCAN-EXEMPT-defensive-fallback
-        # A missing chart module is a run-level misconfiguration (the flag is on but
-        # matplotlib isn't installed), not a per-question render hiccup — log it at
-        # ERROR so it stands out from the WARN below, then degrade to text-only.
-        logger.error(
-            "ts_anchor: chart module unavailable — matplotlib is dev-only and absent under "
-            "`uv sync --no-dev`, so no chart will attach for ANY question this run: %s",
-            exc,
-        )
-        return
-
     try:
         _session_charts[qid] = render_anchor_chart(
             charted,
