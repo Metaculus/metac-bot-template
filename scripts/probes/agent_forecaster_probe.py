@@ -8,6 +8,7 @@ import dataclasses
 import json
 import logging
 import math
+import os
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
@@ -48,6 +49,25 @@ logger = logging.getLogger(__name__)
 ARCHIVE_DIR = Path("backtests/research_archive/by_qid")
 DEFAULT_OUTPUT_DIR = Path("scratch/agent_probe")
 APPROX_CHARS_PER_TOKEN = 4
+# The research flags run_bot_on_tournament.yaml sets; the probe defaults to them so it exercises the production loop.
+PRODUCTION_RESEARCH_FLAGS: dict[str, str] = {
+    "GAP_FILL_V2_ENABLED": "true",
+    "NATIVE_SEARCH_ENABLED": "true",
+    "FINANCIAL_DATA_ENABLED": "true",
+    "GEMINI_SEARCH_ENABLED": "true",
+    "GEMINI_USE_DONATED_OPENROUTER_KEY": "true",
+    "PREDICTION_MARKETS_ENABLED": "true",
+    "RESOLUTION_SOURCE_ENABLED": "true",
+    "RESOLUTION_SOURCE_URL_CONTEXT_ENABLED": "true",
+    "TS_ANCHOR_ENABLED": "true",
+    "DISABLE_AIOHTTP_TRANSPORT": "true",
+}
+
+
+def apply_production_research_flags() -> None:
+    """Default unset research flags to production's values; an explicitly set variable wins."""
+    for name, value in PRODUCTION_RESEARCH_FLAGS.items():
+        os.environ.setdefault(name, value)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -340,6 +360,7 @@ async def run_questions(
 
 def main() -> None:
     args = parse_args()
+    apply_production_research_flags()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     questions = [load_question_by_qid(qid) for qid in args.qids]
     questions.extend(load_question_by_post_id(post_id) for post_id in args.post_ids)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -16,6 +17,8 @@ from metaculus_bot.research import agentic_gap_fill
 from metaculus_bot.research.agentic import llm as agentic_llm
 from metaculus_bot.research.agentic.types import CallUsage, ContinuationContext, LoopConfig, LoopResult, LoopTelemetry
 from scripts.probes.agent_forecaster_probe import (
+    PRODUCTION_RESEARCH_FLAGS,
+    apply_production_research_flags,
     build_forecaster,
     load_question_by_post_id,
     load_question_by_qid,
@@ -26,6 +29,16 @@ from scripts.probes.agent_forecaster_probe import (
 
 
 class TestAgentForecasterProbe:
+    def test_production_research_flags_default_on_and_explicit_values_win(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for name in PRODUCTION_RESEARCH_FLAGS:
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("NATIVE_SEARCH_ENABLED", "false")
+        apply_production_research_flags()
+        assert os.environ["GAP_FILL_V2_ENABLED"] == "true"
+        assert os.environ["NATIVE_SEARCH_ENABLED"] == "false"
+
     def test_spend_gate_requires_explicit_acceptance(self) -> None:
         with pytest.raises(SystemExit):
             parse_args(["--qid", "12"])
