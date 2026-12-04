@@ -93,12 +93,7 @@ def _score_spreads(entries: dict[int, Any], summaries: list[dict[str, Any]]) -> 
 
 
 def _candidate(subset: tuple, cost: float | None, result: dict, matrices: dict) -> dict:
-    values = [
-        matrices[pair]["component_pearson"]
-        if matrices[pair]["component_pearson"] is not None
-        else matrices[pair]["pearson"]
-        for pair in combinations(subset, 2)
-    ]
+    values = [matrices[pair]["mixed_pearson"] for pair in combinations(subset, 2)]
     observed = [value for value in values if value is not None]
     diversity = 1 - fmean(observed) if observed else None
     efficiency = (

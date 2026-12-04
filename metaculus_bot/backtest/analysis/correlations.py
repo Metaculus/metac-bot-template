@@ -63,6 +63,8 @@ def _pair_correlations(
     scalar_right: list[float] = []
     component_pearson: list[float] = []
     component_spearman: list[float] = []
+    mixed_pearson: list[float] = []
+    mixed_spearman: list[float] = []
     component_questions = 0
     for qid in question_ids:
         a, b = forecasts.get((qid, left)), forecasts.get((qid, right))
@@ -73,15 +75,22 @@ def _pair_correlations(
         if len(a) == 1:
             scalar_left.append(a[0])
             scalar_right.append(b[0])
+            mixed_pearson.append(float(a[0] == b[0]))
+            mixed_spearman.append(float(a[0] == b[0]))
         else:
             component_questions += 1
             pearson = _correlation(a, b)
             spearman = _correlation(a, b, rank=True)
+            mixed_pearson.append(pearson if pearson is not None else 0.0)
+            mixed_spearman.append(spearman if spearman is not None else 0.0)
             if pearson is not None:
                 component_pearson.append(pearson)
             if spearman is not None:
                 component_spearman.append(spearman)
     return {
+        "mixed_questions": len(mixed_pearson),
+        "mixed_pearson": fmean(mixed_pearson) if mixed_pearson else None,
+        "mixed_spearman": fmean(mixed_spearman) if mixed_spearman else None,
         "binary_questions": len(scalar_left),
         "pearson": _correlation(scalar_left, scalar_right),
         "spearman": _correlation(scalar_left, scalar_right, rank=True),

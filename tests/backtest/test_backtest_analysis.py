@@ -141,3 +141,11 @@ class TestMissingData:
         assert pair["component_questions"] == 1
         assert pair["component_pearson_questions"] == 0
         assert pair["component_pearson"] is None
+
+
+class TestMixedCorrelation:
+    def test_mixed_correlation_averages_questions_including_binary(self) -> None:
+        rows = [row(1, "a", 1, 0.3), row(1, "b", 1, 0.3), row(2, "a", 1, [0.1, 0.9]), row(2, "b", 1, [0.9, 0.1])]
+        pair = correlations(rows)[(("production_prompt", "a"), ("production_prompt", "b"))]
+        assert pair["mixed_questions"] == 2
+        assert pair["mixed_pearson"] == pytest.approx(0.0)
