@@ -4,7 +4,7 @@ title: Port the Benchmarker-only analysis tools to run-directory format 2
 status: In Progress
 assignee: []
 created_date: '2026-12-03 06:55'
-updated_date: '2026-12-04 18:45'
+updated_date: '2026-12-04 19:12'
 labels:
   - backtest
   - code-quality
@@ -36,4 +36,6 @@ Nothing produces benchmarks/*.jsonl any more. Operator (2026-12-04): every tool 
 2026-12-04: inventory done (scratch_docs_and_planning/backtest_tool_port_inventory_2026-12-04.md); port plan scratch_docs_and_planning/backtest_tool_port_plan_2026-12-04.md. Superseded and to be deleted with reasons there: scoring_patches/extraction/diagnostics (Benchmarker community-baseline monkey patches), benchmark_identity, cdf_cache. Everything else ported, plus a Benchmarker-to-format-2 converter for the 169 historical benchmarks/ files.
 
 2026-12-04: The format-2 analysis command and viewer run on the November converted directory and are covered by committed-fixture tests. The historical Benchmarker converter is blocked: 72 JSONL files contain 2,266 reports with no stored question resolutions. The old reader and scoring modules remain until their historical capability can be replaced. The single full test run had 10,798 passes and three research-provider selection failures; those three pass with optional provider flags explicitly disabled.
+
+2026-12-04: Metaculus fetch completed for all 188 historical questions. Conversion of 72 JSONL files produced zero scored rows: 2,264 missing resolutions and two annulled report occurrences. The requested analysis runs but contains no scores or correlations. Keep legacy tools until historical analysis has a replacement; stage 4 remains open. Converter reports unanchored resolution log scores separately when usable resolutions exist.
 <!-- SECTION:NOTES:END -->
