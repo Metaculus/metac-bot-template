@@ -851,12 +851,13 @@ eras rest on chains of shared questions; `linking_table` reports each pair's dir
 and the preparation step raises if the model graph is disconnected.
 
 **Why the noise scale is not per question.** A per-question scale (with or without a discrimination term tying ability
-gaps to it) was tried and rejected on 2026-12-03. It weights calm questions far above surprising ones, so it measures
-advantage on a typical question and forgives confident misses: it turned gemini-3.1-pro-preview's raw paired deficit
-against gpt-5.5 (-8.3 points on 198 shared questions) into a lead of +12.9. Gaps between models do grow with a
-question's spread, but sublinearly (fitted exponent 0.38). Ties at the binary clamp also make per-question scales
-degenerate. The additive model reproduces raw paired means within their bootstrap intervals; the notebook's Section 5
-shows the comparison.
+gaps to it) was tried in prototypes on 2026-12-03 and rejected. Those prototype fits did not pass the strict sampler
+gate, so their numbers are indicative only. A per-question scale weights calm questions far above surprising ones, so
+it measures advantage on a typical question and forgives confident misses: it turned gemini-3.1-pro-preview's raw
+paired deficit against gpt-5.5 (-8.3 points on 198 shared questions) into a lead of roughly 8 to 13 points. Gaps
+between models did grow with a question's spread, but sublinearly (an exponent near 0.4). Ties at the binary clamp
+also make per-question scales degenerate. The additive model reproduces raw paired means within their bootstrap
+intervals; the notebook's Section 5 shows the comparison.
 
 **What is left out.** The exclusion cohorts in `cohorts.py` (known-bug and degraded-run questions), questions with
 fewer than two fitted members, and models with fewer than `MIN_ROWS_PER_MODEL` rows, which are listed as not
@@ -871,8 +872,13 @@ per model and per type; and refits with `gemini-3.1-pro-preview` split by config
 reproduce the lower tail of each model's scores, which are more often close to their co-members and occasionally much
 further away; the recovery checks show the ability intervals hold up under scores like that.
 
-**Reading rules.** Ability is one number per model, pooled over question types on the score scale, so binary
-questions weigh most. A model id run at another reasoning effort is treated as the same model. The score is a member's
+**Reading rules.** Ability is one number per model, pooled over question types on the score scale. Within a model each
+type is weighted by its rows over its noise variance (`type_weights`), so multiple choice, whose member scores differ
+least, counts for more per row than binary (on the 2026-12-03 build, 42% of the weight from 13% of the rows); the
+notebook shows the shares. A model id run at another reasoning effort is treated as the same model. Same-model
+contrasts across periods (gemini-3.1-pro-preview before and after the widening flip, grok-4-fast on the free and paid
+routes) came out near 9 to 10 points, as large as many between-model gaps, so cross-era comparisons are conditional
+on stable bridge models and the within-era contrasts are the firmer result. The score is a member's
 forecast scored alone, not its contribution to the published aggregate.
 
 ## Building a round's cluster structure

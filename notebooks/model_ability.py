@@ -19,7 +19,7 @@ with app.setup:
     CURRENT_MEMBERS = ("gpt-6.1-sol", "claude-opus-5.5", "gemini-4-argon", "gemini-3.1-pro-preview")
     RECENT_MEMBERS = (*CURRENT_MEMBERS, "gpt-5.6-sol", "claude-opus-4.8", "gpt-5.5")
     RAW_COMPARISON_MIN_SHARED = 60
-    RECOVERY_FIT = {"draws": 1000, "tune": 1000, "chains": 4}
+    RECOVERY_FIT = {"draws": 2000, "tune": 1000, "chains": 8}
     MODEL_RECOVERY_REPLICATES = 10
     CALIBRATION_REPLICATES = 5
     SPLIT_MODEL = "gemini-3.1-pro-preview"
@@ -98,7 +98,8 @@ def _(data, fit_dir):
     inference = ability.fit_or_load(data, fit_dir / "main.nc")
     diagnostics = ability.fit_diagnostics(inference)
     table = ability.ability_table(data, inference)
-    return diagnostics, inference, table
+    weights = ability.type_weights(data, inference)
+    return diagnostics, inference, table, weights
 
 
 @app.cell
@@ -177,7 +178,7 @@ def _(current_pairs, data):
 def _(data, inference):
     plots.probability_heatmap(
         ability.probability_matrix(data, inference, RECENT_MEMBERS),
-        title="P(row scores higher than column on the same question)",
+        title="Recent and current members: P(row scores higher than column on the same question)",
     )
     return
 
@@ -189,7 +190,9 @@ def _(data, inference, table):
             frame["model_a"].map(ability.vendor_of) + ": " + frame["model_a"] + " minus " + frame["model_b"]
         )
     )
-    plots.difference_forest(lineage, title="Each vendor's lineage: newer model minus the one before it")
+    plots.difference_forest(
+        lineage, title="Within each vendor, each model minus the one used before it (tier switches included)"
+    )
     return (lineage,)
 
 
@@ -255,13 +258,13 @@ def _(all_pairs, data):
 
 
 @app.cell
-def _(fitted_versus_raw):
+def _(fitted_versus_raw, weights):
     _inside = (
         (fitted_versus_raw["difference"] >= fitted_versus_raw["raw_low_90"])
         & (fitted_versus_raw["difference"] <= fitted_versus_raw["raw_high_90"])
     ).mean()
     _correlation = np.corrcoef(fitted_versus_raw["difference"], fitted_versus_raw["raw_difference"])[0, 1]
-    mo.md(
+    _text = mo.md(
         f"""
     ## 5. The fit against raw paired means
 
@@ -270,15 +273,21 @@ def _(fitted_versus_raw):
     {_correlation:.2f}). The fit is close to the raw means but not equal to them: it also uses every other chain
     between the two models, and it weights each model's rows by that model's noise scale. This is the check that the
     ability is "mean points", not a robust "typical question" measure that would forgive confident misses.
+
+    Within a model, each question type is weighted by its rows over its noise variance, so a type with small score
+    differences between members counts for more per row than its share of rows. The table gives each type's share
+    of rows and of weight; the raw means above weight every question equally, so their agreement with the fit says
+    the weighting moves the abilities little.
     """
     )
+    mo.vstack([_text, weights.round(3)])
     return
 
 
 @app.cell
 def _(data, fit_dir, inference):
     model_recovery = ability.table_or_load(
-        fit_dir / "model_recovery.parquet",
+        fit_dir / "model_recovery_strict.parquet",
         lambda: checks.model_recovery_replications(
             data, inference, replications=MODEL_RECOVERY_REPLICATES, seed=100, **RECOVERY_FIT
         ),
@@ -294,7 +303,7 @@ def _(data, fit_dir):
         sharpness=_rng.uniform(0.6, 1.6, len(data.models)), noise_sd=_rng.uniform(0.2, 1.0, len(data.models)), rng=_rng
     )
     calibration_recovery = ability.table_or_load(
-        fit_dir / "calibration_recovery.parquet",
+        fit_dir / "calibration_recovery_strict.parquet",
         lambda: checks.calibration_recovery_replications(
             data, calibration, replications=CALIBRATION_REPLICATES, seed=300, **RECOVERY_FIT
         ),
@@ -305,12 +314,13 @@ def _(data, fit_dir):
 
 @app.cell
 def _(calibration_recovery, model_recovery):
-    def _summary(frame: pd.DataFrame) -> tuple[float, float, float]:
+    def _summary(frame: pd.DataFrame) -> tuple[float, float]:
         per_replicate = frame.groupby("replicate")[["true_ability", "estimate"]].corr().xs("true_ability", level=1)
-        return frame["covered"].mean(), per_replicate["estimate"].median(), frame["sampler_passed"].mean()
+        return frame["covered"].mean(), per_replicate["estimate"].median()
 
-    _model_coverage, _model_correlation, _model_passed = _summary(model_recovery)
-    _calibration_coverage, _calibration_correlation, _calibration_passed = _summary(calibration_recovery)
+    _model_coverage, _model_correlation = _summary(model_recovery)
+    _calibration_coverage, _calibration_correlation = _summary(calibration_recovery)
+    _both = pd.concat([model_recovery, calibration_recovery])
     mo.md(
         f"""
     ## 6. Recovery checks
@@ -318,15 +328,17 @@ def _(calibration_recovery, model_recovery):
     **From the model's own generator.** Scores simulated with the fitted abilities and noise scales on the real
     model-by-question pattern, {MODEL_RECOVERY_REPLICATES} replicates: the 90% intervals cover the true ability
     {_model_coverage:.0%} of the time, and the median correlation between true and estimated ability is
-    {_model_correlation:.2f}. Lighter sampler settings were used for these refits; {_model_passed:.0%} of them passed
-    the strict gate.
+    {_model_correlation:.2f}.
 
     **From a generator that is not the model.** Every question is made binary with a latent probability and an
     outcome; each model forecasts with its own sharpness (some overconfident) and noise, and the forecast is scored
     by the real rule. True ability is each model's expected score. Over {CALIBRATION_REPLICATES} replicates the 90%
     intervals cover the truth {_calibration_coverage:.0%} of the time (median correlation
-    {_calibration_correlation:.2f}; {_calibration_passed:.0%} passed the strict gate). This tests the mean-points
-    estimand against skewed, heavy-tailed scores of the kind the real data have.
+    {_calibration_correlation:.2f}). This tests the mean-points estimand against skewed, heavy-tailed scores of the
+    kind the real data have.
+
+    Every refit passed the strict sampler gate (largest R-hat {_both["max_r_hat"].max():.4f}, smallest bulk ESS
+    {_both["min_ess_bulk"].min():,.0f}); a refit that failed it would have stopped the notebook.
     """
     )
     return
@@ -399,25 +411,35 @@ def _(fit_dir, member_rows):
     _unmerged_data = ability.prepare_ability_data(member_rows, merge_slug_spellings=False)
     _unmerged = ability.fit_or_load(_unmerged_data, fit_dir / "unmerged_aliases.nc")
     ability.fit_diagnostics(_unmerged)
-    unmerged_pair = ability.pairwise_table(_unmerged_data, _unmerged, [("claude-opus-4.6", "claude-4.6-opus")])
+    _unmerged_pair = ability.pairwise_table(_unmerged_data, _unmerged, [("claude-opus-4.6", "claude-4.6-opus")])
     _split_data = ability.prepare_ability_data(ability.split_model_by_era(member_rows, SPLIT_MODEL))
     _split = ability.fit_or_load(_split_data, fit_dir / "split_by_era.nc")
     ability.fit_diagnostics(_split)
     _halves = [model for model in _split_data.models if model.startswith(SPLIT_MODEL + "@")]
-    split_pairs = ability.pairwise_table(_split_data, _split, ability.all_pairs(_halves))
-    split_table = ability.ability_table(_split_data, _split)
-    return split_pairs, split_table, unmerged_pair
+    _split_pairs = ability.pairwise_table(_split_data, _split, ability.all_pairs(_halves))
+    sensitivity = {
+        "unmerged_pair": _unmerged_pair,
+        "split_pairs": _split_pairs,
+        "split_table": ability.ability_table(_split_data, _split),
+    }
+    return (sensitivity,)
 
 
 @app.cell
-def _(split_pairs, split_table, unmerged_pair):
-    _alias = unmerged_pair.iloc[0]
+def _(all_pairs, sensitivity, table):
+    _alias = sensitivity["unmerged_pair"].iloc[0]
+    _split_pairs, _split_table = sensitivity["split_pairs"], sensitivity["split_table"]
     _split_lines = "\n".join(
         f"- {row.model_a} minus {row.model_b}: {row.difference:+.1f} (90% interval {row.difference_low_90:+.1f} to"
         f" {row.difference_high_90:+.1f}), P(first better) {row.prob_a_better:.2f}."
-        for row in split_pairs.itertuples()
+        for row in _split_pairs.itertuples()
     )
-    _halves = split_table[split_table["model"].str.startswith(SPLIT_MODEL + "@")]
+    _halves = _split_table[_split_table["model"].str.startswith(SPLIT_MODEL + "@")]
+    _others = table[table["model"] != SPLIT_MODEL].set_index("model")["ability"]
+    _others_split = _split_table.set_index("model")["ability"].loc[_others.index]
+    _shift = (_others_split - _others_split.mean()) - (_others - _others.mean())
+    _moved = _shift.abs().idxmax()
+    _free = all_pairs[(all_pairs["model_a"] == "grok-4-fast") & (all_pairs["model_b"] == "grok-4-fast:free")].iloc[0]
     _note = mo.md(
         f"""
     ## 8. Sensitivity fits
@@ -433,7 +455,15 @@ def _(split_pairs, split_table, unmerged_pair):
 
     If one ability per model held, these differences would sit near zero. A large one means the bridge model's
     standing moved between eras (a prompt or pipeline change that suited it differently), and every cross-era
-    comparison that runs through it inherits that shift.
+    comparison that runs through it inherits that shift. Splitting it moves every other model's ability by at most
+    {abs(_shift[_moved]):.1f} points ({_moved}, against the mean of the other models), so the main ranking does not
+    hinge on treating it as one model.
+
+    **The same weights behind two endpoints.** grok-4-fast minus grok-4-fast:free (OpenRouter's free route, used for
+    two weeks in September 2025) is {_free.difference:+.1f} points (90% interval {_free.difference_low_90:+.1f} to
+    {_free.difference_high_90:+.1f}). Like the bridge split, this is a contrast within one model that the posterior
+    intervals do not account for; differences of this size between models of different eras should be read with it in
+    mind.
     """
     )
     mo.vstack([_note, _halves[["model", "rows", "eras", "ability", "ability_low_90", "ability_high_90"]].round(1)])
@@ -484,8 +514,12 @@ def _(data, table):
 
 
 @app.cell
-def _(data, table):
+def _(data, table, weights):
     _sparse = ", ".join(data.sparse_models) or "none"
+    _weight_text = ", ".join(
+        f"{row.question_type} {row.share_of_weight:.0%} of the weight from {row.share_of_rows:.0%} of the rows"
+        for row in weights.itertuples()
+    )
     _few = table[table["rows"] < 60]["model"].tolist()
     mo.md(
         f"""
@@ -493,13 +527,14 @@ def _(data, table):
 
     - It cannot place {_sparse}: each has fewer than {ability.MIN_ROWS_PER_MODEL} scored rows. Models with under 60
       rows ({", ".join(_few)}) have intervals too wide to rank them against close neighbours.
-    - Ability is one number per model, pooled over question types on the score scale, so binary questions (the
-      majority, with the widest score range) weigh most. A model better at numeric than binary questions is
-      averaged.
+    - Ability is one number per model, pooled over question types on the score scale and weighted by rows over
+      each type's noise variance: {_weight_text}. A model better at numeric than binary questions is averaged.
     - Ability is attached to a model id. A model id run at another reasoning effort, or under another prompt, is
       treated as the same model; Section 8's split shows how much one bridge model moved between eras.
     - Comparisons across eras rest on chains of shared questions (Section 4). A pipeline change that helped some
       models more than others in one era would be read as ability.
+    - A member missing from a question (dropped at the soft deadline, or unparsed) is treated as missing at random.
+      A model that tends to drop out on hard questions would look better than it is.
     - The score is the member's own forecast scored alone, not its contribution to the published median or mean.
       A model that is sharp and usually right but sometimes confidently wrong can still help the aggregate, whose
       median clips its misses.

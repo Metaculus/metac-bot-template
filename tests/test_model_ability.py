@@ -30,6 +30,7 @@ from metaculus_bot.performance_analysis.model_ability import (
     relabel_with_scores,
     split_model_by_era,
     table_or_load,
+    type_weights,
     vendor_of,
     write_outputs,
 )
@@ -51,8 +52,6 @@ QUESTIONS_PER_WINDOW = 100
 MEMBERS_PER_WINDOW = 3
 START = datetime(2026, 1, 1, tzinfo=UTC)
 FIT_SETTINGS = {"draws": 2000, "tune": 1000, "chains": 4}
-# Checks that read only plumbing, not the sampler gate, refit with fewer draws to keep the suite quick.
-QUICK_FIT_SETTINGS = {"draws": 500, "tune": 500, "chains": 2}
 
 
 def member_row(key: int, model: str, *, score: float = 10.0, question_type: str = "numeric", **overrides) -> dict:
@@ -292,12 +291,20 @@ class TestRawComparisons:
         assert np.allclose(off_diagonal, 1.0)
         assert matrix.to_numpy()[1, 0] > 0.95
 
+    def test_type_weights_follow_rows_over_noise_variance(self, recovered) -> None:
+        data, inference = recovered
+        weights = type_weights(data, inference)
+        assert weights["share_of_weight"].sum() == pytest.approx(1.0)
+        assert weights["share_of_rows"].sum() == pytest.approx(1.0)
+        noisiest = int(np.argmax(weights["noise_sd"].to_numpy()))
+        assert weights["share_of_weight"].to_numpy()[noisiest] < weights["share_of_rows"].to_numpy()[noisiest]
+
     def test_recovery_replicates_refit_the_real_design(self, recovered) -> None:
         data, inference = recovered
-        table = model_recovery_replications(data, inference, replications=1, seed=0, **QUICK_FIT_SETTINGS)
+        table = model_recovery_replications(data, inference, replications=1, seed=0, **FIT_SETTINGS)
         assert len(table) == len(data.models)
         assert table["covered"].mean() >= 0.75
-        assert {"replicate", "sampler_passed", "max_r_hat"} <= set(table.columns)
+        assert {"replicate", "max_r_hat", "min_ess_bulk"} <= set(table.columns)
 
 
 class TestCachedResults:

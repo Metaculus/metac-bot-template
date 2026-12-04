@@ -212,9 +212,11 @@ def _refit(
     data: AbilityData, scores: np.ndarray, true_ability: np.ndarray, *, replicate: int, seed: int, fit_settings: dict
 ) -> pd.DataFrame:
     inference = fit_ability(relabel_with_scores(data, scores), seed=seed + replicate, **fit_settings)
-    diagnostics = fit_diagnostics(inference, allow_diagnostics_warnings=True)
+    diagnostics = fit_diagnostics(inference)
     table = recovery_table(data.models, true_ability, inference)
-    return table.assign(replicate=replicate, sampler_passed=diagnostics["passed"], max_r_hat=diagnostics["max_r_hat"])
+    return table.assign(
+        replicate=replicate, max_r_hat=diagnostics["max_r_hat"], min_ess_bulk=diagnostics["min_ess_bulk"]
+    )
 
 
 def paired_mean_differences(

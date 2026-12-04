@@ -409,6 +409,22 @@ def ability_table(data: AbilityData, inference: az.InferenceData) -> pd.DataFram
     return table.sort_values("ability", ascending=False).reset_index()
 
 
+def type_weights(data: AbilityData, inference: az.InferenceData) -> pd.DataFrame:
+    """Each question type's share of the weight behind an ability: rows of that type over the type's noise variance."""
+    sigma_type = posterior_draws(inference, "sigma_type").mean(axis=0)
+    rows = np.bincount(data.row_type_index, minlength=len(data.types))
+    precision = rows / sigma_type**2
+    return pd.DataFrame(
+        {
+            "question_type": data.types,
+            "rows": rows,
+            "share_of_rows": rows / rows.sum(),
+            "noise_sd": sigma_type,
+            "share_of_weight": precision / precision.sum(),
+        }
+    )
+
+
 def pairwise_table(data: AbilityData, inference: az.InferenceData, pairs: Sequence[tuple[str, str]]) -> pd.DataFrame:
     """Posterior of ability(a) - ability(b) in points per question, and P(a scores higher on the same question)."""
     theta = posterior_draws(inference, "theta")

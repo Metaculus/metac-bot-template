@@ -50,15 +50,15 @@ y[q, m] = b[q] + theta[m] + eps,  eps ~ Normal(0, sigma[type(q)] * kappa[m])
 - theta[a] - theta[b] is the expected own-score difference on the same question, averaged over the
   pooled question set: the "mean points" estimand that matters for the tournament.
 - One ability per model, not per type: current members have 15-40 rows per type cell. Points pool
-  across types on the score scale itself.
+  across types on the score scale, each type weighted by rows over its noise variance (`type_weights`).
 
-Why not per-question scale or discrimination (decided on prototypes, 2026-12-03): a per-question
-spread reweights toward calm questions. With it, the fitted gap-versus-spread exponent was 0.38
-(gaps grow sublinearly with spread), and the per-question-scale fit reversed the raw paired mean
-differences for gemini-3.1-pro-preview (raw -8.3 points against gpt-5.5 on 198 shared questions,
-fit +12.9): it scored "advantage on a calm question" and forgave confident misses. Ties at the clamp
-(24 questions with identical member scores) also make per-question scales degenerate. The additive
-model reproduces the raw paired differences within their bootstrap intervals.
+Why not per-question scale or discrimination (decided on prototypes, 2026-12-03; those fits did not pass the strict
+sampler gate, so the numbers are indicative): a per-question spread reweights toward calm questions. The fitted
+gap-versus-spread exponent came out near 0.4 (gaps grow sublinearly with spread), and the per-question-scale fit
+reversed the raw paired difference for gemini-3.1-pro-preview (raw -8.3 points against gpt-5.5 on 198 shared
+questions, fit roughly +8 to +13): it scored "advantage on a calm question" and forgave confident misses. Ties at the
+clamp (24 questions with identical member scores) also make per-question scales degenerate. The additive model
+reproduces the raw paired differences within their bootstrap intervals.
 
 ## Checks
 

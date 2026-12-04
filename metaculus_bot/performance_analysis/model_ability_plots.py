@@ -20,9 +20,10 @@ VENDOR_COLORS: dict[str, str] = {
     "OpenAI": "#2a9d6f",
     "Google": "#1f5fbf",
     "xAI": "#a47de3",
-    "Moonshot": CONTEXT_GRAY,
-    "Alibaba": CONTEXT_GRAY,
+    "Moonshot": MUTED_INK,
+    "Alibaba": MUTED_INK,
 }
+MISS_COLOR = "#b3261e"
 LEGEND_VENDORS: dict[str, str] = {
     "Anthropic": "Anthropic",
     "OpenAI": "OpenAI",
@@ -72,7 +73,7 @@ def _vendor_legend(ax: Axes, vendors: list[str]) -> None:
     handles = [
         Line2D([], [], marker="o", ls="", color=VENDOR_COLORS[first_vendor[label]], label=label) for label in labels
     ]
-    ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, -0.07), ncol=len(handles))
+    ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, -0.07), ncol=3)
 
 
 def ability_forest(table: pd.DataFrame, *, title: str) -> Figure:
@@ -91,7 +92,7 @@ def ability_forest(table: pd.DataFrame, *, title: str) -> Figure:
     fig.suptitle(title, x=0.01, ha="left", fontweight="bold", fontsize=13)
     _horizontal_grid(ax)
     _vendor_legend(ax, [v for v in VENDOR_COLORS if v in set(ordered["vendor"])])
-    fig.tight_layout(rect=(0, 0.04, 1, 1))
+    fig.tight_layout(rect=(0, 0.06, 1, 1))
     _caption(fig, INTERVAL_NOTE + " n is the number of scored forecasts.")
     return fig
 
@@ -157,9 +158,10 @@ def linking_graph(table: pd.DataFrame, links: pd.DataFrame, *, title: str) -> Fi
         (xa, ya), (xb, yb) = position[str(row.model_a)], position[str(row.model_b)]
         width = 0.4 + 3.6 * float(row.shared_questions) / widest  # pyright: ignore[reportArgumentType]
         ax.plot([xa, xb], [ya, yb], color=CONTEXT_GRAY, lw=width, alpha=0.6, zorder=1)
-    for model, vendor, x, y in zip(table["model"], table["vendor"], xs, ys, strict=True):
+    label_below = (table.sort_values("first_submitted").groupby("vendor").cumcount() % 2 == 1).loc[table.index]
+    for model, vendor, x, y, below in zip(table["model"], table["vendor"], xs, ys, label_below, strict=True):
         ax.scatter(x, y, color=VENDOR_COLORS[vendor], s=40, zorder=3)
-        ax.annotate(str(model), (x, y), xytext=(4, 4), textcoords="offset points", fontsize=8)
+        ax.annotate(str(model), (x, y), xytext=(4, -11 if below else 4), textcoords="offset points", fontsize=8)
     ax.xaxis_date()
     ax.set_yticks(range(len(vendors)), vendors)
     ax.set_xlabel("Midpoint of the model's time in the ensemble")
@@ -180,7 +182,8 @@ def width_versus_link(pairs: pd.DataFrame, *, title: str) -> Figure:
     """Posterior sd of each pairwise difference against the questions on its weakest link, by chain length."""
     fig, ax = plt.subplots(figsize=(8, 5))
     for hops, group in pairs.groupby("hops"):
-        ax.scatter(group["weakest_link_questions"], group["difference_sd"], s=14, label=f"{hops} hop(s)", alpha=0.8)
+        label = "1 hop" if hops == 1 else f"{hops} hops"
+        ax.scatter(group["weakest_link_questions"], group["difference_sd"], s=14, label=label, alpha=0.45)
     ax.set_xscale("log")
     ticks = [20, 50, 100, 200, 400]
     ax.set_xticks(ticks, [str(tick) for tick in ticks])
@@ -208,9 +211,10 @@ def model_versus_raw(compare: pd.DataFrame, *, title: str) -> Figure:
         ms=4,
         color="#1f5fbf",
         ecolor=CONTEXT_GRAY,
-        elinewidth=1,
+        elinewidth=0.7,
+        alpha=0.6,
     )
-    limit = float(np.abs(compare[["raw_low_90", "raw_high_90", "difference_low_90", "difference_high_90"]]).max().max())
+    limit = 1.1 * float(np.abs(compare[["raw_difference", "difference"]]).max().max()) + 5
     ax.plot([-limit, limit], [-limit, limit], color=MUTED_INK, lw=0.8, ls="--")
     ax.set_xlim(-limit, limit)
     ax.set_ylim(-limit, limit)
@@ -237,8 +241,8 @@ def recovery_scatter(replications: pd.DataFrame, *, title: str) -> Figure:
         replications.loc[~covered, "true_ability"],
         replications.loc[~covered, "estimate"],
         s=14,
-        color="#c47812",
-        label="misses",
+        color=MISS_COLOR,
+        label="interval misses the truth",
     )
     span = [
         replications[["true_ability", "estimate"]].min().min(),
@@ -249,7 +253,13 @@ def recovery_scatter(replications: pd.DataFrame, *, title: str) -> Figure:
     ax.set_ylabel("Posterior mean ability (points)")
     ax.legend(loc="upper left")
     ax.set_title(title)
-    fig.tight_layout()
+    replicates = replications["replicate"].nunique()
+    fig.tight_layout(rect=(0, 0.05, 1, 1))
+    _caption(
+        fig,
+        f"Each point is one model in one simulated dataset ({replicates} datasets); "
+        f"90% intervals cover the truth {covered.mean():.0%} of the time.",
+    )
     return fig
 
 
@@ -260,14 +270,15 @@ def predictive_intervals(table: pd.DataFrame, *, statistic: str, title: str) -> 
     positions = np.arange(len(rows))
     ax.hlines(positions, rows["replicated_low_90"], rows["replicated_high_90"], color=CONTEXT_GRAY, lw=4)
     outside = (rows["predictive_p"] < 0.05) | (rows["predictive_p"] > 0.95)
-    ax.scatter(rows["observed"], positions, color=np.where(outside, "#c47812", "#1f5fbf"), zorder=3, s=18)
+    ax.scatter(rows["observed"], positions, color=np.where(outside, MISS_COLOR, "#1f5fbf"), zorder=3, s=18)
     ax.set_yticks(positions, rows["group"])
-    ax.set_xlabel(f"{statistic} (points)")
+    ax.set_xlabel(f"{statistic.capitalize()} (points; deviation = score minus the question's mean member score)")
     fig.suptitle(title, x=0.01, ha="left", fontweight="bold", fontsize=13)
     _horizontal_grid(ax)
     fig.tight_layout(rect=(0, 0.04, 1, 1))
     _caption(
         fig,
-        "Gray: 90% interval of the statistic in data replicated from the posterior. Dot: observed; amber when outside.",
+        "Gray: 90% interval of the statistic in data replicated from the posterior, rows sorted by its median. "
+        "Dot: observed, red when outside the interval.",
     )
     return fig
