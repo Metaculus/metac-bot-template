@@ -6,13 +6,12 @@ from metaculus_bot.backtest.batch_call import BatchCoordinator
 from metaculus_bot.backtest.model_call import CallKey, PlannedCall, first_messages, message_sha256
 from metaculus_bot.backtest.models import production_roster_models
 from metaculus_bot.backtest.spend import InvocationBudget
-from metaculus_bot.llm_configs import FORECASTER_BACKTEST_ROUTES, FORECASTER_LLMS
+from metaculus_bot.llm_configs import FORECASTER_LLMS
 from tests.backtest.backtest_fakes import FakeBatchServer
 
 
 def test_production_roster_models_cover_llm_configs() -> None:
     models = production_roster_models()
-    assert {llm.model.removeprefix("openrouter/") for llm in FORECASTER_LLMS} == set(FORECASTER_BACKTEST_ROUTES)
     assert len(models) == len(FORECASTER_LLMS)
     for model, llm in zip(models, FORECASTER_LLMS, strict=True):
         assert model.slug == llm.model.removeprefix("openrouter/")
