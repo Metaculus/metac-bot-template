@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+
 import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
 import numpy as np
@@ -76,8 +78,17 @@ def _vendor_legend(ax: Axes, vendors: list[str]) -> None:
     ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, -0.07), ncol=3)
 
 
-def ability_forest(table: pd.DataFrame, *, title: str) -> Figure:
-    """Every model's ability with 90% and 95% intervals, best at the top, colored by vendor."""
+def ability_forest(
+    table: pd.DataFrame,
+    *,
+    title: str,
+    highlight: Sequence[str] = (),
+    era_names: Mapping[str, str] | None = None,
+) -> Figure:
+    """Every model's ability with 90% and 95% intervals, best at the top, colored by vendor.
+
+    `highlight` models get a shaded row and a bold label; `era_names` adds each model's eras to its label.
+    """
     ordered = table.sort_values("ability")
     fig, ax = plt.subplots(figsize=(9, 0.32 * len(ordered) + 1.6))
     positions = np.arange(len(ordered))
@@ -87,13 +98,24 @@ def ability_forest(table: pd.DataFrame, *, title: str) -> Figure:
     ax.scatter(ordered["ability"], positions, color=colors, zorder=3, s=22)
     ax.axvline(0, color=MUTED_INK, lw=0.8, ls="--")
     labels = [f"{model}  (n={rows})" for model, rows in zip(ordered["model"], ordered["rows"], strict=True)]
+    if era_names is not None:
+        eras = [
+            ", ".join(name for era, name in era_names.items() if era in cell.split(", ")) for cell in ordered["eras"]
+        ]
+        labels = [f"{label}; {era}" for label, era in zip(labels, eras, strict=True)]
     ax.set_yticks(positions, labels)
+    highlighted = ordered["model"].isin(highlight).to_numpy()
+    for position in positions[highlighted]:
+        ax.axhspan(position - 0.45, position + 0.45, color=GRID, zorder=0)
+    for tick, bold in zip(ax.get_yticklabels(), highlighted, strict=True):
+        tick.set_fontweight("bold" if bold else "normal")
     ax.set_xlabel("Ability: expected own-score points per question, relative to the mean fitted model")
     fig.suptitle(title, x=0.01, ha="left", fontweight="bold", fontsize=13)
     _horizontal_grid(ax)
     _vendor_legend(ax, [v for v in VENDOR_COLORS if v in set(ordered["vendor"])])
     fig.tight_layout(rect=(0, 0.06, 1, 1))
-    _caption(fig, INTERVAL_NOTE + " n is the number of scored forecasts.")
+    note = " Shaded, bold rows: the latest members." if len(highlight) else ""
+    _caption(fig, INTERVAL_NOTE + " n is the number of scored forecasts." + note)
     return fig
 
 

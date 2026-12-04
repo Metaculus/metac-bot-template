@@ -457,6 +457,19 @@ def pairwise_table(data: AbilityData, inference: az.InferenceData, pairs: Sequen
     return pd.DataFrame.from_records(records)
 
 
+def orient_better_first(pairs: pd.DataFrame) -> pd.DataFrame:
+    """A pairwise table with each row flipped, where needed, so model_a has the higher posterior mean ability."""
+    flip = pairs["difference"] < 0
+    oriented = pairs.copy()
+    oriented.loc[flip, ["model_a", "model_b"]] = pairs.loc[flip, ["model_b", "model_a"]].to_numpy()
+    oriented.loc[flip, "difference"] = -pairs.loc[flip, "difference"]
+    for level in ("90", "95"):
+        oriented.loc[flip, f"difference_low_{level}"] = -pairs.loc[flip, f"difference_high_{level}"]
+        oriented.loc[flip, f"difference_high_{level}"] = -pairs.loc[flip, f"difference_low_{level}"]
+    oriented.loc[flip, "prob_a_better"] = 1.0 - pairs.loc[flip, "prob_a_better"]
+    return oriented
+
+
 def probability_matrix(data: AbilityData, inference: az.InferenceData, models: Sequence[str]) -> pd.DataFrame:
     """P(row model's ability exceeds column model's), for a chosen set of models."""
     theta = posterior_draws(inference, "theta")

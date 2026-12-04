@@ -24,6 +24,7 @@ from metaculus_bot.performance_analysis.model_ability import (
     fit_or_load,
     lineage_pairs,
     linking_table,
+    orient_better_first,
     pairwise_table,
     prepare_ability_data,
     probability_matrix,
@@ -276,6 +277,20 @@ class TestRawComparisons:
         with pytest.raises(ValueError, match="share no question"):
             paired_mean_differences(data, [("gpt-a", "grok-h")], np.random.default_rng(0))
 
+    def test_orienting_puts_the_better_model_first_and_mirrors_the_intervals(self, recovered) -> None:
+        data, inference = recovered
+        pairs = pairwise_table(data, inference, all_pairs(data.models))
+        oriented = orient_better_first(pairs)
+        assert (oriented["difference"] >= 0).all()
+        flipped = pairs["difference"] < 0
+        assert flipped.any()
+        swapped = oriented[flipped]
+        assert (swapped["model_a"] == pairs.loc[flipped, "model_b"]).all()
+        assert np.allclose(swapped["difference_low_90"], -pairs.loc[flipped, "difference_high_90"])
+        assert np.allclose(swapped["prob_a_better"], 1 - pairs.loc[flipped, "prob_a_better"])
+        assert (oriented["difference_low_90"] <= oriented["difference"]).all()
+        assert (oriented["difference"] <= oriented["difference_high_90"]).all()
+
     def test_worst_rows_are_the_most_negative_deviations(self, recovered) -> None:
         data, _ = recovered
         rows = worst_rows(data, "gpt-a", 3)
@@ -339,6 +354,12 @@ class TestPlots:
         recovery = recovery_table(data.models, np.zeros(len(data.models)), inference).assign(replicate=0)
         figures = [
             plots.ability_forest(table, title="ability"),
+            plots.ability_forest(
+                table,
+                title="ability",
+                highlight=table["model"][:2].tolist(),
+                era_names={"early": "first half", "late": "second half"},
+            ),
             plots.difference_forest(pairs, title="differences"),
             plots.probability_heatmap(probability_matrix(data, inference, list(data.models[:3])), title="heatmap"),
             plots.linking_graph(table, linking_table(data), title="graph"),
