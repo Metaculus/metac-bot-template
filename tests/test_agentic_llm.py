@@ -19,10 +19,13 @@ import litellm.exceptions as litellm_exc
 import pytest
 
 from metaculus_bot import fallback_openrouter
-from metaculus_bot.credit_telemetry import DONATED_KEY_ALIAS, PERSONAL_KEY_ALIAS, llm_call_metadata
+from metaculus_bot.credit_telemetry import DONATED_KEY_ALIAS, PERSONAL_KEY_ALIAS, ROLE_METADATA_KEY, llm_call_metadata
+from metaculus_bot.forecaster import ContinuationForecaster
+from metaculus_bot.llm_configs import OPUS_FORECASTER, forecaster_role
 from metaculus_bot.research.agentic import llm as agentic_llm
 from metaculus_bot.research.agentic.loop import run_agentic_loop
-from metaculus_bot.research.agentic.types import LoopConfig
+from metaculus_bot.research.agentic.types import ContinuationContext, LoopConfig
+from scripts.cost_report import QuestionCount, role_costs
 
 _DONATED = "sk-donated"
 _PERSONAL = "sk-personal"
@@ -502,3 +505,18 @@ class TestAnthropicCaching:
         assert json.dumps(replay[field]).encode() == json.dumps(signed).encode()
         assert result.telemetry.cache_read_tokens == 19
         assert result.telemetry.cache_write_tokens == 29
+
+
+class TestContinuationLedger:
+    @pytest.mark.asyncio
+    async def test_roles_reach_cost_report(self, acompletion: AsyncMock, monkeypatch: pytest.MonkeyPatch) -> None:
+        _set_keys(monkeypatch, donated=None, personal=_PERSONAL)
+        acompletion.return_value = {"choices": [{"message": {"content": "forecast"}}]}
+        call = agentic_llm.build_default_llm_call(LoopConfig(model=OPUS_FORECASTER.model))
+        await call(_messages(), [])
+        context = ContinuationContext(_messages(), [], call, OPUS_FORECASTER.model)
+        await ContinuationForecaster(OPUS_FORECASTER.model, context).invoke("question")
+        roles = [entry.kwargs["metadata"][ROLE_METADATA_KEY] for entry in acompletion.await_args_list]
+        assert roles == [agentic_llm.GAP_FILL_V2_DRIVER_ROLE, forecaster_role(OPUS_FORECASTER.model)]
+        rows = [{"run_id": "run", "role": role, "calls": 1, "charged_usd": 0.1} for role in roles]
+        assert {row.role for row in role_costs(rows, {"run": QuestionCount(1, "summary")})} == set(roles)

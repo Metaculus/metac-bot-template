@@ -193,6 +193,8 @@ async def test_completion_marker_records_python_and_cache_counts(caplog: pytest.
 
     assert result.telemetry.cache_read_tokens == 51
     assert result.telemetry.cache_write_tokens == 32
+    assert [row.cache_read_tokens for row in result.telemetry.per_call_usage] == [11, 17, 23]
+    assert [row.tool_calls for row in result.telemetry.per_call_usage] == [1, 1, 1]
     marker = next(record.getMessage() for record in caplog.records if "GAP_FILL_V2:" in record.getMessage())
     assert "python_calls=1" in marker
     assert "cache_read_tokens=51" in marker

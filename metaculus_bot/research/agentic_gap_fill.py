@@ -10,6 +10,7 @@ The archive sink receives the trace; the result sink carries the per-question co
 
 import dataclasses
 import logging
+import os
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -25,9 +26,12 @@ from metaculus_bot.constants import (
     GAP_FILL_V2_MAX_GAPS,
     GAP_FILL_V2_RESEARCH_MARGIN_S,
     GAP_FILL_V2_REVERT_TO_TERRA_ENV,
+    PERSONAL_ANTHROPIC_KEY_ENV,
+    PLATFORM_MANTIC,
     GapFillDriverConfig,
     env_flag_enabled,
 )
+from metaculus_bot.question_platform import question_platform
 from metaculus_bot.research.agentic import (
     LoopConfig,
     build_gap_fill_tools,
@@ -86,14 +90,20 @@ async def _run_with_fallback(
     tools: list[ToolSpec],
     question_ref: str,
     *,
+    is_mantic: bool,
     remaining_research_s: Callable[[], float] | None,
     on_error: Callable[[BaseException], None] | None,
 ) -> tuple[LoopResult, LoopConfig, GapFillDriverConfig]:
     async def run_driver(driver: GapFillDriverConfig) -> tuple[LoopResult, LoopConfig]:
         remaining = remaining_research_s() if remaining_research_s is not None else float("inf")
         deadline = min(driver.wall_deadline_s, max(0.0, remaining - GAP_FILL_V2_RESEARCH_MARGIN_S))
+        anthropic = driver.model.removeprefix("openrouter/").startswith("anthropic/")
+        direct = is_mantic and anthropic and bool(os.getenv(PERSONAL_ANTHROPIC_KEY_ENV))
+        if is_mantic and anthropic and not direct:
+            logger.info("Personal Anthropic key unset; Mantic research loop uses OpenRouter")
         config = LoopConfig(
             model=driver.model,
+            route="anthropic" if direct else "openrouter",
             reasoning_effort=driver.effort,
             max_tool_calls=driver.max_tool_calls,
             wall_deadline_s=deadline,
@@ -191,6 +201,7 @@ async def run_gap_fill_v2(
                 user_brief,
                 tools,
                 question_ref,
+                is_mantic=question_platform(question) == PLATFORM_MANTIC,
                 remaining_research_s=remaining_research_s,
                 on_error=on_error,
             )

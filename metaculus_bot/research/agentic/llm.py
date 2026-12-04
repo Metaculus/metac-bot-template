@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import os
 from collections.abc import Awaitable
+from contextvars import ContextVar
 from functools import partial
 from typing import Any, Protocol
 
@@ -41,6 +42,7 @@ class LlmCall(Protocol):
 
 # The CREDIT_ROLE_SPEND line for the v2 driver's tool-loop completions.
 GAP_FILL_V2_DRIVER_ROLE = "gap_fill_v2_driver"
+call_role: ContextVar[str] = ContextVar("agentic_call_role", default=GAP_FILL_V2_DRIVER_ROLE)
 _CACHE_BREAKPOINT = {"type": "ephemeral"}
 
 
@@ -83,7 +85,7 @@ async def _call_transport(
             messages, cache="anthropic/" in model or "claude" in model, strip_thinking_before=strip_thinking_before
         ),
         # CREDIT_ROLE_SPEND tag, stamped per call because the alias names the key this attempt bills.
-        "metadata": llm_call_metadata(GAP_FILL_V2_DRIVER_ROLE, key_alias, question_ref=config.question_ref),
+        "metadata": llm_call_metadata(call_role.get(), key_alias, question_ref=config.question_ref),
         "parallel_tool_calls": True,
         "reasoning_effort": config.reasoning_effort,
         # Without this whitelist litellm drops reasoning_effort; see docs/agentic_gap_fill.md.

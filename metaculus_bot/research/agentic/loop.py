@@ -87,6 +87,7 @@ from metaculus_bot.research.agentic.tool_schemas import (
     _tool_schemas,
 )
 from metaculus_bot.research.agentic.types import (
+    CallUsage,
     ContinuationContext,
     Finding,
     FindingSupport,
@@ -579,15 +580,26 @@ def _summarize_ghost(raw_text: str) -> tuple[str, str, dict[str, Any] | None]:
 def _accumulate_cache_usage(telemetry: LoopTelemetry, response: Any) -> None:
     usage = _get_field(response, "usage")
     details = _get_field(usage, "prompt_tokens_details")
-    telemetry.cache_read_tokens += (
-        _get_field(details, "cached_tokens") or _get_field(usage, "cache_read_input_tokens") or 0
-    )
-    telemetry.cache_write_tokens += (
+    cache_read = _get_field(details, "cached_tokens") or _get_field(usage, "cache_read_input_tokens") or 0
+    cache_write = (
         _get_field(details, "cache_write_tokens")
         or _get_field(details, "cache_creation_tokens")
         or _get_field(usage, "cache_creation_input_tokens")
         or 0
     )
+    message = _parse_response_message(response)
+    telemetry.per_call_usage.append(
+        CallUsage(
+            step=telemetry.steps + 1,
+            prompt_tokens=_get_field(usage, "prompt_tokens") or 0,
+            cache_read_tokens=cache_read,
+            cache_write_tokens=cache_write,
+            completion_tokens=_get_field(usage, "completion_tokens") or 0,
+            tool_calls=len(_extract_tool_calls(message)),
+        )
+    )
+    telemetry.cache_read_tokens += cache_read
+    telemetry.cache_write_tokens += cache_write
 
 
 async def _run_loop_body(
@@ -660,7 +672,7 @@ def _continuation_context(
         for call in message.get("tool_calls", []):
             if call["id"] not in answered:
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": "Tool call cancelled."})
-    return ContinuationContext(messages, tools, llm_call, config.model)
+    return ContinuationContext(messages, tools, llm_call, config.model, state.telemetry)
 
 
 # Jitter allowance for the deadline-versus-inner-timeout test below; see docs/agentic_gap_fill.md.

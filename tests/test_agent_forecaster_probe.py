@@ -14,7 +14,7 @@ from litellm.types.utils import Choices, Message, ModelResponse, Usage
 from metaculus_bot.llm_configs import ASTRA_FORECASTER, OPUS_FORECASTER, SOL_FORECASTER
 from metaculus_bot.research import agentic_gap_fill
 from metaculus_bot.research.agentic import llm as agentic_llm
-from metaculus_bot.research.agentic.types import ContinuationContext, LoopConfig, LoopResult, LoopTelemetry
+from metaculus_bot.research.agentic.types import CallUsage, ContinuationContext, LoopConfig, LoopResult, LoopTelemetry
 from scripts.probes.agent_forecaster_probe import (
     build_forecaster,
     load_question_by_post_id,
@@ -124,6 +124,7 @@ class TestAgentForecasterProbe:
         )
         telemetry = LoopTelemetry(
             steps=2,
+            per_call_usage=[CallUsage(1, 100, 10, 20, 30, 2)],
             tool_calls=3,
             per_tool_counts={"run_python": 1},
             cache_read_tokens=20,
@@ -194,6 +195,7 @@ class TestAgentForecasterProbe:
 
         result = await run_question(FakeBot(), question)  # type: ignore[arg-type]
 
+        assert result["loop_telemetry"]["per_call_usage"][0]["prompt_tokens"] == 100
         assert result["loop_telemetry"]["steps"] == 2
         assert result["loop_telemetry"]["python_calls"] == 1
         assert result["loop_telemetry"]["output_tokens_per_step"] == []
@@ -214,6 +216,7 @@ class TestAgentForecasterProbe:
             question_runner=fixed_result,
         )
         saved = json.loads((tmp_path / "probe.json").read_text())["questions"][0]
+        assert saved["loop_telemetry"]["per_call_usage"][0]["tool_calls"] == 2
         assert saved["loop_telemetry"]["steps"] == 2
         assert saved["continuation_forecast"]["cache_read_tokens"] == 10
         assert saved["peer_transcript_file"] == "1.peer_transcript.txt"

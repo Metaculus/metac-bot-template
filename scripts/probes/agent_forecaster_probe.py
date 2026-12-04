@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import dataclasses
 import json
 import logging
 import math
@@ -264,6 +265,7 @@ async def run_question(bot: TemplateForecaster, question: MetaculusQuestion) -> 
         },
         "loop_telemetry": {
             "steps": telemetry.steps,
+            "per_call_usage": [dataclasses.asdict(row) for row in telemetry.per_call_usage],
             "tool_calls": telemetry.tool_calls,
             "python_calls": telemetry.per_tool_counts.get("run_python", 0),
             "cache_read_tokens": telemetry.cache_read_tokens,

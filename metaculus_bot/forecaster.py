@@ -68,7 +68,7 @@ from metaculus_bot.forecaster_runners import (
     run_mc_forecast,
     run_numeric_forecast,
 )
-from metaculus_bot.llm_configs import MANTIC_FALLBACK_FORECASTER, OPUS_FORECASTER
+from metaculus_bot.llm_configs import MANTIC_FALLBACK_FORECASTER, OPUS_FORECASTER, forecaster_role
 from metaculus_bot.llm_setup import prepare_llm_config
 from metaculus_bot.member_forecast import (
     NUMERIC_COMBINE_METHOD_UNRECORDED,
@@ -87,6 +87,8 @@ from metaculus_bot.publish_gate import (
 )
 from metaculus_bot.publish_hardening import publish_attempt_failures, reset_publish_attempt_failures
 from metaculus_bot.question_platform import question_platform
+from metaculus_bot.research.agentic.llm import call_role
+from metaculus_bot.research.agentic.loop import _accumulate_cache_usage
 from metaculus_bot.research.agentic.loop_state import _parse_response_message
 from metaculus_bot.research.agentic.types import ContinuationContext, ResearchLoopResult
 from metaculus_bot.research.orchestrator import ResearchOrchestrator
@@ -129,7 +131,13 @@ class ContinuationForecaster:
         else:
             content = instruction + prompt
         messages = [*self.context.messages, {"role": "user", "content": content}]
-        response = await self.context.llm_call(messages, self.context.tools_json)
+        role_token = call_role.set(forecaster_role(OPUS_FORECASTER.model))
+        try:
+            response = await self.context.llm_call(messages, self.context.tools_json)
+        finally:
+            call_role.reset(role_token)
+        if self.context.telemetry is not None:
+            _accumulate_cache_usage(self.context.telemetry, response)
         message = _parse_response_message(response)
         if message.get("tool_calls"):
             raise ValueError("Forecast continuation returned tool calls")

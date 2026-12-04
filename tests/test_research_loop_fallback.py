@@ -427,3 +427,30 @@ class TestCloseLimitedSurvivors:
             assert await tasks[0] == "forecast"
         assert len(seen) == 1
         assert isinstance(seen[0], ContinuationForecaster)
+
+
+class TestLoopPlatformRoute:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("url", "key", "fallback", "expected"),
+        [
+            ("https://competitions.mantic.com/questions/123", "key", False, "anthropic"),
+            ("https://www.metaculus.com/questions/123", "key", False, "openrouter"),
+            ("https://competitions.mantic.com/questions/123", "", False, "openrouter"),
+            ("https://competitions.mantic.com/questions/123", "key", True, "openrouter"),
+        ],
+    )
+    async def test_driver_route(self, url, key, fallback, expected, monkeypatch):
+        monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
+        monkeypatch.setenv("PERSONAL_ANT_KEY", key)
+        question = make_real_binary_question()
+        question.page_url = url
+        responses = [
+            LoopResult("", LoopTelemetry(error="failure" if fallback else None, tool_calls=1), []),
+            LoopResult("", LoopTelemetry(tool_calls=1), []),
+        ]
+        runner = AsyncMock(side_effect=responses)
+        with patch("metaculus_bot.research.agentic_gap_fill.run_agentic_loop", runner):
+            await run_gap_fill_v2(question, "bundle", is_benchmarking=False, remaining_research_s=lambda: 1000.0)
+        assert runner.await_args is not None
+        assert runner.await_args.args[3].route == expected

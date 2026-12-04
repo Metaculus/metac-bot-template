@@ -186,6 +186,16 @@ class LoopConfig:
 
 
 @dataclass(slots=True)
+class CallUsage:
+    step: int
+    prompt_tokens: int
+    cache_read_tokens: int
+    cache_write_tokens: int
+    completion_tokens: int
+    tool_calls: int
+
+
+@dataclass(slots=True)
 class LoopTelemetry:
     """The GAP_FILL_V2 completion marker's fields; what each one counts: docs/agentic_gap_fill.md "Telemetry"."""
 
@@ -193,6 +203,7 @@ class LoopTelemetry:
     steps: int = 0
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
+    per_call_usage: list[CallUsage] = field(default_factory=list)
     tool_calls: int = 0
     per_tool_counts: dict[str, int] = field(default_factory=dict)
     rendered_fetches: int = 0
@@ -219,6 +230,7 @@ class ContinuationContext:
     tools_json: list[dict[str, Any]]
     llm_call: LlmCall
     driver_model: str
+    telemetry: LoopTelemetry | None = None
 
 
 @dataclass(slots=True)
