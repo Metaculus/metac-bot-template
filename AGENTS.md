@@ -42,7 +42,7 @@ and the autouse `_block_network_egress` fixture in `tests/conftest.py` raises on
 pulls and views: `make sync_all` and its parts, the `performance_analysis` package, `aggregation_replay`,
 `score_ghosts`, `close_margin_watch`, `supply_probe`, `supply_probe_mantic`, `dispatch_watch`, a bare
 `cronjob_dispatch_setup`, `cost_report`, `check_credits`, `scripts/probes/fetch_diagnostic.py`, which forces the paid
-rung off before probing, and `make backtest` with `plan`, `report` or `convert-legacy` (local files only) or `manifest`
+rung off before probing, and `make backtest_view` and `make backtest` with `plan`, `report`, `analyze` or `convert-legacy` (local files only) or `manifest`
 (Metaculus reads only).
 
 ## Repo overrides

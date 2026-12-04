@@ -2403,12 +2403,10 @@ prompt-trim directory's rows become `trimmed_prompt`), and keeps the old journal
 changes the source, and it refuses a source with an unresolved intent, an unfinished batch, or a completed batch whose
 replies are not all saved.
 
-The historical Benchmarker converter is not available: the archived reports contain no resolutions. The old
-`ensemble_analysis/ensemble_simulator.py` remains available for those benchmark files and reads files written by forecasting-tools' `Benchmarker`, which
-nothing in the repo produces any more (backlog task-56.15 "Decide the fate of the Benchmarker-only analysis tools"). For
-its binary baseline it reads `question.community_prediction_at_access_time`. Metaculus stopped filling that field when
-it removed `aggregations` from the list API, so on files written after the removal the simulator finds nothing and skips
-the question.
+Convert historical Benchmarker files with `make backtest ARGS="convert-legacy --benchmarker benchmarks --out <dir>"`.
+The converter writes one run directory per JSONL file. Historical forecasts have no usable resolutions, so their
+correlations are available but resolution scores and spot-peer scores are not. The former community-baseline scoring
+is retired; it used a community prediction that many archived reports lack.
 
 ## Comment privacy
 

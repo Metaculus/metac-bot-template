@@ -258,6 +258,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             max_cost=args.max_cost,
             top=args.top,
         )
+        if not any(member["scored"] for member in result["members"]):
+            print("No scores are available for these forecasts.")
         rendered = json.dumps(result, indent=2, allow_nan=False)
         if args.json_output:
             args.json_output.write_text(rendered + "\n", encoding="utf-8")

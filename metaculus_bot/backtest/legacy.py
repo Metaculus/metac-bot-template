@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import shutil
 from collections import defaultdict
 from dataclasses import asdict
@@ -14,7 +15,7 @@ from typing import Any
 
 from forecasting_tools import BinaryQuestion, MultipleChoiceQuestion, NumericQuestion
 from forecasting_tools.cp_benchmarking.benchmark_for_bot import BenchmarkForBot
-from forecasting_tools.data_models.numeric_report import NumericDistribution
+from forecasting_tools.data_models.numeric_report import NumericDefaults, NumericDistribution, Percentile
 from forecasting_tools.data_models.questions import DiscreteQuestion, MetaculusQuestion
 
 from metaculus_bot.backtest.manifest import (
@@ -28,6 +29,8 @@ from metaculus_bot.backtest.model_call import CallKey, custom_id
 from metaculus_bot.backtest.models import model_by_label
 from metaculus_bot.backtest.run_dir import CallRow, append_row, write_run_meta
 from metaculus_bot.backtest.runner import _model_metadata
+
+BENCHMARK_OPTION_SUM_TOLERANCE = 0.01
 
 LEGACY_REPORT_KEY_RENAMES = {"current": "reference", "trimmed": "treatment"}
 
@@ -162,10 +165,20 @@ def benchmarker_forecast(question: MetaculusQuestion, prediction: Any) -> float 
         return float(prediction)
     if isinstance(question, MultipleChoiceQuestion):
         options = {item["option_name"]: float(item["probability"]) for item in prediction["predicted_options"]}
-        return [options[option] for option in question.options]
+        unknown = options.keys() - set(question.options)
+        if unknown:
+            raise ValueError(f"unknown forecast options: {sorted(unknown)}")
+        if any(not math.isfinite(value) or value < 0 or value > 1 for value in options.values()):
+            raise ValueError("invalid option probability")
+        if not math.isclose(sum(options.values()), 1.0, abs_tol=BENCHMARK_OPTION_SUM_TOLERANCE):
+            raise ValueError("forecast option probabilities do not sum to one")
+        return [options.get(option, 0.0) for option in question.options]
     if isinstance(question, NumericQuestion):
-        distribution = NumericDistribution.model_validate(prediction)
-        return [float(point.percentile) for point in distribution.get_cdf()]
+        fields = dict(prediction)
+        fields["declared_percentiles"] = [Percentile(**item) for item in prediction["declared_percentiles"]]
+        distribution = NumericDistribution.model_construct(**fields)
+        count = distribution.cdf_size or NumericDefaults.DEFAULT_CDF_SIZE
+        return [float(distribution._get_cdf_at(index / (count - 1))) for index in range(count)]
     raise TypeError(f"unsupported question class {type(question).__name__}")
 
 
@@ -271,7 +284,17 @@ def _convert_benchmarker_file(path: Path, out_dir: Path) -> dict[str, Any]:
         model = benchmarker_model_name(name, config)
         models[model] = {}
         for report in record["forecast_reports"]:
-            entry, row, reason = _convert_benchmarker_report(report, out_dir, model)
+            try:
+                entry, row, reason = _convert_benchmarker_report(report, out_dir, model)
+            except (KeyError, ValueError, TypeError) as exc:
+                reasons.append(
+                    {
+                        "question_id": report["question"].get("id_of_question"),
+                        "model": model,
+                        "reason": f"{type(exc).__name__}: {exc}",
+                    }
+                )
+                continue
             if entry is None:
                 reasons.append(reason)
                 continue
@@ -302,7 +325,7 @@ def _convert_benchmarker_file(path: Path, out_dir: Path) -> dict[str, Any]:
             "arms": {"benchmarker": {"draws": max(draws.values(), default=1), "models": models}},
         },
     )
-    return {"scored_rows": len(rows), "questions": len(entries), "unscored": reasons}
+    return {"forecast_rows": len(rows), "questions": len(entries), "errors": reasons}
 
 
 def _convert_benchmarker_report(

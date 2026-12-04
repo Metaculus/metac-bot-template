@@ -1,4 +1,4 @@
-.PHONY: install lock test test_verbose all lint lint_imports deps format typecheck typecheck_ty cov audit run precommit precommit_all precommit_install analyze_correlations analyze_correlations_latest test_e2e test_live test_fast check_credits sync_research sync_telemetry sync_raw_research sync_all resync_from_store backfill_research download_research download_run_logs download_raw_research backfill_comments score_ghosts close_margin_watch supply_probe supply_probe_mantic probe_slugs verify_pull cost_report dispatch_watch cronjob_dispatch_setup run_mantic run_mantic_one backtest backtest_view probe_forecaster_timing probe_agent_forecaster replay_ladder artifacts_link artifacts_check artifacts_migrate trace_index review aggregation_replay
+.PHONY: install lock test test_verbose all lint lint_imports deps format typecheck typecheck_ty cov audit run precommit precommit_all precommit_install test_e2e test_live test_fast check_credits sync_research sync_telemetry sync_raw_research sync_all resync_from_store backfill_research download_research download_run_logs download_raw_research backfill_comments score_ghosts close_margin_watch supply_probe supply_probe_mantic probe_slugs verify_pull cost_report dispatch_watch cronjob_dispatch_setup run_mantic run_mantic_one backtest backtest_view probe_forecaster_timing probe_agent_forecaster replay_ladder artifacts_link artifacts_check artifacts_migrate trace_index review aggregation_replay
 
 # Stream logs live from recipes; avoid per-target buffering
 MAKEFLAGS += --output-sync=none
@@ -113,14 +113,6 @@ run_mantic_one:
 	$(if $(POST),,$(error run_mantic_one needs POST=<post id>[,<post id>...], e.g. make run_mantic_one POST=650))
 	DONATED_OPENROUTER_KEY_ENABLED=false $(call RUN_UNBUFFERED,main.py --mode mantic --only-posts $(POST))
 
-analyze_correlations:
-	$(call RUN_UNBUFFERED,analyze_correlations.py $(if $(FILE),$(FILE),benchmarks/))
-
-analyze_correlations_latest:
-	$(call RUN_UNBUFFERED,analyze_correlations.py $$(ls -t benchmarks/benchmarks_*.jsonl | head -1))
-
-analyze_correlations_latest_excluding:
-	$(call RUN_UNBUFFERED,analyze_correlations.py $$(ls -t benchmarks/benchmarks_*.jsonl | head -1) --exclude-models grok-4 gemini-2.5-pro)
 
 test_e2e:
 	$(call RUN_UNBUFFERED,-m pytest -m e2e -v --tb=short)

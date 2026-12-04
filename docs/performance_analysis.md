@@ -565,9 +565,7 @@ scaling FLATTERS misses and dulls hits: q44872 scored peer −15.0 against spot 
   keeps spot-scored and peer-only records in separate sort tiers.
 
 Bot-side scores are a different quantity entirely and are unaffected: Brier and log
-score in `performance_analysis/scoring.py`, `expected_baseline_score` in
-`scoring_patches.py` (a log score against the community prediction, not a platform peer
-score), and the backtest report (`metaculus_bot/backtest/report.py`), which converts its own
+score in `performance_analysis/scoring.py`, and the backtest report (`metaculus_bot/backtest/report.py`), which converts its own
 log scores with `baseline_to_peer_factor` and, for the single-arm level report, starts from the
 published `spot_peer_score`, never `peer_score`.
 

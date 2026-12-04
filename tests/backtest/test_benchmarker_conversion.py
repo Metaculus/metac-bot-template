@@ -4,9 +4,10 @@ import json
 from pathlib import Path
 
 import pytest
+from forecasting_tools import MultipleChoiceQuestion, NumericQuestion
 
 from metaculus_bot.backtest.analysis.correlations import correlations
-from metaculus_bot.backtest.legacy import convert_benchmarker
+from metaculus_bot.backtest.legacy import benchmarker_forecast, benchmarker_model_name, convert_benchmarker
 from metaculus_bot.backtest.manifest import load_manifest, rebuild_question
 from metaculus_bot.backtest.run_dir import load_rows
 
@@ -34,3 +35,74 @@ class TestBenchmarkerConversion:
         pair = correlations(rows)[(("benchmarker", "first"), ("benchmarker", "second"))]
         assert pair["pearson"] == pytest.approx(1)
         assert pair["binary_questions"] == 2
+
+    def test_concentrated_numeric_and_multiple_choice_validation(self) -> None:
+        fixture = (
+            Path(__file__).parents[1] / "fixtures" / "backtest_legacy" / "cross_pollination_main" / "manifest.json"
+        )
+        entries = load_manifest(fixture).questions
+        question = rebuild_question(next(e for e in entries if e.qtype == "numeric"))
+        assert isinstance(question, NumericQuestion)
+        low, high = question.lower_bound, question.upper_bound
+        prediction = {
+            "declared_percentiles": [
+                {"percentile": 0.01, "value": low},
+                {"percentile": 0.49, "value": (low + high) / 2},
+                {"percentile": 0.51, "value": (low + high) / 2 + (high - low) * 0.00001},
+                {"percentile": 0.99, "value": high},
+            ],
+            "lower_bound": low,
+            "upper_bound": high,
+            "open_lower_bound": question.open_lower_bound,
+            "open_upper_bound": question.open_upper_bound,
+            "zero_point": question.zero_point,
+            "cdf_size": 201,
+        }
+        converted = benchmarker_forecast(question, prediction)
+        assert isinstance(converted, list)
+        assert len(converted) == 201
+        mc = rebuild_question(next(e for e in entries if e.qtype == "multiple_choice"))
+        assert isinstance(mc, MultipleChoiceQuestion)
+        value = benchmarker_forecast(mc, {"predicted_options": [{"option_name": mc.options[0], "probability": 1.0}]})
+        assert value == [1.0] + [0.0] * (len(mc.options) - 1)
+        with pytest.raises(ValueError, match="unknown forecast options"):
+            benchmarker_forecast(mc, {"predicted_options": [{"option_name": "unknown", "probability": 1.0}]})
+        with pytest.raises(ValueError, match="do not sum"):
+            benchmarker_forecast(mc, {"predicted_options": [{"option_name": mc.options[0], "probability": 0.4}]})
+
+    def test_bad_option_is_reported_without_dropping_valid_report(self, tmp_path: Path) -> None:
+        fixture = (
+            Path(__file__).parents[1] / "fixtures" / "backtest_legacy" / "cross_pollination_main" / "manifest.json"
+        )
+        entries = load_manifest(fixture).questions
+        mc = rebuild_question(next(entry for entry in entries if entry.qtype == "multiple_choice"))
+        binary = rebuild_question(next(entry for entry in entries if entry.qtype == "binary"))
+        source = tmp_path / "benchmark.jsonl"
+        record = {
+            "explicit_name": "model",
+            "forecast_bot_config": {},
+            "forecast_reports": [
+                {
+                    "question": mc.to_json(),
+                    "prediction": {"predicted_options": [{"option_name": "unknown", "probability": 1.0}]},
+                },
+                {"question": binary.to_json(), "prediction": 0.3},
+            ],
+        }
+        source.write_text(json.dumps(record) + "\n")
+        result = convert_benchmarker(source, tmp_path / "out")["files"][source.name]
+        assert result["forecast_rows"] == 1
+        assert len(result["errors"]) == 1
+        assert "unknown forecast options" in result["errors"][0]["reason"]
+        assert len(load_rows(tmp_path / "out" / "benchmark" / "calls.jsonl")) == 1
+
+    def test_historical_model_identity(self) -> None:
+        assert (
+            benchmarker_model_name("Template | 1 x 2 | model", {"llms": {"default": {"model": "vendor/model:free"}}})
+            == "model"
+        )
+        config = {
+            "llms": {"forecasters": [{"model": "vendor/glm-4"}, {"model": "vendor/qwen3-235b"}]},
+            "aggregation_strategy": "mean",
+        }
+        assert benchmarker_model_name("Template | 1 x 2 | model", config) == "glm_qwen3_mean"

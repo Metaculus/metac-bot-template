@@ -30,6 +30,8 @@ if paths:
     )
     members = [member for member in members if member[1] in models]
     summaries = [member_summary(runs, member) for member in members]
+    if summaries and not any(item["scored"] for item in summaries):
+        st.info("No scores are available for these forecasts.")
     st.subheader("Member summary")
     st.dataframe([{key: value for key, value in summary.items() if key != "per_question"} for summary in summaries])
     comparison = {f"{item['arm']} / {item['model']}": item["mean"] for item in summaries if item["mean"] is not None}

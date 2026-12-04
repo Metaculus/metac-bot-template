@@ -5,9 +5,8 @@ round's per-model dimension needs on top, neither of which existed in the packag
 
 * a SUBSET aggregate — the median or mean of an arbitrary set of members, recombined the way
   production recombines them and log-scored, which is what a leave-one-out or
-  member-versus-ensemble counterfactual is made of. ``ensemble_analysis.EnsembleSimulator``
-  answers the same question from live ``BenchmarkForBot`` objects; this reads the archived
-  performance records, where the members survive only as declared values.
+  member-versus-ensemble counterfactual is made of. This reads archived performance records,
+  where the members survive only as declared values.
 * CENSORING detection — whether a member's numeric log score is pinned at the grid's own
   constraint floor and so carries no information about how far off the forecast was.
 

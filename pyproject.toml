@@ -23,7 +23,6 @@ dependencies = [
     "scipy>=1.12.0",
     "pandas>=2.2.3",
     "pydantic>=2.9.2,<3.0.0",
-    "typeguard>=4.5", # used by scoring_patches.py
     "trafilatura>=2.1.0",
     "defusedxml>=0.7.1",
     "json-repair>=0.61.1",
@@ -222,21 +221,17 @@ max-nested-blocks = 4
 ]
 # CLI entry points print by design.
 "scripts/**" = ["T201"]
-"analyze_correlations.py" = ["T201"]
 "main.py" = ["T201"]
 "metaculus_bot/check_openrouter_credits.py" = ["T201"]
 "metaculus_bot/performance_analysis/cli.py" = ["T201"]
 "metaculus_bot/backtest/cli.py" = ["T201"]
 # Monkey-patch modules: module-global state IS the design (patch flags, counters
 # whose bytecode-atomic increments are documented load-bearing in AGENTS.md).
-# scoring_patches.py is deliberately absent: its counters moved into the
-# scoring_diagnostics dataclass singleton, so it has no `global` statement left.
 "metaculus_bot/publish_hardening.py" = ["PLW0603"]
 "metaculus_bot/publish_gate.py" = ["PLW0603"]
 
 [tool.pytest.ini_options]
 # pythonpath=["."] replaces the legacy PYTHONPATH=. env hack so tests can import
-# repo-root module analyze_correlations and the
 # scripts package once metaculus_bot is installed editable.
 pythonpath = ["."]
 testpaths = ["tests"]
@@ -274,7 +269,6 @@ include = [
     "tests",
     "scripts",
     "main.py",
-    "analyze_correlations.py",
 ]
 exclude = [
     "**/__pycache__",
@@ -428,7 +422,7 @@ forbidden_modules = [
 # statsmodels/matplotlib-adjacent import cost inside a bot run and invite cycles.
 # Deliberately NOT extended to performance_analysis: forecaster.py and
 # comment/formatting.py both import performance_analysis.parsing today (the comment-marker
-# parsers are genuinely shared), so only ensemble_analysis is contractible on that side.
+# parsers are genuinely shared).
 [[tool.importlinter.contracts]]
 name = "the live pipeline does not import offline analysis or the benchmark harnesses"
 type = "forbidden"
@@ -447,7 +441,6 @@ source_modules = [
     "metaculus_bot.cli",
 ]
 forbidden_modules = [
-    "metaculus_bot.ensemble_analysis",
     "metaculus_bot.backtest",
     "metaculus_bot.trace_review",
 ]
@@ -487,19 +480,5 @@ forbidden_modules = [
     "metaculus_bot.value_extraction",
     "metaculus_bot.calibration",
     "metaculus_bot.performance_analysis",
-    "metaculus_bot.ensemble_analysis",
     "metaculus_bot.backtest",
 ]
-
-# The scoring split cut through shared mutable state: scoring_patches imports the parsers in
-# scoring_extraction, and the parsers used to reach back into scoring_patches from inside four
-# function bodies to bump the diagnostic counters, which is a real cycle (hoisting any of those
-# imports raises ImportError on a partially initialized module). The counters now live in the
-# scoring_diagnostics leaf, which imports nothing from the package, so the back-edge is gone;
-# this contract is what stops it coming back. grimp resolves function-scoped imports, so a
-# relapse fails here whether the import sits at module scope or inside a function.
-[[tool.importlinter.contracts]]
-name = "the scoring parsers do not import the scoring patches back"
-type = "forbidden"
-source_modules = ["metaculus_bot.scoring_extraction"]
-forbidden_modules = ["metaculus_bot.scoring_patches"]
