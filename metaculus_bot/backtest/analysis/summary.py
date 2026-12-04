@@ -23,7 +23,7 @@ def member_summary(runs: list[AnalysisRun], member: Member, qtypes: set[str] | N
         if metadata is None or model not in metadata["models"]:
             continue
         entries = {entry.question_id: entry for entry in run.manifest.questions if not qtypes or entry.qtype in qtypes}
-        planned += len(entries) * metadata["draws"]
+        planned += len(entries) * metadata["models"][model].get("draws", metadata["draws"])  # converted files vary
         types.update({qid: entry.qtype for qid, entry in entries.items()})
         for row in run.rows:
             if row.arm != arm or row.model != model or row.question_id not in entries:

@@ -48,16 +48,12 @@ def analyze(
     rows = [row for run in runs for row in run.rows if row.question_id in entries and (row.arm, row.model) in members]
     summaries = [member_summary(runs, member, qtypes) for member in members]
     matrices = correlations(rows, members)
-    candidates = []
-    for size in range(min_size, min(max_size or len(members), len(members)) + 1):
-        for subset in combinations(members, size):
-            cost = _subset_cost(subset, summaries)
-            if (cost is None and math.isfinite(max_cost)) or (cost is not None and cost > max_cost):
-                continue
-            result = evaluate(entries, rows, list(subset))
-            candidates.append(_candidate(subset, cost, result, matrices))
-    candidates.sort(key=lambda item: (item["production"] is not None, item["production"] or 0), reverse=True)
     all_members = evaluate(entries, rows, members)
+    common = {item["question_id"]: entries[item["question_id"]] for item in all_members["per_question"]}
+    sizes = range(min_size, min(max_size or len(members), len(members)) + 1)
+    candidates = _search_ensembles(
+        common, rows, members, summaries=summaries, matrices=matrices, sizes=sizes, max_cost=max_cost
+    )
     per_type = {
         qtype: fmean(item["production"] for item in all_members["per_question"] if item["qtype"] == qtype)
         for qtype in sorted({item["qtype"] for item in all_members["per_question"]})
@@ -69,6 +65,7 @@ def analyze(
         "members": summaries,
         "correlations": [{"left": left, "right": right, **value} for (left, right), value in matrices.items()],
         "correlation_matrices": _correlation_matrices(members, matrices),
+        "ensemble_questions": len(common),
         "ensembles": candidates[:top],
         "all_members": all_members,
         "per_type": per_type,
@@ -78,6 +75,29 @@ def analyze(
             entry.question_id for entry in entries.values() if entry.production_spot_peer_score is None
         ],
     }
+
+
+def _search_ensembles(
+    common: dict[int, Any],
+    rows: list,
+    members: list,
+    *,
+    summaries: list[dict[str, Any]],
+    matrices: dict,
+    sizes: range,
+    max_cost: float,
+) -> list[dict[str, Any]]:
+    """Score every member subset on the questions all members share, so the ranking compares like with like."""
+    common_rows = [row for row in rows if row.question_id in common]
+    candidates = []
+    for size in sizes:
+        for subset in combinations(members, size):
+            cost = _subset_cost(subset, summaries)
+            if (cost is None and math.isfinite(max_cost)) or (cost is not None and cost > max_cost):
+                continue
+            candidates.append(_candidate(subset, cost, evaluate(common, common_rows, list(subset)), matrices))
+    candidates.sort(key=lambda item: (item["production"] is not None, item["production"] or 0), reverse=True)
+    return candidates
 
 
 def _score_spreads(entries: dict[int, Any], summaries: list[dict[str, Any]]) -> list[dict[str, Any]]:

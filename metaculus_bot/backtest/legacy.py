@@ -183,7 +183,12 @@ def benchmarker_forecast(question: MetaculusQuestion, prediction: Any) -> float 
 
 
 def benchmarker_model_name(name: str, config: dict[str, Any]) -> str:
-    """Derive the same model label used by the historical benchmark analyzer."""
+    """Derive the historical analyzer's model label, keeping stacking runs apart from the single-model run."""
+    label = _benchmarker_base_label(name, config)
+    return f"{label}_stacking" if str(config.get("aggregation_strategy", "")).lower().endswith("stacking") else label
+
+
+def _benchmarker_base_label(name: str, config: dict[str, Any]) -> str:
     simple_name = name.strip()
     if simple_name and "|" not in simple_name and " " not in simple_name and len(simple_name.split("-")) <= 3:
         return simple_name
@@ -285,7 +290,7 @@ def _convert_benchmarker_file(path: Path, out_dir: Path) -> dict[str, Any]:
         models[model] = {}
         for report in record["forecast_reports"]:
             try:
-                entry, row, reason = _convert_benchmarker_report(report, out_dir, model)
+                entry, row = _convert_benchmarker_report(report, model)
             except (KeyError, ValueError, TypeError) as exc:
                 reasons.append(
                     {
@@ -295,10 +300,6 @@ def _convert_benchmarker_file(path: Path, out_dir: Path) -> dict[str, Any]:
                     }
                 )
                 continue
-            if entry is None:
-                reasons.append(reason)
-                continue
-            assert row is not None
             entries[entry.question_id] = entry
             draws[(entry.question_id, model)] += 1
             row.draw = draws[(entry.question_id, model)]
@@ -322,15 +323,21 @@ def _convert_benchmarker_file(path: Path, out_dir: Path) -> dict[str, Any]:
         {
             "format_version": 2,
             "label": path.stem,
-            "arms": {"benchmarker": {"draws": max(draws.values(), default=1), "models": models}},
+            "arms": {
+                "benchmarker": {
+                    "draws": max(draws.values(), default=1),
+                    "models": {
+                        model: {"draws": max((n for (_, m), n in draws.items() if m == model), default=0)}
+                        for model in models
+                    },
+                }
+            },
         },
     )
     return {"forecast_rows": len(rows), "questions": len(entries), "errors": reasons}
 
 
-def _convert_benchmarker_report(
-    report: dict[str, Any], out_dir: Path, model: str
-) -> tuple[ManifestQuestion | None, CallRow | None, dict[str, Any]]:
+def _convert_benchmarker_report(report: dict[str, Any], model: str) -> tuple[ManifestQuestion, CallRow]:
     source = report["question"]
     classes = {
         "binary": BinaryQuestion,
@@ -353,4 +360,4 @@ def _convert_benchmarker_report(
         cost_usd=report.get("price_estimate"),
         reply_text=report.get("explanation"),
     )
-    return entry, row, {}
+    return entry, row

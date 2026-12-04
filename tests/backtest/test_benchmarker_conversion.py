@@ -142,3 +142,22 @@ class TestBenchmarkerConversion:
         assert isinstance(result, list)
         assert len(result) == 201
         assert result[100] - result[99] > 0.2
+
+    def test_stacking_run_is_its_own_member_with_its_own_draw_count(self, tmp_path: Path) -> None:
+        fixture = (
+            Path(__file__).parents[1] / "fixtures" / "backtest_legacy" / "cross_pollination_main" / "manifest.json"
+        )
+        entries = [entry for entry in load_manifest(fixture).questions if entry.qtype == "binary"]
+        reports = [{"question": rebuild_question(entry).to_json(), "prediction": 0.4} for entry in entries]
+        single = {
+            "llms": {"default": {"model": "openrouter/qwen/qwen3"}},
+            "aggregation_strategy": "AggregationStrategy.MEAN",
+        }
+        stacking = {**single, "aggregation_strategy": "AggregationStrategy.STACKING"}
+        records = [{"explicit_name": None, "forecast_bot_config": single, "forecast_reports": reports}]
+        records += [{"explicit_name": None, "forecast_bot_config": stacking, "forecast_reports": reports}] * 2
+        source = tmp_path / "benchmark.jsonl"
+        source.write_text("".join(json.dumps(record) + "\n" for record in records))
+        convert_benchmarker(source, tmp_path / "output")
+        run = json.loads((tmp_path / "output" / "benchmark" / "run.json").read_text())
+        assert run["arms"]["benchmarker"]["models"] == {"qwen3": {"draws": 1}, "qwen3_stacking": {"draws": 2}}
