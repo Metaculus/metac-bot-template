@@ -237,12 +237,13 @@ pythonpath = ["."]
 testpaths = ["tests"]
 markers = [
     "slow: computationally intensive tests",
+    "backtest_parity: slow local comparison against saved real backtest reports",
     "live: requires real API keys and makes real LLM calls (deselected by default)",
     "e2e: end-to-end pipeline tests with mocked LLMs",
     "integration: cross-component contract tests",
     "allow_network: opt out of the autouse network-egress guard (real sockets to non-localhost hosts)",
 ]
-addopts = "-m 'not live'"
+addopts = "-m 'not live and not backtest_parity'"
 asyncio_mode = "auto"
 
 [tool.coverage.run]

@@ -1,0 +1,131 @@
+"""Convert saved legacy bench runs to the shared run directory format."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from collections import defaultdict
+from pathlib import Path
+from typing import Any
+
+from metaculus_bot.backtest.model_call import CallKey, custom_id
+from metaculus_bot.backtest.run_dir import CallRow, append_row, write_run_meta
+
+LEGACY_REPORT_KEY_RENAMES = {"current": "reference", "trimmed": "treatment"}
+
+LEGACY_STAGE_TO_ARM = {
+    "first": "production_prompt",
+    "peers_full": "peers_full",
+    "peers_forecasts": "peers_forecasts",
+    "second_look": "second_look",
+}
+
+
+def _records(path: Path) -> list[dict[str, Any]]:
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def _validate_journal(directory: Path, rows: list[dict[str, Any]]) -> None:
+    replies = {
+        custom_id(CallKey(row["question_id"], row["stage"], row["model"], row["draw"]), row["prompt_sha256"])
+        for row in rows
+        if row.get("reply_text") is not None
+    }
+    intents: set[str] = set()
+    pending: set[str] = set()
+    for record in _records(directory / "batches.jsonl"):
+        event = record.get("event")
+        if event == "intent":
+            intents.add(record["intent_id"])
+        elif event == "rejected":
+            intents.discard(record["intent_id"])
+        elif event == "failed":
+            pending.discard(record["batch_id"])
+        elif event == "completed":
+            pending.discard(record["batch_id"])
+            missing = set(record["custom_ids"]) - replies
+            if missing:
+                raise ValueError(f"completed batch has {len(missing)} unsaved replies: {directory}")
+        elif "batch_id" in record and "estimate" in record:
+            intents.discard(record["intent_id"])
+            pending.add(record["batch_id"])
+    if intents or pending:
+        raise ValueError(f"unresolved batch journal in {directory}")
+
+
+def _metadata_models(value: Any) -> dict[str, dict[str, Any]]:
+    if isinstance(value, list):
+        return {model["label"]: {**model, "batch_api": model.get("batch_api", False)} for model in value}
+    return {label: {**model, "batch_api": model.get("batch_api", False)} for label, model in value.items()}
+
+
+def _forecaster_spend(metadata: list[dict[str, Any]], source_rows: list[list[dict[str, Any]]]) -> dict[str, float]:
+    forecaster: dict[str, float] = defaultdict(float)
+    for meta, rows in zip(metadata, source_rows, strict=True):
+        if "forecaster_usd" in meta:
+            for model, amount in meta["forecaster_usd"].items():
+                forecaster[model] += amount
+        else:
+            latest = {(r["question_id"], r["stage"], r["model"], r["draw"]): r for r in rows}
+            for row in latest.values():
+                forecaster[row["model"]] += row.get("cost_usd") or 0.0
+    return dict(forecaster)
+
+
+def convert_legacy_run(cross_pollination_dir: Path, prompt_trim_dir: Path | None, out_dir: Path) -> None:
+    """Write a version 2 copy after checking every legacy batch is recoverable."""
+    if out_dir.exists():
+        raise FileExistsError(out_dir)
+    sources = [cross_pollination_dir] + ([prompt_trim_dir] if prompt_trim_dir is not None else [])
+    source_rows = [_records(source / "calls.jsonl") for source in sources]
+    metadata = [json.loads((source / "run.json").read_text(encoding="utf-8")) for source in sources]
+    for source, rows in zip(sources, source_rows, strict=True):
+        _validate_journal(source, rows)
+    converted: list[CallRow] = []
+    arms: dict[str, dict[str, Any]] = {}
+    for index, (rows, meta) in enumerate(zip(source_rows, metadata, strict=True)):
+        models = _metadata_models(meta.get("models", {}))
+        models.update(_metadata_models(meta.get("prompt_trim_models", {})))
+        for original in rows:
+            row = dict(original)
+            stage = row.pop("stage")
+            arm = "trimmed_prompt" if index and stage == "first" else LEGACY_STAGE_TO_ARM[stage]
+            extra = {key: row.pop(key, None) for key in ("peer_order", "correction_kind")}
+            converted.append(CallRow(**row, arm=arm, extra=extra))
+            arm_meta = arms.setdefault(arm, {"draws": 0, "models": {}})
+            arm_meta["draws"] = max(arm_meta["draws"], row["draw"])
+            arm_meta["models"][row["model"]] = models[row["model"]]
+    participants = {
+        arm: [
+            model for model in ("haiku", "deepseek", "glm") if any(r.arm == arm and r.model == model for r in converted)
+        ]
+        for arm in ("peers_full", "peers_forecasts", "second_look")
+        if arm in arms
+    }
+    forecaster = _forecaster_spend(metadata, source_rows)
+    out_dir.mkdir(parents=True)
+    shutil.copyfile(cross_pollination_dir / "manifest.json", out_dir / "manifest.json")
+    for row in converted:
+        append_row(out_dir / "calls.jsonl", row)
+    journals = [source / "batches.jsonl" for source in sources if (source / "batches.jsonl").exists()]
+    if journals:
+        (out_dir / "legacy_batches.jsonl").write_text(
+            "".join(path.read_text(encoding="utf-8") for path in journals), encoding="utf-8"
+        )
+    write_run_meta(
+        out_dir,
+        {
+            "format_version": 2,
+            "label": sources[-1].name,
+            "arms": arms,
+            "participants": participants,
+            "invocations": [],
+            "spend": {
+                "forecaster_usd": dict(forecaster),
+                "parser_usd": sum(meta.get("parser_usd", meta.get("parser_usd_this_process", 0)) for meta in metadata),
+            },
+            "converted_from": [str(source) for source in sources],
+        },
+    )

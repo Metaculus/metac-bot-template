@@ -15,6 +15,7 @@ import numpy as np
 from forecasting_tools import MultipleChoiceQuestion, NumericQuestion
 from forecasting_tools.data_models.questions import OutOfBoundsResolution
 
+from metaculus_bot.backtest.ensemble import mean_forecast
 from metaculus_bot.backtest.manifest import (
     Manifest,
     ManifestQuestion,
@@ -23,6 +24,11 @@ from metaculus_bot.backtest.manifest import (
 )
 from metaculus_bot.backtest.model_call import EMPTY_REPLY_ERROR
 from metaculus_bot.backtest.reply_scoring import STATUS_API_ERROR, STATUS_SCORED, resolution_label
+from metaculus_bot.constants import (
+    BACKTEST_REPORT_BOOTSTRAP_RESAMPLES,
+    BACKTEST_REPORT_ENSEMBLE_MISSING_STATUS,
+    BACKTEST_REPORT_MAX_INLINE_LIST,
+)
 from metaculus_bot.performance_analysis.paired_comparison import PairedScoreRow, compare_paired
 from metaculus_bot.scoring_common import baseline_to_peer_factor, brier_score, resolution_to_bucket_index
 from scripts.probes.cross_pollination_bench.aggregate import score_forecast
@@ -31,9 +37,6 @@ from scripts.probes.cross_pollination_bench.report import _interval
 from scripts.probes.cross_pollination_bench.rows import STAGE_FIRST, BenchCallRow, has_empty_reply
 
 logger = logging.getLogger(__name__)
-BOOTSTRAP_RESAMPLES = 5_000
-MAX_INLINE_LIST = 12
-ENSEMBLE_MISSING_STATUS = "missing_or_unscored"
 
 
 def first_rows(rows: Sequence[BenchCallRow], models: Sequence[str]) -> dict[str, dict[int, dict[int, BenchCallRow]]]:
@@ -80,7 +83,7 @@ def _mean_median(values: Sequence[float]) -> dict[str, float | int | None]:
 
 def _cost_summary(rows: Sequence[BenchCallRow]) -> dict[str, Any]:
     # A question the ensemble lacks a member for made no ensemble call; counting it as zero tokens dilutes the means.
-    rows = [row for row in rows if row.status != ENSEMBLE_MISSING_STATUS]
+    rows = [row for row in rows if row.status != BACKTEST_REPORT_ENSEMBLE_MISSING_STATUS]
     result: dict[str, Any] = {"n_calls": len(rows)}
     for field in ("prompt_tokens", "completion_tokens", "reasoning_tokens", "elapsed_s"):
         values = [float(getattr(row, field)) for row in rows]
@@ -142,7 +145,10 @@ def _reliability(observations: Sequence[tuple[float, float]]) -> dict[str, Any]:
 
 
 def _bootstrap_ece(
-    question_observations: dict[int, list[tuple[float, float]]], *, seed: int, resamples: int = BOOTSTRAP_RESAMPLES
+    question_observations: dict[int, list[tuple[float, float]]],
+    *,
+    seed: int,
+    resamples: int = BACKTEST_REPORT_BOOTSTRAP_RESAMPLES,
 ) -> dict[str, Any]:
     question_ids = sorted(qid for qid, observations in question_observations.items() if observations)
     if not question_ids:
@@ -601,7 +607,7 @@ def _tail_metrics(
     paired_rows: Sequence[dict[str, Any]],
     *,
     seed: int,
-    resamples: int = BOOTSTRAP_RESAMPLES,
+    resamples: int = BACKTEST_REPORT_BOOTSTRAP_RESAMPLES,
 ) -> dict[str, Any]:
     """Summarize extreme peer scores and paired draw swings with event-level Bayesian intervals."""
     forecasts, swings = _tail_observations(per_question, paired_rows)
@@ -711,20 +717,6 @@ def _tail_rate_differences(
     return result
 
 
-def _mean_forecast(forecasts: Sequence[float | list[float]], qid: int) -> float | list[float]:
-    first = forecasts[0]
-    if isinstance(first, list):
-        if any(not isinstance(forecast, list) or len(forecast) != len(first) for forecast in forecasts):
-            raise ValueError(f"question {qid}: ensemble forecast lists must have equal lengths")
-        return [
-            statistics.fmean(cast(list[float], forecast)[index] for forecast in forecasts)
-            for index in range(len(first))
-        ]
-    if any(isinstance(forecast, list) for forecast in forecasts):
-        raise ValueError(f"question {qid}: ensemble forecast types differ")
-    return statistics.fmean(cast(float, forecast) for forecast in forecasts)
-
-
 def _ensemble_row(*, entry: ManifestQuestion, draw: int, rows: Sequence[BenchCallRow]) -> BenchCallRow:
     if not all(_scored(row) and row.forecast is not None for row in rows):
         missing = [row.model for row in rows if not _scored(row) or row.forecast is None]
@@ -734,13 +726,13 @@ def _ensemble_row(*, entry: ManifestQuestion, draw: int, rows: Sequence[BenchCal
             model="ensemble_mean",
             draw=draw,
             stage=STAGE_FIRST,
-            status=ENSEMBLE_MISSING_STATUS,
+            status=BACKTEST_REPORT_ENSEMBLE_MISSING_STATUS,
             prompt_sha256="ensemble_mean",
             rung="aggregate",
             error=f"missing or unscored models: {', '.join(missing)}",
         )
-    forecast = _mean_forecast([cast(float | list[float], row.forecast) for row in rows], entry.question_id)
     question = rebuild_question(entry)
+    forecast = mean_forecast(question, [cast(float | list[float], row.forecast) for row in rows])
     resolution = bench_resolution(entry, question)
     return BenchCallRow(
         question_id=entry.question_id,
@@ -1002,7 +994,7 @@ def _display(value: Any) -> str:
         return f"{value:.4g}"
     if value is None:
         return "—"
-    if isinstance(value, list) and len(value) > MAX_INLINE_LIST:
+    if isinstance(value, list) and len(value) > BACKTEST_REPORT_MAX_INLINE_LIST:
         return f"({len(value)} values, in results.json)"
     if isinstance(value, (dict, list)):
         return json.dumps(value, sort_keys=True, separators=(",", ":"))

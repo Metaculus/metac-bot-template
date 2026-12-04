@@ -768,3 +768,7 @@ RAW_RESEARCH_MAX_PAYLOAD_CHARS: int = 200_000
 # and visible output. Explicit limits avoid lower, provider-dependent defaults.
 OPENROUTER_OUTPUT_TOKEN_LIMIT: int = 128_000  # Current OpenAI and Anthropic production slots.
 GEMINI_OUTPUT_TOKEN_LIMIT: int = 65_536  # Argon's lowest route; Carbon's Vertex US/EU routes (2026-11-13).
+
+BACKTEST_REPORT_BOOTSTRAP_RESAMPLES: int = 5_000
+BACKTEST_REPORT_MAX_INLINE_LIST: int = 12
+BACKTEST_REPORT_ENSEMBLE_MISSING_STATUS: str = "missing_or_unscored"
