@@ -52,5 +52,7 @@ Student-t paired fit (questions nested in tournaments), strict sampler gate pass
 A pipeline-behaviour change: add the merge-to-main committer timestamp of the merge that lands 26169e12 to
 `performance_analysis/eras.py` as a fine sub-era (task "Mean-pooling era boundary"). Re-read the numeric family with
 `make aggregation_replay` once the four-member roster has about 30 resolved numeric questions; revisit only if the mean
-is clearly worse there. Binary and multiple choice return only with a replay that shows a gain. The STACKER_OUTCOME value
+is clearly worse there. Binary and multiple choice use the structural mean rule recorded in decision-42; their replay was neutral and does not establish a measured gain. The STACKER_OUTCOME value
 `fallback_median` keeps its spelling (a telemetry contract) although CDF questions now pool by mean on that path.
+
+Decision-42, accepted 2026-12-04, supersedes this sentence for binary and multiple-choice questions; the mean follows from the new panel structure, not a replay gain.

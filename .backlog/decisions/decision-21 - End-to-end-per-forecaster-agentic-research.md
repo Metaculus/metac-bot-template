@@ -15,3 +15,7 @@ Migrated from FUTURE.md (deleted 2026-11-24), section "Rejected: do not re-propo
 ## Consequences
 
 Status `rejected`. Do not re-propose without new evidence; the original text above states any revival condition.
+
+## Supersession
+
+Superseded by decision-41, accepted 2026-12-04 on the new Fall 2026 FutureEval leaderboard pairs and our loop telemetry and loss-trace evidence.

@@ -15,3 +15,7 @@ Mean over median, always-on stacking, the stacker as judge, and coherence weight
 ## Consequences
 
 Status `rejected`. Do not re-propose without new evidence; the original text above states any revival condition.
+
+## Supersession
+
+The binary and multiple-choice mean rejection is superseded by decision-42, accepted 2026-12-04 on structural grounds for the new non-exchangeable panel; the replay was neutral.

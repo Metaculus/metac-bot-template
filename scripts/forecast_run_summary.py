@@ -69,6 +69,7 @@ ERROR_LABELS = {
     "unknown": "unknown error",
 }
 DROP_CAUSES = {
+    "continuation_fallback",
     "error_other",
     "parse_extraction",
     "timeout_soft_deadline",

@@ -1,9 +1,10 @@
 ---
 id: TASK-10
 title: Gap-fill v1 for the fall
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-24 18:24'
+updated_date: '2026-12-04 09:49'
 labels:
   - operator-decides
   - research
@@ -20,3 +21,9 @@ ordinal: 10000
 
 Migrated from FUTURE.md (deleted 2026-11-24), section "Open, operator decides".
 <!-- SECTION:DESCRIPTION:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Overtaken by decision-43: gap-fill v1 is removed in the agent-forecaster change.
+<!-- SECTION:FINAL_SUMMARY:END -->

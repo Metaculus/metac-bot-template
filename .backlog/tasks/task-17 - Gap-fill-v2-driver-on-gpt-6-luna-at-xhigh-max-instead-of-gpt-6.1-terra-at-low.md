@@ -1,9 +1,10 @@
 ---
 id: TASK-17
 title: Gap-fill v2 driver on gpt-6-luna at xhigh/max instead of gpt-6.1-terra at low
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-24 18:24'
+updated_date: '2026-12-04 09:49'
 labels:
   - priced-lever
   - research
@@ -21,3 +22,9 @@ ordinal: 17000
 
 Migrated from FUTURE.md (deleted 2026-11-24), section "Open, priced levers not yet built".
 <!-- SECTION:DESCRIPTION:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Overtaken by decision-41: the Terra-low driver is replaced by the Opus research driver, which continues into its published forecast. The Luna effort comparison is no longer the planned driver change.
+<!-- SECTION:FINAL_SUMMARY:END -->

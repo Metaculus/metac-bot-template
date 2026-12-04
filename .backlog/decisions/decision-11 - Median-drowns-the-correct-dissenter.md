@@ -15,3 +15,7 @@ Migrated from FUTURE.md (deleted 2026-11-24), section "Rejected: do not re-propo
 ## Consequences
 
 Status `rejected`. Do not re-propose without new evidence; the original text above states any revival condition.
+
+## Supersession
+
+Superseded by decision-42, accepted 2026-12-04: mean aggregation gives the information-leading member weight in the new non-exchangeable panel; the replay was neutral.
