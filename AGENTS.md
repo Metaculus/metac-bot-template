@@ -19,15 +19,10 @@ run, surface the exact command and rough cost, then stop.
 |---|---|
 | `make run` / `python main.py` in any live mode (`test_questions`, `tournament`, `metaculus_cup`, `minibench`, `mantic`) | credits AND publishes |
 | `make run_mantic`, `make run_mantic_one POST=<id>` (`--mode mantic`, `--only-posts`) | ~$3/question, publishes to Mantic Crucible, PERSONAL keys only: needs `DONATED_OPENROUTER_KEY_ENABLED=false`, fails shut without it |
-| `make backtest_smoke_test` / `_small` / `_medium` / `_large` | every forecaster and research call plus the leakage screen; no publish |
-| `make backtest_with_cache` | research replayed from `--research-dir`, forecaster spend still real |
-| `make benchmark_run_*` | deprecated, still fans the real ensemble over real questions |
+| `make backtest ARGS="run --run-dir <dir> --experiment <name> --budget-usd <X> --i-accept-spend"` | forecaster calls on archived research plus salvage-parser calls; no publish; refuses without both flags; the budget caps this one invocation; `--batch-api` costs about half the sync rate and a submitted batch cannot be cancelled; the free `plan` subcommand prints the estimate to quote |
 | `make test_live` | the only suite leaving the network; a `:free` slug, so cents, but real calls needing a key |
 | `make probe_resolver QUESTION=<id>` | resolver grid, personal key; refuses without `ARGS="--i-accept-spend"` |
 | `make probe_forecaster_timing ARGS="--qid <id> --model <name> --i-accept-spend"` | one forecaster call; roughly $0.10 Argon or $0.50 Fable |
-| `make cross_pollination_bench` | smoke uses a $1 cap and main runs use a $20 cap; Haiku and Sonnet use the shared key, the other models personal; `ARGS="--run-dir <dir> --dry-run"`, `--rescore` and `--analyze` are free, `--build-manifest` makes Metaculus reads only; `--batch-api` uses batch pricing at about half the sync rates, and submitted batches cannot be cancelled |
-| `make prompt_trim_bench ARGS="--cross-pollination-run-dir <dir> --current-arm --i-accept-spend"` | production prompt, two draws per model; appends reusable `first` rows to the manifest directory's `calls.jsonl`; spend gate and $2 default cap apply; `--dry-run` is free; `--batch-api` uses batch pricing at about half the sync rates, and submitted batches cannot be cancelled |
-| `make prompt_trim_bench ARGS="--cross-pollination-run-dir <dir> --run-dir <trimmed-dir> --i-accept-spend"` | one trimmed-prompt call per question and model using its configured key route, $2 default cap; reuse current rows already saved in `<dir>`; `--dry-run` is free; `--batch-api` uses batch pricing at about half the sync rates, and submitted batches cannot be cancelled |
 | `uv run python scripts/probes/gemini_verify.py --i-accept-spend` | three live google-genai calls, personal AI Studio key; refuses without the flag |
 | Any bot workflow run or dispatch (`run_bot_on_*.yaml`, `test_bot*.yaml`); any edit to a `schedule:` block or to a research or model flag that adds runs or raises per-run cost | spends and publishes exactly as a local run |
 | `make cronjob_dispatch_setup ARGS="--apply"` | every firing it adds is a paid, publishing bot run |
@@ -45,9 +40,10 @@ expected and not worth raising, and the Metaculus Cup workflow is enabled for fa
 `audit`, `deps`, `lint_imports`, `precommit*`. The suite is self-contained: `e2e` means full pipeline with MOCKED LLMs,
 and the autouse `_block_network_egress` fixture in `tests/conftest.py` raises on any non-loopback connect. Read-only
 pulls and views: `make sync_all` and its parts, the `performance_analysis` package, `aggregation_replay`,
-`score_ghosts`, `close_margin_watch`, `supply_probe`, `supply_probe_mantic`, `benchmark_display`, `dispatch_watch`, a
-bare `cronjob_dispatch_setup`, `cost_report`, `check_credits`, and `scripts/probes/fetch_diagnostic.py`, which forces
-the paid rung off before probing.
+`score_ghosts`, `close_margin_watch`, `supply_probe`, `supply_probe_mantic`, `dispatch_watch`, a bare
+`cronjob_dispatch_setup`, `cost_report`, `check_credits`, `scripts/probes/fetch_diagnostic.py`, which forces the paid
+rung off before probing, and `make backtest` with `plan`, `report` or `convert-legacy` (local files only) or `manifest`
+(Metaculus reads only).
 
 ## Repo overrides
 
@@ -66,11 +62,12 @@ Metaculus fork with the same API shape, through a swapped platform client. Aggre
 `CONDITIONAL_STACKING`, but **stacking is disabled in production, so prod publishes the MEDIAN of the raw forecasts for
 binary and multiple choice, and the pointwise MEAN of the members' CDFs for numeric, discrete and date questions.**
 
-`main.py` is a shim re-exporting `TemplateForecaster` and invoking the CLI, `backtest.py` scores predictions against real
-resolutions, and `community_benchmark.py` is DEPRECATED apart from `make benchmark_display`. Inside `metaculus_bot/`: the
-per-question pipeline is `forecaster.py` and `cli.py`, research `research/`, numeric math `numeric/`, aggregation and
-publish hardening `aggregation_pipeline.py` / `publish_hardening.py` / `publish_gate.py`, residual analysis
-`performance_analysis/`, the Mantic seam `mantic.py` / `question_platform.py`. Sync, analysis and probe tooling is in
+`main.py` is a shim re-exporting `TemplateForecaster` and invoking the CLI. Inside `metaculus_bot/`: the per-question
+pipeline is `forecaster.py` and `cli.py`, research `research/`, numeric math `numeric/`, aggregation and publish
+hardening `aggregation_pipeline.py` / `publish_hardening.py` / `publish_gate.py`, residual analysis
+`performance_analysis/`, the Mantic seam `mantic.py` / `question_platform.py`, and the one offline backtest framework
+`backtest/` (replays resolved questions on archived research; CLI `make backtest ARGS="<subcommand> ..."`, experiments
+in `backtest/experiments/`, detail in `docs/operations.md` "Backtesting"). Sync, analysis and probe tooling is in
 `scripts/`, where only `probes/fetch_diagnostic.py` is free to run. `docs/architecture.md` is the module map, and
 `scratch_docs_and_planning/` holds dated plans, the live ones being the residual playbook, the fall 2026
 preregistration and the fetch-ladder unification plan.

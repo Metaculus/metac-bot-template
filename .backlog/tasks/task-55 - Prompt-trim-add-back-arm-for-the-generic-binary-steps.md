@@ -4,7 +4,7 @@ title: 'Prompt trim: add-back arm for the generic binary steps'
 status: To Do
 assignee: []
 created_date: '2026-12-02 23:55'
-updated_date: '2026-12-03 06:55'
+updated_date: '2026-12-04 05:59'
 labels:
   - prompt
   - analysis
@@ -26,4 +26,6 @@ Follow-up to backlog task-52 (operator: try eventually). The trimmed prompt lost
 2026-12-03, operator: the arm is the trimmed prompt plus the four incident rules the trim dropped (count-process rule, anchor on your math, conjunctive clause pricing, resolution decomposition) as standalone rules, still without the analysis template, persona and generic best-practice text; the explicit base-rate step is dropped as generic. About 2.50 USD at batch prices for DeepSeek, GLM and Haiku on 234 questions plus Sonnet on 60. Proposed decision rule: adopt if the pooled loss is under 1 point and the MC loss is gone, then confirm on December questions. Waits on task-56 (P0) and runs on the unified framework.
 
 2026-12-03: the unified framework is planned in scratch_docs_and_planning/backtest_unification_plan_2026-12-03.md. This run is the framework's paid acceptance test and waits on task-56.14 (the arm lands as an arm definition only, then operator sign-off on a Haiku batch smoke and the full run).
+
+2026-12-03: the framework is ready (task-56). The add-back arm is one Arm in metaculus_bot/backtest/experiments/prompt_trim.py plus its test (task-56.14). It can run in the converted task-52 run directories, which already hold the production_prompt reference rows, with make backtest ARGS="plan|run --run-dir <converted dir> --experiment prompt_trim --arms <add-back arm> --batch-api"; run needs --budget-usd and --i-accept-spend and the operator's approval. A separate run directory is no longer needed.
 <!-- SECTION:NOTES:END -->

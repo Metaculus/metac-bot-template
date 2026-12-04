@@ -101,8 +101,10 @@ make format      # ruff format + autofix
 
 Everything below costs money. A live run calls every model and research source for each new
 question, about $2.60 per question in API credits, and publishes the result to the platform. A
-backtest replays already-resolved questions and scores the bot against the actual outcomes. It
-spends the same credits per question and publishes nothing.
+backtest replays already-resolved questions on the research the bot archived when it forecast them,
+calls only the forecasting models, and scores the replies against the actual outcomes. It publishes
+nothing, its free `plan` step prints the cost before anything is spent, and its paid `run` step
+refuses to start without a dollar budget. `docs/operations.md` "Backtesting" explains the workflow.
 
 `--mode tournament`, the default, forecasts the current FutureEval bot tournament.
 `metaculus_cup` forecasts the Metaculus Cup, `minibench` forecasts Metaculus's MiniBench
@@ -117,7 +119,7 @@ so donated credits are never spent outside Metaculus.
 make run                                                    # --mode tournament
 uv run python main.py --mode metaculus_cup
 uv run python main.py --mode tournament --only-posts 12345
-make backtest_smoke_test   # 4 questions; backtest_small, _medium and _large run 12, 32 and 100
+make backtest ARGS="plan --run-dir <dir> --experiment production"   # free: counts and prices the calls
 ```
 
 In production the bot runs from GitHub Actions, with the credentials in repository secrets. The

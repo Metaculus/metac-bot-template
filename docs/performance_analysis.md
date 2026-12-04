@@ -43,8 +43,8 @@ free**: it hits only the Metaculus API (the tournament's resolved posts, paged o
 list endpoint under `with_cp=true` so each page already carries the token's own
 `my_forecasts` and no per-post GET is issued, plus the bot's own comments, user id
 275109, auth via `METACULUS_TOKEN`), makes no LLM or research calls and publishes
-nothing, so it is **not subject to the repo's cost gate** (unlike `make backtest_*` and
-live runs).
+nothing, so it is **not subject to the repo's cost gate** (unlike `make backtest ARGS="run ..."`
+and live runs).
 
 **`--output` is required for a live pull and saves on the `--cached` path too.** It has no
 default: it used to be `scratch/performance_data.json`, which is gitignored and absent in a
@@ -227,8 +227,10 @@ Reading rules that follow from this:
 - `latest_timestamp` is the winning record's timestamp, not a freshness signal.
 - `scripts/research_sync/verify_completeness.py` gates the merge stage: a question
   holding an artifact record must be served by one in `latest/`.
-- `make backtest_with_cache` logs the source split it replays, so pre- and
-  post-2026-08-03 cached-backtest numbers are not comparable.
+- A backtest manifest (`metaculus_bot/backtest/manifest.py`) reads the winning record in
+  `latest/` for each question and skips a record marked `is_trimmed`, so it never replays
+  research shortened for a comment. It does not record the record class, so read `source`
+  in `latest/` before comparing backtests built from different archive snapshots.
 
 ### The research record's fields
 
@@ -566,7 +568,9 @@ scaling FLATTERS misses and dulls hits: q44872 scored peer −15.0 against spot 
 Bot-side scores are a different quantity entirely and are unaffected: Brier and log
 score in `performance_analysis/scoring.py`, `expected_baseline_score` in
 `scoring_patches.py` (a log score against the community prediction, not a platform peer
-score), and `backtest.py`'s own scoring, which never reads platform peer at all.
+score), and the backtest report (`metaculus_bot/backtest/report.py`), which converts its own
+log scores with `baseline_to_peer_factor` and, for the single-arm level report, starts from the
+published `spot_peer_score`, never `peer_score`.
 
 ## Price a counterfactual with `spot_peer_delta`, never by hand
 
@@ -811,6 +815,66 @@ Call `prepare_paired_data` to validate and index rows, then use `compare_paired`
 robustness summaries. Use `fit_model` and `summarize_fit` directly when a caller needs one likelihood or a custom
 analysis. The sampler controls, thresholds and diagnostics policy are explicit arguments; failed diagnostics raise
 unless the caller opts to record them as warnings.
+
+The main caller is the backtest report, `metaculus_bot/backtest/report.py` (how to run it is in `docs/operations.md`
+"Backtesting"). For each question and model it averages each arm's scored draws, takes treatment minus reference in
+spot-peer points, and passes those rows to `compare_paired` per model, pooled over models and for the ensemble, with
+`allow_diagnostics_warnings=False` so a failed sampler diagnostic stops the report. The paired rows it fitted are saved
+as `paired_rows.jsonl` beside the report, so a different analysis can start from them.
+
+## Model ability on one scale
+
+`metaculus_bot.performance_analysis.model_ability` puts every LLM that has served as an ensemble member on one
+ability scale, so models from different eras can be compared although they never forecast the same questions. The
+reference design is Epoch's Capabilities Index (github.com/epoch-research/eci-public, MIT): a per-model ability, a
+per-item term that absorbs difficulty, sum-to-zero identification and wide ability priors. The likelihood is our own,
+because the response here is a continuous score per model and question rather than a benchmark accuracy.
+
+`make model_ability` reads `backtests/trace_index/` (build it with `make trace_index`) and writes `ability.csv`,
+`pairwise.csv`, `linking.csv` and `summary.json` to `scratch/model_ability/`. It is free and offline. The results
+notebook is `notebooks/model_ability.py` (marimo, not a project dependency):
+`uv run --with marimo marimo edit notebooks/model_ability.py`. Its fits are cached on disk by marimo, so the first run
+takes about half an hour and later runs a few seconds.
+
+**The response is the member's own score, never a peer score.** `own_score` in `members.parquet` is the Metaculus
+baseline log score of the member's declared forecast scored alone (`member_replay.replay_solo_score`). It is
+absolute, so the strength of the other bots, which has risen over time, does not enter it. Binary scores are
+recomputed from `prob_on_outcome` with the 2% and 98% clamp, because comment values are post-clamp and the clamp was
+1% and 99% before the widening flip. Numeric scores at the grid's floor (`score_censored`) are kept as observed: the
+floor is what such a forecast earns.
+
+**The model.** `score[q, m] = offset[q] + ability[m] + noise`, with normal noise whose scale is one value per
+question type times one multiplier per model. The question offset has a flat prior and is integrated out in closed
+form, so the fit has about 60 parameters and samples in a few minutes under the strict gate in
+`posterior_summary.py`. Ability is in score points per question relative to the mean of the fitted models, so the
+difference between two abilities is the expected difference in their scores on the same question. Comparisons across
+eras rest on chains of shared questions; `linking_table` reports each pair's direct overlap, hops and weakest link,
+and the preparation step raises if the model graph is disconnected.
+
+**Why the noise scale is not per question.** A per-question scale (with or without a discrimination term tying ability
+gaps to it) was tried and rejected on 2026-12-03. It weights calm questions far above surprising ones, so it measures
+advantage on a typical question and forgives confident misses: it turned gemini-3.1-pro-preview's raw paired deficit
+against gpt-5.5 (-8.3 points on 198 shared questions) into a lead of +12.9. Gaps between models do grow with a
+question's spread, but sublinearly (fitted exponent 0.38). Ties at the binary clamp also make per-question scales
+degenerate. The additive model reproduces raw paired means within their bootstrap intervals; the notebook's Section 5
+shows the comparison.
+
+**What is left out.** The exclusion cohorts in `cohorts.py` (known-bug and degraded-run questions), questions with
+fewer than two fitted members, and models with fewer than `MIN_ROWS_PER_MODEL` rows, which are listed as not
+estimable. `MODEL_ALIASES` merges `claude-4.6-opus` into `claude-opus-4.6`, one OpenRouter model under an old and new
+slug; the notebook refits without the merge as a check. The research record classes (artifact, comment backfill, log
+backfill) do not split member scores, which come from the published comment.
+
+**Checks** (`model_ability_checks.py`, run by the notebook): recovery of known abilities simulated from the model on
+the real model-by-question pattern; recovery when binary forecasts with per-model sharpness and noise are simulated and
+scored by the real rule, which tests the mean-points estimand on skewed scores; prior and posterior predictive checks
+per model and per type; and refits with `gemini-3.1-pro-preview` split by config era. The normal noise does not
+reproduce the lower tail of each model's scores, which are more often close to their co-members and occasionally much
+further away; the recovery checks show the ability intervals hold up under scores like that.
+
+**Reading rules.** Ability is one number per model, pooled over question types on the score scale, so binary
+questions weigh most. A model id run at another reasoning effort is treated as the same model. The score is a member's
+forecast scored alone, not its contribution to the published aggregate.
 
 ## Building a round's cluster structure
 
@@ -1597,8 +1661,9 @@ now reaches the collector. It does not enter the dataset:
 `collector.py` `_process_single_question` skips it with a WARNING naming the question and
 the post (`Skipping Q<id> (post <id>): date question, excluded from residual analysis by
 decision`), ahead of `parse_resolution`, which would otherwise have filed it under "Unknown
-question type" and made the exclusion look like a parser bug. The backtest
-(`backtest/question_prep.py`) carries the same exclusion at its seam, and
+question type" and made the exclusion look like a parser bug. The backtest manifest
+(`backtest/manifest.py`) builds from this dataset and accepts binary, multiple-choice, numeric
+and discrete questions only, and
 `scripts/score_ghosts.py` counts date ghosts by type and says
 in its report that none can be scored. The decision is recorded in backlog task-26 "Mantic, awaiting live data" and holds until a date question has resolved under the live date path. A round pull
 over a tournament with date questions logs one such WARNING per resolved date question; their

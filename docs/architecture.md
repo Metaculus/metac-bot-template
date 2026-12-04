@@ -340,8 +340,8 @@ build, CDF-space aggregation (`numeric_view` at every routing site) and publish 
 with `is_date` set so the comment renders dates through the framework formatter. Nominal bounds
 are read from the API's `scaling` block and never derived for a date question. The analysis
 side stays date-free by decision, each at an explicit seam: the backtest
-(`backtest/question_prep.py`), the residual
-dataset (`performance_analysis/collector.py`), reusable ghost parsing and CDF helpers
+manifest (`backtest/manifest.py`, which accepts binary, multiple-choice, numeric and discrete
+questions only), the residual dataset (`performance_analysis/collector.py`), reusable ghost parsing and CDF helpers
 (`performance_analysis/ghosts.py`), and the report scorer (`scripts/score_ghosts.py`);
 see `docs/performance_analysis.md` "Date questions are excluded from the dataset". Detail:
 [numeric_pipeline.md](numeric_pipeline.md) and `docs/operations.md` "Date questions".
@@ -719,13 +719,22 @@ What the bot takes from the framework, and the one place it overrides it:
   delegates to it) so it returns our pre-computed `PCHIP_CDF_POINTS`-point PCHIP CDF. The
   framework's own CDF builder is used only on the fallback path.
 
+The offline backtest framework (`metaculus_bot/backtest/`, see `docs/operations.md` "Backtesting") does not run
+`TemplateForecaster` or send its forecaster calls through `GeneralLlm`. The bot wraps every forecaster call in a
+per-call deadline and a per-question time budget, which a backtest should not replay, and a Batch API reply never
+passes through litellm, so litellm's cost tracking would not see it. So `backtest/model_call.py` calls
+`litellm.acompletion` directly in sync mode and `backtest/batch_call.py` calls OpenRouter's batch endpoint. Each reply
+then goes through the same reply-to-prediction functions the production runners use (`binary_prediction_from_reply`,
+`mc_prediction_from_reply`, `numeric_prediction_from_reply` in `forecaster_runners.py`), with a `GeneralLlm` salvage
+parser because the extraction ladder takes one. The production experiment combines members through
+`AggregationPipeline.base_combine` and `floor_published_tails`.
+
 ### Harness seams on the constructor
 
 Three constructor details exist for the harnesses and the framework rather than for the
-per-question pipeline. `self.name` is declared on the instance because the benchmark and
-backtest harnesses tag each bot with a display name (`benchmark/bot_factory.py` sets
-`bot.name = spec["name"]`, and `backtest.py` filters on it); declaring it makes the attribute
-statically known instead of needing scattered type ignores. `metaculus_client` is the client
+per-question pipeline. `self.name` is declared on the instance and defaults to the class name.
+The benchmark harness that set a display name on each bot has been deleted, and nothing in the
+repo or in forecasting-tools reads the attribute now. `metaculus_client` is the client
 the framework uses for the tournament fetch and every publish POST: `None` keeps its default
 Metaculus client, and mantic mode injects a `ManticClient` (see "Entry points" above).
 `required_successful_predictions=0.0` disables the framework's own success-rate gate so the
@@ -1264,7 +1273,7 @@ function-scoped import needs one of exactly three real justifications, and its
    `scripts/score_ghosts.py`; `asknews_sdk.AsyncAskNewsSDK` and
    `constants.NATIVE_SEARCH_WALL_TIMEOUT` from `research/providers.py`;
    `constants.FETCH_GET_RETRIES` from `fetch_hardening.py`;
-   `fallback_openrouter.build_llm_with_openrouter_fallback` from `research/targeted.py`;
+   `fallback_openrouter.build_llm_with_openrouter_fallback` from `research/targeted.py`.
 3. **A real circular import**: verify it by hoisting and importing, do not assume.
    Prefer fixing the module layout over keeping the lazy import.
 
@@ -1319,6 +1328,7 @@ welcome.
 | Model roster (source of truth) | `metaculus_bot/llm_configs.py` |
 | Prompts | `metaculus_bot/prompts.py` |
 | Constants / thresholds / env flags | `metaculus_bot/constants.py` |
+| Offline backtests (one CLI, `make backtest`; never imported by the live pipeline) | `metaculus_bot/backtest/`: `cli.py` (subcommands `manifest`, `plan`, `run`, `report`, `convert-legacy`), `manifest.py` (frozen question set and archived research), `experiment.py` (`Arm`, `Experiment`), `experiments/` (`production`, `prompt_trim`, `cross_pollination`, `section_strip`), `runner.py` (rounds in dependency order, resume), `estimate.py` (pre-flight cost), `spend.py` (`InvocationBudget`), `model_call.py` and `batch_call.py` (sync and Batch API calls), `run_dir.py` (`calls.jsonl`, `run.json`, the run lock), `reply_scoring.py`, `ensemble.py`, `report.py` (the arm-versus-arm and single-arm reports), `legacy.py` (conversion of old bench run directories) |
 | Offline trace review (index builder and Streamlit app; never imported by the live pipeline) | `metaculus_bot/trace_review/` (`build.py`, `sources.py`, `views.py`); see [trace_review.md](trace_review.md) |
 
 ## Related docs

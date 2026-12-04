@@ -719,7 +719,7 @@ queries per prompt (`usage_metadata` plus
 08-28), so the real draw is ≈ 850-1,400 queries/month, ≈ 17-28% of the allowance.
 
 The spring-2026 billing arc, explained: gap-fill's 5x grounded-call multiplier
-plus backtest volume (`backtest_large` = 600 grounded prompts/run) blew past
+plus the live-research backtest of the time (about 600 grounded prompts per 100-question run) blew past
 5,000/month → per-query overage → prepaid-credit top-up debits ("started getting
 billed"); the 2026-06-25 resolver migration (`a51617e`) cut the multiplier and new
 charges stopped, with a residual ~$1/month of token spend silently drawing down
@@ -1645,21 +1645,11 @@ The paid run is the operator's last step.
   competitions.mantic.com. `--only-posts <ids>` / `make run_mantic_one POST=<id>`
   is the same run narrowed to the listed post ids, so one question's worth of
   spend. See "Mantic" above.
-- `make backtest_smoke_test` / `_small` / `_medium` / `_large`: spends on every
-  forecaster and research call, plus one `LEAKAGE_DETECTOR_MODEL` call per
-  question for the leakage screen. No publish (the benchmark config sets
-  `publish_reports_to_metaculus=False` and `is_benchmarking=True`), but real
-  money. The per-target question counts are the `--num-questions` values in the
-  Makefile.
-- `make backtest_with_cache`: the `--research-dir` flag replays archived
-  research instead of fetching it, so the research and leakage-screen calls go
-  away. The live ensemble still forecasts every question, so forecaster spend is
-  real. A question with no archived record falls back to live research and the
-  run logs a warning saying so.
-- `make benchmark_run_*`: deprecated, since `community_benchmark.py` baseline
-  scoring broke when Metaculus dropped `aggregations` from the list API, but the
-  `run` and `custom` modes still fan the real ensemble over real questions.
-  Prefer `make backtest_*`.
+- `make backtest ARGS="run ..."`: calls the models of the chosen backtest experiment on archived
+  research and publishes nothing. It refuses to start without `--i-accept-spend` and `--budget-usd`, which caps what
+  that one invocation commits. With `--batch-api` the calls cost about half the sync price, and a submitted batch
+  cannot be cancelled, so submission commits its spend. Quote the estimate from the free `plan` subcommand when asking.
+  See "Backtesting" below.
 - `make test_live`: the only test target that leaves the network. It pins a
   `:free` OpenRouter model slug so the dollar figure is near zero, but the calls
   are real and need a live key, so it still goes through the operator.
@@ -1680,42 +1670,6 @@ The paid run is the operator's last step.
   (the donated key is forced off); the script prints its ceiling first and refuses without
   `ARGS="--i-accept-spend"`. Narrow with `ARGS="--grid current:high luna:low"` or
   `ARGS="--gaps 1,2"`.
-- `make cross_pollination_bench`: freezes resolved questions and archived research into a manifest, then compares
-  independent forecasts with three update variants. `ARGS="--build-manifest --perf-json <path>"` performs Metaculus
-  reads only. Inspect the estimate with `ARGS="--run-dir <dir> --dry-run"`; paid calls require a separate
-  `--i-accept-spend` and stay under the $20 main-run cap (the four-question smoke run uses a $1 cap). `--rescore`
-  rebuilds the report from saved calls without network access. `--analyze` runs the hierarchical model and robustness
-  checks from `paired_rows.jsonl`, writes `analysis.json`, and updates the decision in the report without provider calls.
-  Haiku and Sonnet use the shared key; the other models use the
-  personal key. Salvage-parser calls are not included in the estimate. In sync mode the spend cap is checked before
-  each call, so calls already in flight can take measured spend past the cap by up to the number of concurrent calls
-  multiplied by the per-call cost. With `--batch-api`, each asynchronous Batch API batch contains one model and
-  provider route, with prices about half the sync rates. The dry run reports batch-price estimates and the number of
-  batches.
-  Before each submission, the bench checks prior spend plus its expected-token estimate against the spend cap and
-  reports the maximum-token cost. It records submitted batch IDs and custom IDs in `batches.jsonl` before waiting
-  for results; resume polls those batches instead of submitting the same requests again. A run directory rejects
-  mixing sync and batch modes for the same model. Failed or expired batches produce API-error rows and can be retried
-  on a later resume. The bench takes an exclusive `.batch-api.lock` for the run directory, so a concurrent process
-  using that directory fails fast. It fsyncs a submission intent before the create request; if the response is lost
-  or ambiguous, the unresolved intent remains in `batches.jsonl` and resume refuses to resubmit its custom IDs until
-  an operator manually reconciles the outcome. OpenRouter results are available for 30 days after they are written;
-  resume after that retention window can receive HTTP 410. Providers in this lineup cannot cancel a submitted batch,
-  so submission commits the spend.
-- `make prompt_trim_bench`: compares the production forecasting prompt with the trimmed prompt using frozen research.
-  First build a question manifest with `--build-manifest`; that mode reads the Metaculus API but makes no model calls.
-  `--current-arm` forecasts with the production prompt and appends two reusable `first` draw rows to the manifest
-  directory's `calls.jsonl`. The trimmed run uses `--cross-pollination-run-dir <manifest-dir> --run-dir <trimmed-dir>`.
-  Both forecasting arms require `--i-accept-spend`; `--dry-run` estimates calls without invoking models. Reports can
-  combine pairs with repeated `--batch <current-dir> <trimmed-dir>` arguments and `--report-dir <output-dir>`. Add
-  `--batch-api` to use OpenRouter's asynchronous Batch API at about half the sync rates; the dry run reports the
-  batch-price estimate and batch count. Before each batch submission the bench checks prior spend plus expected-token
-  cost against the cap and reports the maximum-token cost. It appends submitted batch IDs and custom IDs to
-  `batches.jsonl` before waiting. A resumed run polls recorded batches and does not submit their requests again;
-  failed or expired batches become API-error rows and may be retried on a later resume. A submitted batch cannot be
-  cancelled for these providers, so its spend is committed. A run directory rejects mixing sync and batch modes for
-  the same model and is protected by an exclusive `.batch-api.lock`. If the batch-create response is ambiguous, the
-  durable intent blocks resubmission of its custom IDs until manual reconciliation.
 - Any script that invokes a research provider or the ensemble against real
   questions, including one an agent writes on the spot.
 
@@ -1743,7 +1697,8 @@ The paid run is the operator's last step.
   largest single prompt) and the week-over-week median. The question denominator is
   `CREDIT_RUN_SUMMARY` where a run has one, else its `FORECASTERS_SURVIVED` lines.
   `ARGS="--days 7"` narrows the default 30-day window.
-- `make benchmark_display`: views saved benchmark results, no forecasting.
+- `make backtest` with `plan`, `report` or `convert-legacy`: reads and writes local run directories only.
+  `manifest` reads the Metaculus API for each selected question and calls no model.
 - `make check_credits`: reads the `/auth/key` balance for both OpenRouter keys.
 
 The test suite is safe by construction, not by convention. The `e2e` marker
@@ -2252,37 +2207,205 @@ Never paste a full key into chat and never commit one; `.env` is gitignored.
 
 ## Backtesting
 
-The primary benchmark scores bot predictions against actual question
-resolutions. It spends API credits (it runs the real ensemble and research), so
-it is gated by the cost rule above.
+A backtest replays resolved Metaculus questions through forecasting models and scores the replies against the real
+outcomes. It runs no research. Each question's research text comes from the research archive
+(`backtests/research_archive/latest/`, built by `make sync_research`), so a replay reads the same research the bot
+read when it forecast that question. Scores are reported in spot-peer points: the report computes the Metaculus log
+score of each reply and converts score differences with `baseline_to_peer_factor` (`metaculus_bot/scoring_common.py`).
+All backtest code lives in `metaculus_bot/backtest/` and runs through one command, `make backtest ARGS="<subcommand>
+..."`, which is `uv run python -m metaculus_bot.backtest`. Only the `run` subcommand calls models and spends money
+(see "Cost discipline" above); `manifest` reads the Metaculus API, and `plan`, `report` and `convert-legacy` read and
+write local files only.
 
-```bash
-make backtest_smoke_test   # 4 questions
-make backtest_small        # 12
-make backtest_medium       # 32
-make backtest_large        # 100
-```
+### Experiments and arms
 
-The prediction-market snapshot and the resolution-source fetcher are hard-off
-under `is_benchmarking=True` to avoid leaking post-resolution data, so their
-forecasting value cannot be measured by these targets. They were validated via
-manual `test_bot.yaml` prod-mode runs and opt-in live integration tests instead.
+An arm is one way of asking a model for a forecast. It is a function that builds the request messages for a question, a
+model and a draw number, together with a fixed number of draws per question and model, so an arm with two draws asks
+each model twice per question. An experiment is a named set of arms plus the models it runs by default, the ensemble
+rule its report uses and the arm pairs its report compares by default. An arm can depend on other arms. A dependent arm
+runs in a later round and receives its parents' scored replies for the same draw. The cross-pollination update arms use
+this to show each model its own first answer and its peers' answers. The registry is `EXPERIMENTS` in
+`metaculus_bot/backtest/experiments/__init__.py`, and each experiment has its own module beside it:
 
-To backtest against cached, non-leaky research from the archive:
+| Experiment | Arms (draws per question and model) | Default models | Default report |
+|---|---|---|---|
+| `production` | `production_prompt` (1) | the production forecaster roster | one level per model and for the production ensemble, against the published forecast |
+| `prompt_trim` | `production_prompt` (2), `trimmed_prompt` (1) | `deepseek` | `trimmed_prompt` against `production_prompt` |
+| `cross_pollination` | `production_prompt` (2); `peers_full`, `peers_forecasts` and `second_look` (2 each), which depend on `production_prompt` | `haiku`, `deepseek`, `glm` | its own report: aggregates, movement, correction kinds and a decision rule |
+| `section_strip` | `full_research`, `minus_gap_fill_v1`, `minus_gap_fill_v2`, `minus_both_gap_fills` (3 each) | `haiku`, `deepseek`, `glm` | `minus_gap_fill_v1` against `full_research` |
 
-```bash
-make backtest_with_cache   # uses backtests/research_archive/latest
-```
+`--models` overrides the default models with labels from `metaculus_bot/backtest/models.py`: `haiku`, `deepseek`,
+`glm`, the opt-in `sonnet`, and one label per roster slot, which is the display name the bot's comments use for that
+model. The roster slots take their slug, reasoning effort and maximum tokens from `FORECASTER_LLMS` in `llm_configs.py`,
+and their provider pin, key route and prices from `FORECASTER_BACKTEST_ROUTES` beside it. Calls for Haiku,
+Sonnet and the roster slots on the shared route go out on `OAI_ANTH_OPENROUTER_KEY`, and calls for every other model
+go out on the personal `OPENROUTER_API_KEY`.
 
-The old `community_benchmark.py` path is deprecated: Metaculus removed the
-`aggregations` field from the list API, so baseline scoring is broken.
-`make benchmark_display` still views old results.
+### Running a backtest
 
-The same API removal is why `question.community_prediction_at_access_time` is
-always `None` on a newly-fetched question. Benchmark files written before the
-removal still carry real values in that field, so
-`ensemble_analysis/ensemble_simulator.py` keeps reading it for its binary
-baseline score: on fresh data it simply finds nothing and skips the question.
+1. Pull the residual dataset and refresh the research archive, both free: `uv run python -m
+   metaculus_bot.performance_analysis --tournament <slug> --output <perf.json>` (see
+   `docs/performance_analysis.md`) and `make sync_research`.
+2. Build a manifest: `make backtest ARGS="manifest --perf-json <perf.json> --leak-cutoff-date <date>
+   --newest-model-release-date <date>"`. It creates `scratch/backtest_runs/backtest_<UTC time>/manifest.json` and prints
+   that path; the directory holding it is the run directory for every later step.
+3. Price the run: `make backtest ARGS="plan --run-dir <dir> --experiment <name> --batch-api"`. It prints the calls to
+   send, the saved rows it will reuse, the estimated dollars per model, the number of batches, and how many reference
+   draws are missing for each default comparison.
+4. Get the operator's approval for that estimate, then run: `make backtest ARGS="run --run-dir <dir> --experiment
+   <name> --batch-api --budget-usd <X> --i-accept-spend"`.
+5. If the run stops, fix the cause and repeat the same `run` command. It resumes where the saved rows end.
+6. Write the report: `make backtest ARGS="report --run-dir <dir> --experiment <name>"`.
+
+The manifest keeps a question when it is on Metaculus, has a usable resolution in the residual dataset, and has an
+archive record dated after `--leak-cutoff-date` that holds the full research text. Records saved in an older schema
+with shortened research are skipped. `--newest-model-release-date` marks each question archived after that date as
+"after release". Set it to the release date of the newest model in the run: then every model was released before the
+bot forecast an after-release question, so no model can have seen its outcome in training. The report shows those
+questions separately. Both dates are required and are written into the
+manifest. `--type-quota binary=30 numeric=20` takes the earliest-archived questions of each named type,
+`--exclude-manifest <path>` drops questions already in another manifest, and `--event-map <file>` (a JSON object from
+question id to event key) groups related questions for the statistical fit, which otherwise groups them by title.
+The manifest freezes each question, its resolution, the forecast the bot published, that forecast's spot-peer score and
+a hash of the research text. A run raises if the archived research for a question no longer matches its hash.
+
+`plan` and `run` share their selection options. `--arms` runs only the named arms, `--models` the named models,
+`--questions` the listed question ids, and `--max-draw N` only the first N draws of each arm, which is useful for a
+smoke run. `--output-tokens` (default 4000) is the expected completion size per call that the estimate uses. It is not
+a limit: every request asks for the model's own maximum tokens. In sync mode `--question-concurrency` (default 1) sets
+how many calls run at once.
+
+### The budget
+
+`--budget-usd` is required, has no default, and caps what one `run` invocation commits. Spend recorded by earlier
+invocations in the same run directory does not count against it, and neither does a batch that an earlier invocation
+submitted and this one only collects, because that spend was approved when it was submitted. Before it makes any call,
+`run` estimates every outstanding call at uncached prices and exits with status 1 if the estimate exceeds the budget,
+unless the journal holds submitted batches still to collect. In sync mode each call reserves its own estimate before it
+is sent, and a call that does not fit is saved as `skipped_spend_cap` and stops the run. In batch mode the whole
+batch's estimate is checked before submission. The salvage parser, which the extraction ladder calls when a reply's
+forecast block cannot be read directly, runs on the same model at low reasoning effort on the personal key. Its
+charges count against the budget but are not in the estimate.
+
+The run also stops when a reply arrives with no charge attached, because the spend could no longer be measured, and
+when OpenRouter refuses a key or model with HTTP 401, 402 or 403. It exits with status 1 whenever it stopped early.
+Estimates use uncached input prices, so real spend is usually lower: in the 2026-12-03 Sonnet batch run, Anthropic's
+automatic prompt caching brought the cost to about 64% of the batch-price estimate (backlog task-54). Each invocation appends
+its budget, its forecaster spend, its parser spend and its stop reason to `invocations` in `run.json`, and `spend`
+there holds the cumulative totals per model.
+
+### Batch mode and resuming
+
+`--batch-api` sends calls through OpenRouter's Batch API at about half the sync price. Only models with a batch
+variant can use it; `plan` raises for one without. The runner submits one batch per model per round, split at 1,000
+requests, and pins each batch to the one provider named in the model's table entry, with fallbacks off. Before each
+submission it writes an intent record to `batches.jsonl` and syncs it to disk, then records the batch id once
+OpenRouter accepts the batch. Providers in this lineup cannot cancel a submitted batch, so submission commits its spend. Anthropic batches
+of 20 to 80 requests have finished in 4 to 8 minutes.
+
+To resume, rerun the same `run` command. The runner keeps every saved reply, polls batches recorded in the journal
+instead of submitting their requests again, and resends calls that failed, came back empty or were skipped for the
+budget. If a batch-create response was lost, its intent stays unresolved and the run refuses to start until someone
+reconciles that batch by hand. OpenRouter keeps batch results for 30 days, so a resume after that can get HTTP 410. The
+runner holds an exclusive lock on `.run.lock`, so a second process on the same directory fails at once. Each arm and
+model keeps the settings it started with (slug, provider pin, reasoning, maximum tokens, and batch or sync), and a run
+with different settings raises "model metadata changed". A saved reply whose prompt would now render differently
+raises "prompt changed", so a changed prompt needs a new arm name or a new run directory. An arm's draw count may grow
+between runs.
+
+A run directory holds these files:
+
+- `manifest.json`, the frozen question set.
+- `run.json`, in format version 2: the model settings per arm, the models taking part in each dependent arm, one entry
+  per invocation, and cumulative spend and status counts.
+- `calls.jsonl`, one appended row per call. When a call has several rows, the latest one for that question, arm,
+  model and draw counts.
+- `batches.jsonl`, the batch journal, once a batch has been submitted.
+- `run.log`, and `prompts/<arm>/<question id>.txt` with the first block of each rendered prompt.
+- `results.json`, `paired_rows.jsonl`, `analysis.json` and `SUMMARY.md`, written by `report`.
+
+### Reports
+
+`report` rebuilds everything from the saved rows. For a comparison, each question and model gets one score per arm,
+the mean over that arm's scored draws, and a question enters the comparison only when both arms have at least one
+scored draw for that model. Every other selected question is listed in `results.json` with the reason it was left out.
+The paired differences (treatment minus reference) are fitted with `compare_paired` from
+`metaculus_bot/performance_analysis/paired_comparison.py` under the strict sampler gate, per model, pooled over models,
+and for the ensemble, which is the mean of the members for `prompt_trim` and `section_strip`. The report adds
+per-type tables, calibration, probability integral transform (PIT) coverage, tails, tokens and cost, and a separate
+fit on the after-release questions when there are at least ten of them.
+
+`--compare TREATMENT:REFERENCE` picks the pair. Without it the report uses the experiment's first default comparison,
+so the other two `section_strip` comparisons each need their own `--compare` and `--report-dir`. Output goes to the
+first `--run-dir` unless `--report-dir` names another directory. Repeating `--run-dir` pools several run directories,
+which must not share question ids. `--questions` or `--questions-file` restricts the report to a question selection,
+so a question that was never meant to run is not mistaken for a failed call. `--type-weights binary=2 numeric=1` sets
+the type mix of the headline effect, and `--mcmc-draws`, `--mcmc-tune`, `--mcmc-chains` and `--mcmc-seed` control the
+sampler. `cross_pollination` writes its own report from one run directory; `--smoke-checks` there skips the
+statistical fit when a smoke run lacks some comparisons.
+
+The `production` experiment has one arm, so its report is a level report against what the bot published. For each
+question it starts from the published forecast's spot-peer score and adds the replay's log-score difference from the
+published forecast, converted with `baseline_to_peer_factor`. It reports this level per model and for the production
+ensemble, which combines the members through `AggregationPipeline.base_combine` and `floor_published_tails`, the same
+steps production applies with stacking off. Questions without a published spot-peer score are listed as excluded. The
+report does not support `--compare` for this experiment.
+
+### Fidelity limits of the production experiment
+
+The production experiment replays the forecasting stage on archived research, and `SUMMARY.md` repeats these limits:
+
+1. Research is not run. A change to a research provider or to gap-fill can be tested only as an edit of archived text,
+   as `section_strip` does. The archived text includes the prediction-market and resolution-source sections that
+   production saw.
+2. Deadlines, retries and key fallback are not replayed. The backtest waits for every reply, and a member whose call
+   fails outright is left out of that question's ensemble.
+3. Every call is pinned to one provider per model, where production lets OpenRouter route.
+4. Binary, multiple-choice, numeric and discrete Metaculus questions are covered. Date questions and Mantic per-bin
+   elicitation are not.
+5. Stacking is not run; it is disabled in production.
+6. One replay draw is compared with one published draw, made by the models and prompt of that day.
+7. A model released after a question was forecast may know its outcome. The leak cutoff and the after-release split are
+   sensitivity checks, not proof.
+8. Batch and sync calls are assumed equivalent. One Sonnet check on 2026-12-03 found the same reasoning setting on both
+   paths.
+9. The comment and publish path is not exercised. `make test_e2e` covers it with mocked models.
+
+### Adding an arm
+
+1. In the experiment's module under `metaculus_bot/backtest/experiments/`, write a request builder that takes
+   `(context, model, draw, parents)` and returns an `ArmRequest` or an `ArmSkip` (`backtest/experiment.py`).
+   `context.question` and `context.research` hold the frozen question and its archived research.
+   `render_prompt(context.question, research)` from `backtest/prompting.py` renders the production prompt.
+   `first_messages(prompt)` from `backtest/model_call.py` wraps one prompt, and `follow_up_messages(prompt, block)`
+   adds a follow-up block after it. Return `ArmSkip("skipped_not_applicable")` when the arm does not apply to a
+   question. The runner calls the builder with the prompt clock set to the time of the question's archive record,
+   so dates in the prompt match the day the bot forecast it.
+2. Wrap the builder as `Arm("<descriptive_name>", <draws>, builder)`. A dependent arm also passes
+   `depends_on=("<parent arm>",)` and reads `parents[("<parent arm>", <model label>)]`, the parent's scored row for the
+   same draw. A parent needs at least as many draws as the arm that depends on it. `annotate_reply` can add fields
+   parsed from the reply to the row.
+3. Add the arm to the experiment's `arms` tuple and, to compare it by default, add `("<new arm>", "<reference arm>")` to
+   `default_comparisons`. A new experiment is an `Experiment` registered in `EXPERIMENTS`.
+4. Add a test under `tests/backtest/`, then price the arm with `plan --arms <new arm>` and run only that arm against
+   the reference rows already saved in the run directory.
+
+Rows record the arm name, so never rename an arm or change its prompt after it has replies; add a new arm instead.
+
+### Run directories from the deleted bench scripts
+
+Run directories written by the old cross-pollination and prompt-trim bench scripts are converted once with `make
+backtest ARGS="convert-legacy --cross-pollination-dir <dir> [--prompt-trim-dir <dir>] --out <new dir>"`. The command
+writes a version-2 copy, renames the old stages to arms (the first-round stage becomes `production_prompt`, a
+prompt-trim directory's rows become `trimmed_prompt`), and keeps the old journal as `legacy_batches.jsonl`. It never
+changes the source, and it refuses a source with an unresolved intent, an unfinished batch, or a completed batch whose
+replies are not all saved.
+
+`ensemble_analysis/ensemble_simulator.py` reads benchmark files written by forecasting-tools' `Benchmarker`, which
+nothing in the repo produces any more (backlog task-56.15 "Decide the fate of the Benchmarker-only analysis tools").
+For its binary baseline it reads `question.community_prediction_at_access_time`. Metaculus stopped filling that field
+when it removed `aggregations` from the list API, so on files written after the removal the simulator finds nothing
+and skips the question.
 
 ## Comment privacy
 

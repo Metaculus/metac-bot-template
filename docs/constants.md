@@ -157,7 +157,8 @@ host, and the research persistence writer stamps one on every archived record.
 
 The model slugs pinned for the offline cross-pollination experiment. They live here because
 `tests/test_model_name_locations.py` limits model ids to the constants and model configuration
-modules. The bench pins these slugs to the first-party providers listed in its model table.
+modules. The backtest model table (`metaculus_bot/backtest/models.py`) pins each slug to its first-party
+provider and gives them the labels `haiku`, `sonnet`, `deepseek` and `glm`.
 
 ### gemini_use_donated_openrouter_key
 
@@ -1625,9 +1626,10 @@ post-resolution pricing into the rationale. That is why the provider is hard-dis
 `is_benchmarking=True`.
 
 It is on in all prod workflows as of commit 3c12dbe, and prod runs with `is_benchmarking=False`, so the guard does
-not suppress it there. The benchmarking guard means the standard `make backtest_*` gate cannot measure its
-forecasting value: it was validated via the manual `test_bot.yaml` prod-mode run plus opt-in live integration
-tests instead. See `atlas_inspired_improvements.md` section G.
+not suppress it there. The benchmarking guard meant the live-research backtest of the time could not measure its
+forecasting value, so it was validated via the manual `test_bot.yaml` prod-mode run plus opt-in live integration
+tests instead. The archive-replay backtest (`make backtest`) replays the market section as production archived it.
+See `atlas_inspired_improvements.md` section G.
 
 ### PREDICTION_MARKET_TIMEOUT
 
