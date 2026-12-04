@@ -198,6 +198,7 @@ class LoopTelemetry:
     rendered_fetches: int = 0
     dup_tool_calls: int = 0
     deadline_hit: bool = False
+    refusal: bool = False
     concluded_early: bool = False
     wall_s: float = 0.0
     findings_count: int = 0

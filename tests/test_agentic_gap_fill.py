@@ -728,7 +728,16 @@ class TestOrchestratorBothFlags:
         provider = AsyncMock(return_value="research prose")
         trace = {"transcript": [{"role": "system", "content": "x"}], "telemetry": {"steps": 2}}
 
-        async def _fake_v2(question, bundle, *, is_benchmarking, archive_sink=None, result_sink=None, on_error=None):
+        async def _fake_v2(
+            question,
+            bundle,
+            *,
+            is_benchmarking,
+            archive_sink=None,
+            result_sink=None,
+            on_error=None,
+            remaining_research_s=None,
+        ):
             if archive_sink is not None:
                 archive_sink(trace)
             return "## Agentic Research Findings\n\nClaim: something."
@@ -872,7 +881,16 @@ class TestGapFillV2CrashCounter:
         orch = ResearchOrchestrator(default_llm=mock_llm, summarizer_llm=mock_llm)
         provider = AsyncMock(return_value="research prose")
 
-        async def _fake_v2(question, bundle, *, is_benchmarking, archive_sink=None, result_sink=None, on_error=None):
+        async def _fake_v2(
+            question,
+            bundle,
+            *,
+            is_benchmarking,
+            archive_sink=None,
+            result_sink=None,
+            on_error=None,
+            remaining_research_s=None,
+        ):
             """Mirrors the loop's soft-fail: swallows the crash, stamps telemetry.error, archives the payload, returns ""."""
             if archive_sink is not None:
                 archive_sink(
@@ -923,7 +941,16 @@ class TestGapFillV2CrashCounter:
         orch = ResearchOrchestrator(default_llm=mock_llm, summarizer_llm=mock_llm)
         provider = AsyncMock(return_value="research prose")
 
-        async def _fake_v2(question, bundle, *, is_benchmarking, archive_sink=None, result_sink=None, on_error=None):
+        async def _fake_v2(
+            question,
+            bundle,
+            *,
+            is_benchmarking,
+            archive_sink=None,
+            result_sink=None,
+            on_error=None,
+            remaining_research_s=None,
+        ):
             if archive_sink is not None:
                 archive_sink({"transcript": [], "telemetry": {"steps": 0, "error": None}, "ghost": None})
             return ""  # nothing to research — a legitimate empty run, not a crash
@@ -946,6 +973,11 @@ class TestGapFillV2CrashCounter:
         redden CI (the class's 'a deadline hit must NOT [bump]' contract)."""
         monkeypatch.delenv("GAP_FILL_ENABLED", raising=False)
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
+        monkeypatch.setenv("GAP_FILL_V2_REVERT_TO_TERRA", "true")
+        monkeypatch.setattr(
+            "metaculus_bot.research.agentic_gap_fill.GAP_FILL_V2_FALLBACK_CONFIG",
+            GAP_FILL_V2_FALLBACK_CONFIG._replace(wall_deadline_s=1.0),
+        )
         # A tiny wall deadline, kept above _DEADLINE_SLOP_S so the elapsed time still classifies as a real deadline.
         monkeypatch.setattr(
             "metaculus_bot.research.agentic_gap_fill.GAP_FILL_V2_DEFAULT_CONFIG",
@@ -975,6 +1007,7 @@ class TestGapFillV2CrashCounter:
         via the orchestrator's post-gather archive-telemetry path."""
         monkeypatch.delenv("GAP_FILL_ENABLED", raising=False)
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
+        monkeypatch.setenv("GAP_FILL_V2_REVERT_TO_TERRA", "true")
         # Default wall deadline: the driver raises at once, so elapsed ~0 forces the crash classification.
 
         async def _timeout_driver(_messages: Any, _tools: Any) -> Any:

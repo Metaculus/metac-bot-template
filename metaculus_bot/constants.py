@@ -595,6 +595,7 @@ class GapFillDriverConfig(NamedTuple):
     wall_deadline_s: float
 
 
+GAP_FILL_V2_RESEARCH_MARGIN_S = 5.0
 GAP_FILL_V2_FALLBACK_CONFIG = GapFillDriverConfig("openai/gpt-6.1-terra", "low", 30, 540.0)
 GAP_FILL_V2_DEFAULT_CONFIG = GapFillDriverConfig(
     os.getenv("GAP_FILL_V2_DRIVER_MODEL") or "anthropic/claude-opus-5.5",

@@ -27,6 +27,7 @@ from metaculus_bot.constants import (
     GAP_FILL_ENABLED_ENV,
     GAP_FILL_MIN_RESEARCH_CHARS,
     GAP_FILL_V2_ENABLED_ENV,
+    GAP_FILL_V2_RESEARCH_MARGIN_S,
     env_flag_enabled,
 )
 from metaculus_bot.prompts import GAP_FILL_V1_SECTION_HEADER
@@ -130,18 +131,18 @@ async def _run_gap_fill_v2(
 ) -> tuple[str, bool, int]:
     """Return ``(findings, budget_cut, errors)``; findings is ``""`` when inactive, cut, or failed.
 
-    ``errors`` counts GENUINE v2 crashes only, never an idle "found nothing" run and
-    never a deadline hit. Three mutually-exclusive crash paths, one bump each (no
-    double-count): (a) the loop-internal soft-fail — detected post-gather by the
-    caller via the archive payload's telemetry["error"]; (b) this seam's
-    construction-error soft-fail — via run_gap_fill_v2's on_error callback, counted
-    into the local below; (c) the import/escape error caught by the generic except.
-    (a) and (b) are exclusive because (b)'s error means the loop never ran (no
-    payload), and (c) is exclusive of both because the seam swallows all Exception, so
-    nothing escapes it once construction succeeds.
+    ``errors`` counts a primary-loop fallback or a crash once per question. The callback
+    records fallback and construction failures; archive telemetry captures other loop errors.
     """
     if not active:
         return "", False, 0
+    remaining = _remaining_research_phase_s(time_budget)
+    if remaining is not None and remaining <= GAP_FILL_V2_RESEARCH_MARGIN_S:
+        logger.warning(
+            "GAP_FILL_V2_CUT_FOR_BUDGET: question=%s; research phase ran out of budget",
+            question.id_of_question,
+        )
+        return "", True, 0
     errors = 0
 
     def _count_error(_exc: BaseException) -> None:
@@ -162,6 +163,7 @@ async def _run_gap_fill_v2(
                 archive_sink=archive_sink,
                 result_sink=result_sink,
                 on_error=_count_error,
+                remaining_research_s=time_budget.research_phase_deadline_s if time_budget is not None else None,
             ),
             timeout=_remaining_research_phase_s(time_budget),
         )
@@ -244,7 +246,7 @@ async def run_gap_fill_passes(
     # Path (a): the loop's soft-fail leaves telemetry["error"] on the payload; checked here so it cannot double-count.
     if gap_fill_v2_payload is not None:
         v2_telemetry = gap_fill_v2_payload.get("telemetry")
-        if isinstance(v2_telemetry, dict) and v2_telemetry.get("error") is not None:
+        if v2_errors == 0 and isinstance(v2_telemetry, dict) and v2_telemetry.get("error") is not None:
             v2_errors += 1
     if addendum:
         research = f"{research}\n\n---\n\n{GAP_FILL_V1_SECTION_HEADER}\n\n{addendum}"

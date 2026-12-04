@@ -606,6 +606,15 @@ async def _run_loop_body(
         state.telemetry.steps += 1
 
         tool_calls = _extract_tool_calls(assistant_message)
+        finish_reason = _get_field(_get_field(response, "choices")[0], "finish_reason")
+        if finish_reason == "refusal" or (
+            state.telemetry.steps == 1
+            and finish_reason == "stop"
+            and not assistant_message.get("content")
+            and not tool_calls
+        ):
+            state.telemetry.refusal = True
+            break
         if tool_calls:
             await _execute_tool_batch(
                 tool_calls,

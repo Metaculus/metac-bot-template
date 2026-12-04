@@ -42,6 +42,7 @@ from metaculus_bot.constants import (
     GAP_FILL_V2_REVERT_TO_TERRA_ENV,
     MIN_FORECASTERS_TO_PUBLISH,
     PER_QUESTION_WALL_CLOCK_DEADLINE,
+    PLATFORM_MANTIC,
     TIME_BUDGET_MIN_VIABLE_S,
     TS_ANCHOR_CHART_ENABLED_ENV,
     env_flag_enabled,
@@ -67,7 +68,7 @@ from metaculus_bot.forecaster_runners import (
     run_mc_forecast,
     run_numeric_forecast,
 )
-from metaculus_bot.llm_configs import OPUS_FORECASTER
+from metaculus_bot.llm_configs import MANTIC_FALLBACK_FORECASTER, OPUS_FORECASTER
 from metaculus_bot.llm_setup import prepare_llm_config
 from metaculus_bot.member_forecast import (
     NUMERIC_COMBINE_METHOD_UNRECORDED,
@@ -932,7 +933,50 @@ class TemplateForecaster(CompactLoggingForecastBot):
             )
             for llm in self._forecaster_llms
         ]
+        if (
+            question_platform(question) == PLATFORM_MANTIC
+            and len(tasks) == 1
+            and self._forecaster_llms[0].model.removeprefix("openrouter/")
+            == OPUS_FORECASTER.model.removeprefix("openrouter/")
+        ):
+            tasks = [self._mantic_substitute(tasks[0], question, member_research, chart_b64)]
         return research, cast(list[Coroutine[Any, Any, ReasonedPrediction[Any]]], tasks)
+
+    async def _mantic_substitute(
+        self,
+        primary: Coroutine[Any, Any, ReasonedPrediction[Any]],
+        question: MetaculusQuestion,
+        research: str,
+        chart_b64: str | None,
+    ) -> ReasonedPrediction[PredictionTypes]:
+        task = asyncio.create_task(primary)
+        try:
+            await asyncio.wait({task})
+            error = task.exception()
+            if error is None:
+                return task.result()
+            if not isinstance(error, TimeoutError):
+                self._record_forecaster_drop(
+                    model=self._forecaster_llms[0].model,
+                    qid=question.id_of_question,
+                    cause=(
+                        DROP_CAUSE_CONTINUATION_FALLBACK
+                        if isinstance(error, ContinuationFallbackError)
+                        else classify_raised_drop_cause(error)
+                    ),
+                )
+            logger.warning("MANTIC_SOLO_FALLBACK: question=%s", question.id_of_question)
+            token = forecast_method.set("fallback")
+            try:
+                return await self._forecaster_with_soft_deadline(
+                    question, research, MANTIC_FALLBACK_FORECASTER, qid=question.id_of_question, chart_b64=chart_b64
+                )
+            finally:
+                forecast_method.reset(token)
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
     async def _continuation_with_fallback(
         self,

@@ -25,6 +25,8 @@ incidents behind the design.
 |---|---|---|
 | `EXTRACTION_RUNG` | `value_extraction.py:_log_extraction` | Per-forecast extraction-rung outcome. `qtype` is the block type: a question type, or `pmf` for the per-bin block a Mantic enumerable grid is elicited with since 2026-09-09. The question's own type rides the `MEMBER_FORECAST` line with the same `question` and `model`. |
 | `BLOCK_FALLBACK` | `value_extraction.py:_run_ladder` | Per-forecast fallback record, only when the winning value came from a candidate other than the first the best-first walk tried. |
+| `RESEARCH_LOOP_FALLBACK` | `research/agentic_gap_fill.py` | The primary loop failed and the fallback ran or was skipped for budget. |
+| `MANTIC_SOLO_FALLBACK` | `forecaster.py` | The sole Mantic member failed and the substitute was invoked. |
 | `GAP_FILL_V2` | `research/agentic/loop.py:_log_completion` | Per-question gap-fill v2 agentic loop completion counters, including image tool calls in `tool_calls`. |
 | `GHOST_PRE` / `GHOST_PRE_JSON` | `research/agentic/loop.py:_set_research_plan_tool` | Pre-research ghost snapshot (the counterpart to `GHOST_FORECAST` taken before research starts) and its JSON companion. |
 | `GHOST_FORECAST` / `GHOST_FORECAST_JSON` | `research/agentic/loop.py:_run_ghost_phase` | Historical concluding ghost-forecast summary and its full-fidelity JSON companion (retired). |
@@ -1645,3 +1647,14 @@ Mantic Anthropic forecaster calls record the model, `route` (`direct` or `fallba
 and `reason` (`success`, `credit`, `auth`, `rate_limit`, `server`, or `other`). The fallback
 uses the personal OpenRouter key and shares the forecaster deadline.
 
+
+### RESEARCH_LOOP_FALLBACK
+
+Per-question WARNING when the primary research loop errors, refuses, or makes zero tool calls.
+`reason` is `error`, `refusal`, or `zero_tool_calls`; `outcome` is `ran` or `skipped_budget`.
+The gap-fill error counter makes this alertable. The question reference is a question ID or URL.
+
+### MANTIC_SOLO_FALLBACK
+
+Per-question WARNING when Mantic's sole forecast member fails and the substitute is invoked.
+`question` is the question ID. The dropped member counter makes this alertable.

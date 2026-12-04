@@ -111,6 +111,18 @@ def _parse_line_ts(line: str) -> str | None:
 # Why: question= leads on gap-fill v2/ghost, trails elsewhere. Receipt: docs/telemetry_markers.md "Parsing notes".
 MARKER_SPECS: list[MarkerSpec] = [
     MarkerSpec(
+        "research_loop_fallback",
+        re.compile(
+            r"RESEARCH_LOOP_FALLBACK:\s*question=(?P<question>\S+)\s+reason=(?P<reason>\S+)\s+outcome=(?P<outcome>\S+)"
+        ),
+        qid_kind=QID_KIND_QUESTION_ID,
+    ),
+    MarkerSpec(
+        "mantic_solo_fallback",
+        re.compile(r"MANTIC_SOLO_FALLBACK:\s*question=(?P<question>\S+)"),
+        qid_kind=QID_KIND_QUESTION_ID,
+    ),
+    MarkerSpec(
         "anthropic_forecast_route",
         re.compile(r"ANTHROPIC_FORECAST_ROUTE:\s*model=(?P<model>\S+)\s+route=(?P<route>\S+)\s+reason=(?P<reason>\S+)"),
     ),

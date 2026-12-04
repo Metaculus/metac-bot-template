@@ -24,6 +24,7 @@ from metaculus_bot.constants import (
     GAP_FILL_V2_ENABLED_ENV,
     GAP_FILL_V2_FALLBACK_CONFIG,
     GAP_FILL_V2_MAX_GAPS,
+    GAP_FILL_V2_RESEARCH_MARGIN_S,
     GAP_FILL_V2_REVERT_TO_TERRA_ENV,
     GapFillDriverConfig,
     env_flag_enabled,
@@ -42,7 +43,7 @@ from metaculus_bot.research.agentic.driver_prompt import (
 )
 from metaculus_bot.research.agentic.peer_transcript import render_peer_transcript
 from metaculus_bot.research.agentic.tools import question_ladder_context
-from metaculus_bot.research.agentic.types import LoopTelemetry, ResearchLoopResult
+from metaculus_bot.research.agentic.types import LoopResult, LoopTelemetry, ResearchLoopResult, ToolSpec
 from metaculus_bot.research.fetch_ladder import guard
 from metaculus_bot.research.image_persistence import persist_image_views
 
@@ -67,6 +68,8 @@ def _question_ref(question: MetaculusQuestion) -> str:
 def _exit_cause(telemetry: LoopTelemetry, config: LoopConfig) -> str:
     if telemetry.error:
         return "error"
+    if telemetry.refusal:
+        return "refusal"
     if telemetry.deadline_hit:
         return "deadline"
     if telemetry.concluded_early:
@@ -78,6 +81,63 @@ def _exit_cause(telemetry: LoopTelemetry, config: LoopConfig) -> str:
     return "no_action"
 
 
+async def _run_with_fallback(
+    system_prompt: str,
+    user_brief: str,
+    tools: list[ToolSpec],
+    question_ref: str,
+    *,
+    remaining_research_s: Callable[[], float] | None,
+    on_error: Callable[[BaseException], None] | None,
+) -> tuple[LoopResult, LoopConfig, GapFillDriverConfig]:
+    async def run_driver(driver: GapFillDriverConfig) -> tuple[LoopResult, LoopConfig]:
+        remaining = remaining_research_s() if remaining_research_s is not None else float("inf")
+        deadline = min(driver.wall_deadline_s, max(0.0, remaining - GAP_FILL_V2_RESEARCH_MARGIN_S))
+        config = LoopConfig(
+            model=driver.model,
+            reasoning_effort=driver.effort,
+            max_tool_calls=driver.max_tool_calls,
+            wall_deadline_s=deadline,
+            conclude_threshold_s=GAP_FILL_V2_CONCLUDE_THRESHOLD,
+            max_gaps=GAP_FILL_V2_MAX_GAPS,
+            question_ref=question_ref,
+        )
+        result = await run_agentic_loop(
+            system_prompt, user_brief, tools, config, log_prefix=f"question={question_ref} "
+        )
+        return result, config
+
+    driver = selected_loop_config()
+    result, config = await run_driver(driver)
+    telemetry = result.telemetry
+    reason = (
+        "error"
+        if telemetry.error
+        else "refusal"
+        if telemetry.refusal
+        else "zero_tool_calls"
+        if telemetry.tool_calls == 0
+        else None
+    )
+    if driver == GAP_FILL_V2_DEFAULT_CONFIG and reason is not None:
+        remaining = remaining_research_s() if remaining_research_s is not None else float("inf")
+        can_run = remaining >= GAP_FILL_V2_FALLBACK_CONFIG.wall_deadline_s + GAP_FILL_V2_RESEARCH_MARGIN_S
+        logger.warning(
+            "RESEARCH_LOOP_FALLBACK: question=%s reason=%s outcome=%s",
+            question_ref,
+            reason,
+            "ran" if can_run else "skipped_budget",
+        )
+        if on_error is not None:
+            on_error(RuntimeError(f"research loop fallback: {reason}"))
+        if can_run:
+            driver = GAP_FILL_V2_FALLBACK_CONFIG
+            result, config = await run_driver(driver)
+        else:
+            result.continuation_context = None
+    return result, config, driver
+
+
 async def run_gap_fill_v2(
     question: MetaculusQuestion,
     bundle_markdown: str,
@@ -87,6 +147,7 @@ async def run_gap_fill_v2(
     result_sink: Callable[[ResearchLoopResult], None] | None = None,
     on_error: Callable[[BaseException], None] | None = None,
     image_output_dir: Path | str = "research_outputs",
+    remaining_research_s: Callable[[], float] | None = None,
 ) -> str:
     """Run the agentic gap-fill v2 loop and return its findings section.
 
@@ -94,8 +155,8 @@ async def run_gap_fill_v2(
     (live search sees post-resolution information, the prediction-market provider's leakage
     rule), or for a question type the dry-run scaffold has no template for; soft-fails to
     ``""`` on any error. The archive sink receives the trace; the result sink receives the forecast context.
-    ``on_error`` fires only when prompt or tool CONSTRUCTION crashes, the one crash path with
-    no marker and no payload, never on the flag-off, benchmarking or unsupported-type skips.
+    ``on_error`` reports construction failures and primary-loop fallback events, never flag-off,
+    benchmarking or unsupported-type skips.
     """
     if not env_flag_enabled(GAP_FILL_V2_ENABLED_ENV):
         return ""
@@ -121,22 +182,13 @@ async def run_gap_fill_v2(
                 ctx=question_ladder_context(session=session),
             )
             question_ref = _question_ref(question)
-            driver = selected_loop_config()
-            config = LoopConfig(
-                model=driver.model,
-                reasoning_effort=driver.effort,
-                max_tool_calls=driver.max_tool_calls,
-                wall_deadline_s=driver.wall_deadline_s,
-                conclude_threshold_s=GAP_FILL_V2_CONCLUDE_THRESHOLD,
-                max_gaps=GAP_FILL_V2_MAX_GAPS,
-                question_ref=question_ref,
-            )
-            result = await run_agentic_loop(
+            result, config, driver = await _run_with_fallback(
                 system_prompt,
                 user_brief,
                 tools,
-                config,
-                log_prefix=f"question={question_ref} ",
+                question_ref,
+                remaining_research_s=remaining_research_s,
+                on_error=on_error,
             )
         if archive_sink is not None:
             archive_payload: dict[str, Any] = {
