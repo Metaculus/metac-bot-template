@@ -1,12 +1,19 @@
 """Forecast analysis uses question-level draws and explicit member identities."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from metaculus_bot.backtest.analysis.correlations import correlations, filter_members
-from metaculus_bot.backtest.analysis.data import load_runs
+from metaculus_bot.backtest.analysis.data import AnalysisRun, load_runs
+from metaculus_bot.backtest.analysis.ensembles import evaluate
+from metaculus_bot.backtest.analysis.summary import member_summary
+from metaculus_bot.backtest.ensemble import score_forecast
+from metaculus_bot.backtest.manifest import load_manifest, manifest_resolution, rebuild_question
+from metaculus_bot.backtest.reply_scoring import score_published
 from metaculus_bot.backtest.run_dir import CallRow
+from metaculus_bot.scoring_common import baseline_to_peer_factor
 
 
 def row(qid: int, model: str, draw: int, forecast: float | list[float], arm: str = "production_prompt") -> CallRow:
@@ -28,7 +35,9 @@ class TestCorrelations:
         rows = [row(1, "a", 1, [0.1, 0.4, 0.9]), row(1, "a", 1, [0.2, 0.6, 0.8], "other")]
         pair = correlations(rows)[(("other", "a"), ("production_prompt", "a"))]
         assert pair["component_questions"] == 1
-        assert 0 < pair["component_pearson"] <= 1
+        component = pair["component_pearson"]
+        assert component is not None
+        assert 0 < component <= 1
 
     def test_filters_report_unmatched_tokens(self) -> None:
         selected, unmatched = filter_members([("x", "Alpha"), ("x", "Beta")], ["ALP", "missing"], ["beta"])
@@ -42,3 +51,48 @@ class TestRunLoading:
         (tmp_path / "manifest.json").write_text((path / "manifest.json").read_text())
         with pytest.raises(ValueError, match="more than one"):
             load_runs([tmp_path, tmp_path])
+
+
+class TestEnsemble:
+    def test_uses_only_shared_draws_and_scores_each_before_averaging(self) -> None:
+        path = Path(__file__).parents[1] / "fixtures" / "backtest_legacy" / "cross_pollination_main" / "manifest.json"
+        entry = next(item for item in load_manifest(path).questions if item.qtype == "binary")
+        entries = {entry.question_id: entry}
+        rows = [
+            row(entry.question_id, "a", 1, 0.2),
+            row(entry.question_id, "a", 2, 0.9),
+            row(entry.question_id, "b", 1, 0.6),
+        ]
+        result = evaluate(entries, rows, [("production_prompt", "a"), ("production_prompt", "b")])
+        question = rebuild_question(entry)
+        score = score_forecast(question, manifest_resolution(entry, question), 0.4)
+        assert result["questions"] == 1
+        assert result["draws"] == 1
+        assert entry.production_spot_peer_score is not None
+        assert result["mean"] == pytest.approx(
+            entry.production_spot_peer_score
+            + (score - score_published(entry.production_forecast, question, manifest_resolution(entry, question)))
+            * baseline_to_peer_factor("binary", n_options=entry.n_options)
+        )
+
+
+class TestMemberSummary:
+    def test_counts_missing_and_failed_planned_draws(self) -> None:
+        path = Path(__file__).parents[1] / "fixtures" / "backtest_legacy" / "cross_pollination_main" / "manifest.json"
+        manifest = load_manifest(path)
+        entry = next(item for item in manifest.questions if item.qtype == "binary")
+        manifest = replace(manifest, questions=[entry])
+        good = row(entry.question_id, "a", 1, 0.2)
+        good.score = score_forecast(rebuild_question(entry), manifest_resolution(entry, rebuild_question(entry)), 0.2)
+        good.cost_usd = 0.4
+        bad = row(entry.question_id, "a", 2, 0.5)
+        bad.status = "api_error"
+        run = AnalysisRun(
+            path.parent, manifest, [good, bad], {"arms": {"production_prompt": {"draws": 3, "models": {"a": {}}}}}
+        )
+        result = member_summary([run], ("production_prompt", "a"))
+        assert result["planned"] == 3
+        assert result["scored"] == 1
+        assert result["coverage"] == pytest.approx(1 / 3)
+        assert result["statuses"] == {"scored": 1, "api_error": 1, "missing": 1}
+        assert result["mean_cost_per_question"] == pytest.approx(0.4)
