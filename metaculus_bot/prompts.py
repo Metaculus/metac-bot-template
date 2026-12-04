@@ -491,6 +491,21 @@ _COUNT_IN_PERIOD_REFERENCE_CLASS = """
                  about the pipeline and updates that rate; it does not replace it."""
 
 
+_RESOLUTION_DECOMPOSITION_RULE = """            0b) Resolution decomposition (multi-part questions only)
+               • If the resolution criteria contain multiple independently-testable conditions (e.g. "X is available AND the provider is Y" or "an event occurs AND it is formally confirmed by the named source AND it falls within the question window"), write the criteria as a Boolean product: "Yes iff A × B × C × ... = 1", naming each factor.
+               • Write one worked Yes example (a concrete scenario where every factor = 1) and one worked No example (a concrete scenario where exactly one factor = 0, with that factor named). This is mechanical bait-and-switch protection: it forces the resolution criteria to be consumed as structured constraints rather than treated as a prose paraphrase.
+               • Do NOT assign probabilities to the clauses yet — that happens in step 5b, after the evidence review and red-team.
+               • For single-condition questions ("Will Z happen?"), write "single-condition, decomposition skipped" and move on."""
+
+
+_CONJUNCTIVE_PRICING_RULE = """            5b) Conjunctive criteria pricing (multi-part questions only — skip if you wrote "single-condition, decomposition skipped" in 0b)
+               • NOW price the clauses you listed in 0b, informed by the evidence review and red-team above. Write a small table: one row per resolution clause (e.g. formal instrument? in-window? threshold met? listed by named source?) with its own probability, then the product of the rows. On a multi-clause question this product is the number the "Anchor on your math" check in step 6 anchors to, because it is more specific than the step-2 base rate.
+               • Reconcile your final forecast against the product in one line. If you disagree with it, you have exactly three valid moves: revise the clause probabilities themselves and recompute; name a specific dependence between clauses (e.g. "A and B are positively correlated, so the independent product underestimates") and quantify its effect; or revise the clause decomposition from 0b and re-derive the product. Nothing else is a valid override — all hedging and adjustment must operate through the clauses, their dependence, or a corrected decomposition, not around them, so the criteria stay consumed as constraints rather than argued around. If none applies, stay at the product."""
+
+
+_ANCHOR_MATH_RULE = """               • Anchor on your math: if you computed a probability from data (base rate, frequency, z-score, rate extrapolation, probability union, clause product), your final answer should stay close to that number; a move of more than about 15 points needs a named, specific piece of new evidence. "I'll hedge to 30% because this is a novel situation" is NOT a valid adjustment — either your base rate was wrong (redo the calculation with different inputs) or the base rate stands with minor refinement."""
+
+
 # Binary, MC and numeric/discrete count questions. Receipt: docs/prompts.md "_COUNT_PROCESS_RULE".
 _COUNT_PROCESS_RULE = """
                • When the answer is a count of events in a window (launches, cases, filings, incidents), set the
@@ -759,11 +774,7 @@ def binary_prompt(question: BinaryQuestion, research: str) -> str:
             0a) Resolution check
                • Does the research already contain evidence that the resolution condition has been met (or is now impossible to meet)? If so, assign a near-extreme probability (≥95% or ≤5%), briefly explain why, and skip to the final answer. Do not perform full reference-class analysis for questions whose answers are already deterministic from current evidence.
 
-            0b) Resolution decomposition (multi-part questions only)
-               • If the resolution criteria contain multiple independently-testable conditions (e.g. "X is available AND the provider is Y" or "an event occurs AND it is formally confirmed by the named source AND it falls within the question window"), write the criteria as a Boolean product: "Yes iff A × B × C × ... = 1", naming each factor.
-               • Write one worked Yes example (a concrete scenario where every factor = 1) and one worked No example (a concrete scenario where exactly one factor = 0, with that factor named). This is mechanical bait-and-switch protection: it forces the resolution criteria to be consumed as structured constraints rather than treated as a prose paraphrase.
-               • Do NOT assign probabilities to the clauses yet — that happens in step 5b, after the evidence review and red-team.
-               • For single-condition questions ("Will Z happen?"), write "single-condition, decomposition skipped" and move on.
+{_RESOLUTION_DECOMPOSITION_RULE}
 
             0c) {_RESOLUTION_METRIC_ECHO_HEADER}
 {_resolution_metric_echo_bullets("binary")}
@@ -803,16 +814,14 @@ def binary_prompt(question: BinaryQuestion, research: str) -> str:
                • Strongest Bull Case (Yes): most compelling, evidence-based argument for Yes.
                • Red-team both: attack assumptions, data gaps, and causal claims.
 
-            5b) Conjunctive criteria pricing (multi-part questions only — skip if you wrote "single-condition, decomposition skipped" in 0b)
-               • NOW price the clauses you listed in 0b, informed by the evidence review and red-team above. Write a small table: one row per resolution clause (e.g. formal instrument? in-window? threshold met? listed by named source?) with its own probability, then the product of the rows. On a multi-clause question this product is the number the "Anchor on your math" check in step 6 anchors to, because it is more specific than the step-2 base rate.
-               • Reconcile your final forecast against the product in one line. If you disagree with it, you have exactly three valid moves: revise the clause probabilities themselves and recompute; name a specific dependence between clauses (e.g. "A and B are positively correlated, so the independent product underestimates") and quantify its effect; or revise the clause decomposition from 0b and re-derive the product. Nothing else is a valid override — all hedging and adjustment must operate through the clauses, their dependence, or a corrected decomposition, not around them, so the criteria stay consumed as constraints rather than argued around. If none applies, stay at the product.
+{_CONJUNCTIVE_PRICING_RULE}
 
             6) Final rationale and calibration — integrate outside→inside view
                • Explicitly state: "My base rate was X%. After considering current evidence, I'm moving to Y% because..."
                • Question-specific base rate: the relevant base rate is the historical frequency for questions LIKE THIS ONE (e.g., "how often do German federal elections return X"), not a generic "most things don't happen" prior.
                • Odds and delta check: translate your probability to odds (90% = 9:1, 99% = 99:1) — does it feel right, and would a ±10-point shift still be coherent with the rationale?
                • Trajectory check: consider whether the "status quo" means "nothing changes" or "the current trajectory reaches its natural conclusion" (e.g., a deadline arriving, a trend continuing, a process completing). Justify predictions that diverge from the most likely trajectory.
-               • Anchor on your math: if you computed a probability from data (base rate, frequency, z-score, rate extrapolation, probability union, clause product), your final answer should stay close to that number; a move of more than about 15 points needs a named, specific piece of new evidence. "I'll hedge to 30% because this is a novel situation" is NOT a valid adjustment — either your base rate was wrong (redo the calculation with different inputs) or the base rate stands with minor refinement.
+{_ANCHOR_MATH_RULE}
 
             7) Final checks
                • Bait-and-switch check: does your reasoning address the EXACT question and resolution criteria, not a related-but-different question?
