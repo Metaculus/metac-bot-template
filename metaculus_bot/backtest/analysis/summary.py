@@ -76,6 +76,6 @@ def _summarize(
         "per_type": by_type,
         "per_question": per_question,
         "statuses": dict(statuses),
-        "mean_cost_per_question": sum(costs.values()) / len(types) if types and not unknown_costs else None,
+        "mean_cost_per_question": sum(costs.values()) / len(costs) if costs and not unknown_costs else None,
         "unknown_costs": unknown_costs,
     }

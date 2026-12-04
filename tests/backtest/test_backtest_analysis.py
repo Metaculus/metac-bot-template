@@ -1,5 +1,6 @@
 """Forecast analysis uses question-level draws and explicit member identities."""
 
+import json
 from dataclasses import replace
 from pathlib import Path
 
@@ -10,10 +11,11 @@ from metaculus_bot.backtest.analysis.data import AnalysisRun, load_runs
 from metaculus_bot.backtest.analysis.ensembles import evaluate
 from metaculus_bot.backtest.analysis.report import analyze
 from metaculus_bot.backtest.analysis.summary import member_summary
+from metaculus_bot.backtest.cli import main
 from metaculus_bot.backtest.ensemble import score_forecast
 from metaculus_bot.backtest.manifest import load_manifest, manifest_resolution, rebuild_question
 from metaculus_bot.backtest.reply_scoring import score_published
-from metaculus_bot.backtest.run_dir import CallRow
+from metaculus_bot.backtest.run_dir import CallRow, append_row
 from metaculus_bot.scoring_common import baseline_to_peer_factor
 
 
@@ -149,3 +151,46 @@ class TestMixedCorrelation:
         pair = correlations(rows)[(("production_prompt", "a"), ("production_prompt", "b"))]
         assert pair["mixed_questions"] == 2
         assert pair["mixed_pearson"] == pytest.approx(0.0)
+
+
+class TestCostCoverage:
+    def test_cost_is_averaged_over_questions_with_calls(self) -> None:
+        path = Path(__file__).parents[1] / "fixtures" / "backtest_legacy" / "cross_pollination_main" / "manifest.json"
+        manifest = load_manifest(path)
+        entries = [item for item in manifest.questions if item.qtype == "binary"]
+        manifest = replace(manifest, questions=entries)
+        entry = entries[0]
+        forecast = row(entry.question_id, "a", 1, 0.2)
+        question = rebuild_question(entry)
+        forecast.score = score_forecast(question, manifest_resolution(entry, question), 0.2)
+        forecast.cost_usd = 0.4
+        metadata = {"arms": {"production_prompt": {"draws": 1, "models": {"a": {}}}}}
+        result = member_summary([AnalysisRun(path.parent, manifest, [forecast], metadata)], ("production_prompt", "a"))
+        assert result["mean_cost_per_question"] == pytest.approx(0.4)
+
+
+class TestAnalysisCommand:
+    def test_json_output_uses_latest_scored_row(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        fixture = (
+            Path(__file__).parents[1] / "fixtures" / "backtest_legacy" / "cross_pollination_main" / "manifest.json"
+        )
+        (tmp_path / "manifest.json").write_text(fixture.read_text())
+        (tmp_path / "run.json").write_text(
+            json.dumps({"arms": {"production_prompt": {"draws": 1, "models": {"a": {}}}}})
+        )
+        entry = next(item for item in load_manifest(fixture).questions if item.qtype == "binary")
+        first = row(entry.question_id, "a", 1, 0.2)
+        first.status = "reply_received"
+        append_row(tmp_path / "calls.jsonl", first)
+        question = rebuild_question(entry)
+        first.status = "scored"
+        first.score = score_forecast(question, manifest_resolution(entry, question), 0.2)
+        first.cost_usd = 0.4
+        append_row(tmp_path / "calls.jsonl", first)
+        output = tmp_path / "analysis.json"
+        assert main(["analyze", "--run-dir", str(tmp_path), "--json-output", str(output)]) == 0
+        result = json.loads(output.read_text())
+        assert result["members"][0]["scored"] == 1
+        assert result["members"][0]["statuses"]["scored"] == 1
+        assert result["all_members"]["questions"] == 1
+        assert "Spot-peer" in capsys.readouterr().out
