@@ -6,21 +6,26 @@ import hashlib
 import json
 import shutil
 from collections import defaultdict
+from dataclasses import asdict
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
 from typing import Any
 
 from forecasting_tools import BinaryQuestion, MultipleChoiceQuestion, NumericQuestion
+from forecasting_tools.cp_benchmarking.benchmark_for_bot import BenchmarkForBot
 from forecasting_tools.data_models.numeric_report import NumericDistribution
-from forecasting_tools.data_models.questions import MetaculusQuestion, OutOfBoundsResolution
+from forecasting_tools.data_models.questions import DiscreteQuestion, MetaculusQuestion, OutOfBoundsResolution
 
+from metaculus_bot.backtest.ensemble import score_forecast
 from metaculus_bot.backtest.manifest import (
+    Manifest,
     ManifestQuestion,
     _question_type,
     default_event_key,
     fetch_question,
     prepare_question_for_backtest,
+    write_manifest,
 )
 from metaculus_bot.backtest.model_call import CallKey, custom_id
 from metaculus_bot.backtest.models import model_by_label
@@ -298,3 +303,99 @@ def benchmarker_manifest_entry(question: MetaculusQuestion) -> ManifestQuestion 
         production_forecast={},
         production_spot_peer_score=None,
     )
+
+
+def _cached_question(cache: dict[str, Any]) -> MetaculusQuestion:
+    classes = {
+        "binary": BinaryQuestion,
+        "multiple_choice": MultipleChoiceQuestion,
+        "numeric": NumericQuestion,
+        "discrete": DiscreteQuestion,
+    }
+    return classes[cache["qtype"]].from_json(cache["question"])
+
+
+def convert_benchmarker(source: Path, out_dir: Path) -> dict[str, Any]:
+    """Convert historical Benchmarker JSONL files to separate format-2 directories."""
+    paths = sorted(source.glob("*.jsonl")) if source.is_dir() else [source]
+    out_dir.mkdir(parents=True, exist_ok=True)
+    summary: dict[str, Any] = {"files": {}, "score": "resolution log score; no spot-peer anchor"}
+    for path in paths:
+        summary["files"][path.name] = _convert_benchmarker_file(path, out_dir)
+    (out_dir / "conversion_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    return summary
+
+
+def _convert_benchmarker_file(path: Path, out_dir: Path) -> dict[str, Any]:
+    entries: dict[int, ManifestQuestion] = {}
+    rows: list[CallRow] = []
+    reasons: list[dict[str, Any]] = []
+    models: dict[str, dict[str, Any]] = {}
+    draws: dict[tuple[int, str], int] = defaultdict(int)
+    for record in _records(path):
+        config = record["forecast_bot_config"]
+        name = BenchmarkForBot.model_construct(**record).name
+        model = benchmarker_model_name(name, config)
+        models[model] = {}
+        for report in record["forecast_reports"]:
+            entry, row, reason = _convert_benchmarker_report(report, out_dir, model)
+            if entry is None:
+                reasons.append(reason)
+                continue
+            assert row is not None
+            entries[entry.question_id] = entry
+            draws[(entry.question_id, model)] += 1
+            row.draw = draws[(entry.question_id, model)]
+            rows.append(row)
+    dest = out_dir / path.stem
+    dest.mkdir(parents=True, exist_ok=True)
+    manifest = Manifest(
+        created_utc=datetime.now(UTC).isoformat(),
+        perf_json="",
+        archive_dir="",
+        leak_cutoff_date="",
+        newest_model_release_date="",
+        questions=list(entries.values()),
+    )
+    write_manifest(manifest, dest / "manifest.json")
+    (dest / "calls.jsonl").write_text(
+        "".join(json.dumps(asdict(row), ensure_ascii=False) + "\n" for row in rows), encoding="utf-8"
+    )
+    write_run_meta(
+        dest,
+        {
+            "format_version": 2,
+            "label": path.stem,
+            "arms": {"benchmarker": {"draws": max(draws.values(), default=1), "models": models}},
+        },
+    )
+    return {"scored_rows": len(rows), "questions": len(entries), "unscored": reasons}
+
+
+def _convert_benchmarker_report(
+    report: dict[str, Any], out_dir: Path, model: str
+) -> tuple[ManifestQuestion | None, CallRow | None, dict[str, Any]]:
+    source = report["question"]
+    post_id, question_id = int(source["id_of_post"]), int(source["id_of_question"])
+    question = _cached_question(cache_benchmarker_question(out_dir, post_id, question_id))
+    entry = benchmarker_manifest_entry(question)
+    if entry is None:
+        _, reason = benchmarker_resolution(question)
+        return None, None, {"post_id": post_id, "question_id": question_id, "reason": reason}
+    forecast = benchmarker_forecast(question, report["prediction"])
+    resolution, _ = benchmarker_resolution(question)
+    assert resolution is not None
+    row = CallRow(
+        question_id,
+        entry.qtype,
+        "benchmarker",
+        model,
+        0,
+        "scored",
+        "",
+        forecast=forecast,
+        score=score_forecast(question, resolution, forecast),
+        cost_usd=report.get("price_estimate"),
+        reply_text=report.get("explanation"),
+    )
+    return entry, row, {}

@@ -4,8 +4,10 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from forecasting_tools import MultipleChoiceQuestion
 
+from metaculus_bot.backtest.ensemble import score_forecast
 from metaculus_bot.backtest.legacy import (
     benchmarker_forecast,
     benchmarker_manifest_entry,
@@ -13,8 +15,10 @@ from metaculus_bot.backtest.legacy import (
     benchmarker_question_ids,
     benchmarker_resolution,
     cache_benchmarker_question,
+    convert_benchmarker,
 )
 from metaculus_bot.backtest.manifest import load_manifest, rebuild_question
+from metaculus_bot.backtest.run_dir import load_rows
 
 
 class TestBenchmarkerCache:
@@ -98,3 +102,60 @@ class TestBenchmarkerManifest:
         assert result.question_id == entry.question_id
         assert result.resolution_parsed is False
         assert result.production_spot_peer_score is None
+
+
+class TestBenchmarkerConversion:
+    def test_writes_scored_rows_and_lists_unresolved_questions(self, tmp_path: Path) -> None:
+        fixture = (
+            Path(__file__).parents[1] / "fixtures" / "backtest_legacy" / "cross_pollination_main" / "manifest.json"
+        )
+        entry = next(item for item in load_manifest(fixture).questions if item.qtype == "binary")
+        question = rebuild_question(entry)
+        question.resolution_string = "yes"
+        report = {
+            "question": {"id_of_post": entry.post_id, "id_of_question": entry.question_id},
+            "prediction": 0.7,
+            "price_estimate": 0.1,
+            "explanation": "forecast",
+        }
+        source = tmp_path / "benchmark.jsonl"
+        source.write_text(
+            json.dumps({"explicit_name": "test-model", "forecast_bot_config": {}, "forecast_reports": [report]}) + "\n"
+        )
+        out = tmp_path / "out"
+        with patch("metaculus_bot.backtest.legacy.fetch_question", return_value=question):
+            convert_benchmarker(source, out)
+        rows = load_rows(out / "benchmark" / "calls.jsonl")
+        assert len(rows) == 1
+        assert rows[0].status == "scored"
+        assert rows[0].model == "test-model"
+        assert rows[0].score == pytest.approx(score_forecast(question, True, 0.7))
+        assert load_manifest(out / "benchmark" / "manifest.json").questions[0].production_spot_peer_score is None
+
+    def test_missing_resolution_is_listed_without_scored_row(self, tmp_path: Path) -> None:
+        fixture = (
+            Path(__file__).parents[1] / "fixtures" / "backtest_legacy" / "cross_pollination_main" / "manifest.json"
+        )
+        entry = next(item for item in load_manifest(fixture).questions if item.qtype == "binary")
+        question = rebuild_question(entry)
+        question.resolution_string = None
+        source = tmp_path / "benchmark.jsonl"
+        source.write_text(
+            json.dumps(
+                {
+                    "explicit_name": "test-model",
+                    "forecast_bot_config": {},
+                    "forecast_reports": [
+                        {
+                            "question": {"id_of_post": entry.post_id, "id_of_question": entry.question_id},
+                            "prediction": 0.7,
+                        }
+                    ],
+                }
+            )
+            + "\n"
+        )
+        with patch("metaculus_bot.backtest.legacy.fetch_question", return_value=question):
+            summary = convert_benchmarker(source, tmp_path / "out")
+        assert summary["files"]["benchmark.jsonl"]["unscored"][0]["reason"] == "missing resolution"
+        assert load_rows(tmp_path / "out" / "benchmark" / "calls.jsonl") == []

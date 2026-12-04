@@ -15,7 +15,7 @@ from metaculus_bot.backtest import estimate
 from metaculus_bot.backtest.analysis.data import load_runs
 from metaculus_bot.backtest.analysis.report import analyze
 from metaculus_bot.backtest.experiments import EXPERIMENTS
-from metaculus_bot.backtest.legacy import convert_legacy_run
+from metaculus_bot.backtest.legacy import convert_benchmarker, convert_legacy_run
 from metaculus_bot.backtest.manifest import build_contexts, build_manifest, load_manifest, write_manifest
 from metaculus_bot.backtest.model_call import CallKey
 from metaculus_bot.backtest.models import model_by_label
@@ -95,7 +95,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             sub.add_argument("--smoke-checks", action="store_true")
     _add_analysis_parser(subs)
     convert = subs.add_parser("convert-legacy")
-    convert.add_argument("--cross-pollination-dir", type=Path, required=True)
+    source = convert.add_mutually_exclusive_group(required=True)
+    source.add_argument("--cross-pollination-dir", type=Path)
+    source.add_argument("--benchmarker", type=Path)
     convert.add_argument("--prompt-trim-dir", type=Path)
     convert.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
@@ -263,7 +265,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(rendered)
         return 0
     if args.command == "convert-legacy":
-        convert_legacy_run(args.cross_pollination_dir, args.prompt_trim_dir, args.out)
+        if args.benchmarker:
+            print(json.dumps(convert_benchmarker(args.benchmarker, args.out), indent=2))
+        else:
+            convert_legacy_run(args.cross_pollination_dir, args.prompt_trim_dir, args.out)
         return 0
     if args.command == "manifest":
         return _manifest(args)
