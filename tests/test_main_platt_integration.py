@@ -555,14 +555,12 @@ async def test_calibration_on_fallback_llm_success_applies_binary(
 
 
 @pytest.mark.asyncio
-async def test_stacker_median_fallback_applies_calibration_mc(
+async def test_stacker_mean_fallback_applies_calibration_mc(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Both stacker LLM attempts fail → MEDIAN MC aggregation → calibration applied (line 1331).
+    """Both stacker LLM attempts fail; mean MC aggregation is calibrated.
 
-    Mirrors ``test_stacker_median_fallback_applies_calibration_binary`` but
-    for the MC arm at main.py:1331. Reference output is built by combining
-    the inputs with MEDIAN and applying ``apply_mc_platt`` directly.
+    The reference combines asymmetric inputs with the mean and applies MC Platt.
     """
     monkeypatch.setenv("PLATT_CALIBRATION_ENABLED", "true")
     params = PlattParams(bias=0.3, slope=1.4)
@@ -573,20 +571,21 @@ async def test_stacker_median_fallback_applies_calibration_mc(
 
     pred_a = _make_mc_pred([0.50, 0.30, 0.15, 0.05])
     pred_b = _make_mc_pred([0.40, 0.35, 0.20, 0.05])
+    pred_c = _make_mc_pred([0.20, 0.20, 0.30, 0.30])
 
     # Reference: combine + apply MC Platt with the cap. Deep-copy inputs so
     # the bot's in-place mutation doesn't pollute the reference build.
-    ref_inputs = [deepcopy(pred_a), deepcopy(pred_b)]
-    combined = combine_multiple_choice_predictions(ref_inputs, AggregationStrategy.MEDIAN)
+    ref_inputs = [deepcopy(pred_a), deepcopy(pred_b), deepcopy(pred_c)]
+    combined = combine_multiple_choice_predictions(ref_inputs, AggregationStrategy.MEAN)
     expected_pol = apply_mc_platt(combined, params, max_abs_deviation=PLATT_MC_MAX_ABS_DEVIATION)
     expected_probs = {o.option_name: o.probability for o in expected_pol.predicted_options}
 
     with patch.object(bot._pipeline, "run_stacking", side_effect=RuntimeError("stacking failed")):
         result = await bot._aggregate_predictions(
-            predictions=[pred_a, pred_b],
+            predictions=[pred_a, pred_b, pred_c],
             question=question,
             research="research",
-            reasoned_predictions=[Mock(), Mock()],
+            reasoned_predictions=[Mock(), Mock(), Mock()],
         )
 
     assert isinstance(result, PredictedOptionList)
@@ -596,7 +595,7 @@ async def test_stacker_median_fallback_applies_calibration_mc(
             f"option {name!r}: got {result_probs[name]!r}, expected {exp!r}"
         )
     assert bot._pipeline.counters.stacker_fallback_failed_count == 1
-    assert bot._pipeline.outcomes[question.id_of_question] == "fallback_median"
+    assert bot._pipeline.outcomes[question.id_of_question] == "fallback_base_mean"
 
 
 @pytest.mark.asyncio

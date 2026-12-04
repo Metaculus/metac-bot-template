@@ -242,9 +242,7 @@ class TestMultiMemberPublishesAreUntouched:
         assert skip_marker.group(1) == "spread_below_threshold"
 
     @pytest.mark.asyncio
-    async def test_a_lone_extreme_member_outvoted_by_two_is_absorbed_by_the_median(
-        self, caplog: pytest.LogCaptureFixture
-    ):
+    async def test_a_lone_extreme_member_contributes_to_three_member_mean(self, caplog: pytest.LogCaptureFixture):
         bot = _make_bot(AggregationStrategy.CONDITIONAL_STACKING)
         question = _binary_question()
         _serve_survivors(
@@ -259,7 +257,7 @@ class TestMultiMemberPublishesAreUntouched:
         with caplog.at_level("WARNING"):
             report = await bot._run_individual_question(question)
 
-        assert report.prediction == pytest.approx(0.10)
+        assert report.prediction == pytest.approx(0.093)
         assert not _marker_lines(caplog, "THIN_PUBLISH_FLOOR:")
 
 

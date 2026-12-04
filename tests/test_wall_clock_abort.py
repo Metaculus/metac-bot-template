@@ -151,8 +151,10 @@ async def test_abort_with_fewer_than_min_forecasters_skips_publish(monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_tight_budget_skips_stacking_forces_fallback_median(monkeypatch, mock_binary_question, mock_general_llm):
-    """Even with all forecasters returning, sub-90s budget forces fallback_median."""
+async def test_tight_budget_skips_stacking_forces_fallback_base_mean(
+    monkeypatch, mock_binary_question, mock_general_llm
+):
+    """Even with all forecasters returning, sub-90s budget forces fallback_base_mean."""
     monkeypatch.setattr("metaculus_bot.forecaster.PER_QUESTION_WALL_CLOCK_DEADLINE", 0.5)
     monkeypatch.setattr("metaculus_bot.stacking_route.WALL_CLOCK_STACKING_MIN_BUDGET", 1_000_000)  # always trips
 
@@ -179,10 +181,10 @@ async def test_tight_budget_skips_stacking_forces_fallback_median(monkeypatch, m
     bot._forecaster_with_soft_deadline = fast
 
     # _aggregate_predictions invocation in non-stacking path should set
-    # pipeline outcomes to "fallback_median" via our gate. Our skip path sets
-    # outcome=fallback_median *before* _aggregate_predictions runs.
+    # pipeline outcomes to "fallback_base_mean" via our gate. Our skip path sets
+    # outcome=fallback_base_mean *before* _aggregate_predictions runs.
     await bot._research_and_make_predictions(mock_binary_question)
-    assert bot._pipeline.outcomes.get(mock_binary_question.id_of_question) == "fallback_median"
+    assert bot._pipeline.outcomes.get(mock_binary_question.id_of_question) == "fallback_base_mean"
     # The budget skip records the same skip-reason + counter treatment as its
     # sibling skip paths, so a STACKER_SKIP_REASON cut cannot miss this bucket.
     assert bot._pipeline.skip_reasons.get(mock_binary_question.id_of_question) == "wall_clock_budget"
@@ -191,13 +193,13 @@ async def test_tight_budget_skips_stacking_forces_fallback_median(monkeypatch, m
 
 @pytest.mark.asyncio
 async def test_tight_budget_under_stacking_forces_fallback_mean(monkeypatch, mock_binary_question, mock_general_llm):
-    """F15: STACKING budget-skip path must set outcome=fallback_mean (not fallback_median).
+    """F15: STACKING budget-skip path must set outcome=fallback_mean (not fallback_base_mean).
 
     The base-combine re-entry under AggregationStrategy.STACKING uses MEAN
-    (main.py:1308-1314). Setting outcome=fallback_median there mislabels the
+    (main.py:1308-1314). Setting outcome=fallback_base_mean there mislabels the
     aggregation method in the comment marker, contaminating downstream
     residual-analysis cuts. After the F15 fix, the budget-skip path must pick
-    fallback_mean for STACKING and fallback_median for CONDITIONAL_STACKING.
+    fallback_mean for STACKING and fallback_base_mean for CONDITIONAL_STACKING.
     """
     monkeypatch.setattr("metaculus_bot.forecaster.PER_QUESTION_WALL_CLOCK_DEADLINE", 0.5)
     monkeypatch.setattr("metaculus_bot.stacking_route.WALL_CLOCK_STACKING_MIN_BUDGET", 1_000_000)  # always trips

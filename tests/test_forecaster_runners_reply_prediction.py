@@ -15,7 +15,7 @@ from tests.pipeline_test_helpers import make_real_numeric_question
 
 
 @pytest.mark.asyncio
-async def test_member_forecast_marker_text_unchanged(caplog: pytest.LogCaptureFixture) -> None:
+async def test_member_forecast_marker_includes_forecast_method(caplog: pytest.LogCaptureFixture) -> None:
     question = MagicMock(spec=BinaryQuestion)
     question.id_of_question = 1001
     question.page_url = "https://metaculus.com/questions/1001"
@@ -30,7 +30,7 @@ async def test_member_forecast_marker_text_unchanged(caplog: pytest.LogCaptureFi
         await run_binary_forecast(question, "research", forecaster, parser)
     lines = [record.getMessage() for record in caplog.records if record.getMessage().startswith("MEMBER_FORECAST:")]
     assert lines == [
-        "MEMBER_FORECAST: question=1001 model=test-forecaster role=member qtype=binary raw=0.75 published=0.75"
+        "MEMBER_FORECAST: question=1001 model=test-forecaster role=member qtype=binary raw=0.75 published=0.75 forecast_method=single_call"
     ]
 
 

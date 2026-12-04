@@ -835,7 +835,7 @@ class TestStackingResearchAndMakePredictions:
             min_forecasters_to_publish=1,
         )
 
-        question = Mock()
+        question = Mock(page_url="https://www.metaculus.com/questions/999/")
 
         # Mock predictions from forecasters. Declared before the patch block because
         # the gather stub is built from them (see gather_predictions_stub in conftest:
@@ -900,7 +900,7 @@ class TestStackingResearchAndMakePredictions:
             min_forecasters_to_publish=1,
         )
 
-        question = Mock()
+        question = Mock(page_url="https://www.metaculus.com/questions/999/")
 
         pred1 = ReasonedPrediction(prediction_value=0.6, reasoning="Analysis 1")
         pred2 = ReasonedPrediction(prediction_value=0.8, reasoning="Analysis 2")
@@ -1143,6 +1143,7 @@ class TestStackingGuardsAndReasoning:
 
         question = Mock(spec=BinaryQuestion)
         question.id_of_question = 999
+        question.page_url = "https://www.metaculus.com/questions/999/"
 
         pred1 = ReasonedPrediction(prediction_value=0.6, reasoning="Analysis 1")
         pred2 = ReasonedPrediction(prediction_value=0.8, reasoning="Analysis 2")

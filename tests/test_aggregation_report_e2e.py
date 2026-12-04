@@ -40,6 +40,7 @@ from metaculus_bot.constants import MC_PROB_MAX, MC_PROB_MIN
 from metaculus_bot.forecaster import TemplateForecaster
 from metaculus_bot.numeric.config import PCHIP_CDF_POINTS
 from metaculus_bot.numeric.pchip_processing import create_pchip_numeric_distribution
+from metaculus_bot.research.agentic.types import ResearchLoopResult
 from metaculus_bot.time_budget import QuestionTimeBudget
 from tests.pipeline_test_helpers import make_real_mc_question, make_real_numeric_question
 
@@ -83,8 +84,9 @@ def _research_stub() -> tuple[Callable[..., Awaitable[str]], list[int]]:
     async def run_research(
         question: NumericQuestion | MultipleChoiceQuestion,
         time_budget: QuestionTimeBudget | None = None,
+        result_sink: Callable[[ResearchLoopResult], None] | None = None,
     ) -> str:
-        del time_budget
+        del time_budget, result_sink
         assert question.id_of_question is not None
         call_qids.append(question.id_of_question)
         return _REPORT_NAMES[len(call_qids) - 1]
@@ -286,13 +288,11 @@ async def test_mc_two_report_fanout_preserves_option_order_and_normalizes_final_
     assert [option.option_name for option in actual_options] == question.options
 
     ballots_by_name = [dict(ballot) for ballot in member_ballots.values()]
-    raw_medians = [statistics.median(ballot[option] for ballot in ballots_by_name) for option in question.options]
-    clamped_medians = [max(MC_PROB_MIN, min(MC_PROB_MAX, probability)) for probability in raw_medians]
-    clamped_total = sum(clamped_medians)
-    assert clamped_medians[-1] / clamped_total < MC_PROB_MIN
     expected_probabilities = [
-        probability / sum(clamped_medians[:-1]) * (1.0 - MC_PROB_MIN) for probability in clamped_medians[:-1]
-    ] + [MC_PROB_MIN]
+        statistics.mean(ballot[option] for ballot in ballots_by_name) for option in question.options
+    ]
+    medians = [statistics.median(ballot[option] for ballot in ballots_by_name) for option in question.options]
+    assert expected_probabilities != pytest.approx(medians)
     actual_probabilities = [option.probability for option in actual_options]
     assert actual_probabilities == pytest.approx(expected_probabilities, abs=1e-12)
     assert sum(actual_probabilities) == pytest.approx(1.0, abs=1e-12)

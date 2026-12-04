@@ -186,7 +186,7 @@ class TestRunBinaryForecast:
         assert result.prediction_value == BINARY_PROB_MIN
         assert _member_forecast_lines(caplog) == [
             f"MEMBER_FORECAST: question=1001 model=test-forecaster role=member qtype=binary "
-            f"raw=0.001 published={BINARY_PROB_MIN}"
+            f"raw=0.001 published={BINARY_PROB_MIN} forecast_method=single_call"
         ]
 
     @pytest.mark.asyncio
@@ -208,7 +208,7 @@ class TestRunBinaryForecast:
         assert result.prediction_value == BINARY_PROB_MAX
         assert _member_forecast_lines(caplog) == [
             f"MEMBER_FORECAST: question=1001 model=test-forecaster role=member qtype=binary "
-            f"raw=0.999 published={BINARY_PROB_MAX}"
+            f"raw=0.999 published={BINARY_PROB_MAX} forecast_method=single_call"
         ]
 
     @pytest.mark.asyncio
@@ -770,7 +770,7 @@ class TestPerBinBranch:
             f"MEMBER_FORECAST: question={question.id_of_question} model=test-forecaster role=member qtype=date "
             f"raw={_compact(_DATE_DECLARED)} published="
         )
-        assert line.endswith(" oor_low=0.000000 oor_high=0.000000 elicitation=pmf")
+        assert line.endswith(" oor_low=0.000000 oor_high=0.000000 elicitation=pmf forecast_method=single_call")
         published = json.loads(line.split(" published=", 1)[1].split(" ", 1)[0])
         assert len(published) == 14
         assert published[0] == 0.0
@@ -809,7 +809,7 @@ class TestPerBinBranch:
         (line,) = _member_forecast_lines(caplog)
         assert " qtype=numeric " in line
         assert f" raw={_compact(_COUNT_DECLARED)} " in line
-        assert line.endswith(" elicitation=pmf")
+        assert line.endswith(" elicitation=pmf forecast_method=single_call")
         oor_high = float(line.rsplit("oor_high=", 1)[1].split(" ", 1)[0])
         assert oor_high == pytest.approx(1.0 - heights[-1], abs=1e-6)
 
