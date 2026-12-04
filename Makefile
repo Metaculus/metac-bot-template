@@ -1,4 +1,4 @@
-.PHONY: install lock test test_verbose all lint lint_imports deps format typecheck typecheck_ty cov audit run precommit precommit_all precommit_install analyze_correlations analyze_correlations_latest test_e2e test_live test_fast check_credits sync_research sync_telemetry sync_raw_research sync_all resync_from_store backfill_research download_research download_run_logs download_raw_research backfill_comments score_ghosts close_margin_watch supply_probe supply_probe_mantic probe_slugs verify_pull cost_report dispatch_watch cronjob_dispatch_setup run_mantic run_mantic_one backtest probe_forecaster_timing probe_agent_forecaster replay_ladder artifacts_link artifacts_check artifacts_migrate trace_index review aggregation_replay
+.PHONY: install lock test test_verbose all lint lint_imports deps format typecheck typecheck_ty cov audit run precommit precommit_all precommit_install analyze_correlations analyze_correlations_latest test_e2e test_live test_fast check_credits sync_research sync_telemetry sync_raw_research sync_all resync_from_store backfill_research download_research download_run_logs download_raw_research backfill_comments score_ghosts close_margin_watch supply_probe supply_probe_mantic probe_slugs verify_pull cost_report dispatch_watch cronjob_dispatch_setup run_mantic run_mantic_one backtest backtest_view probe_forecaster_timing probe_agent_forecaster replay_ladder artifacts_link artifacts_check artifacts_migrate trace_index review aggregation_replay
 
 # Stream logs live from recipes; avoid per-target buffering
 MAKEFLAGS += --output-sync=none
@@ -383,6 +383,9 @@ check_credits:
 
 backtest:
 	uv run python -m metaculus_bot.backtest $(ARGS)
+
+backtest_view:
+	uv run streamlit run metaculus_bot/backtest/analysis/viewer.py --server.address localhost --browser.gatherUsageStats false $(ARGS)
 
 # Symlink the gitignored artifact trees (backtests/, scratch/, benchmarks/, research_outputs/,
 # run_logs/) to the private sibling repo that carries them between machines. Free, offline, and
