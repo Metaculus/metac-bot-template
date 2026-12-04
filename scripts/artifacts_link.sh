@@ -18,7 +18,7 @@
 # would defeat the delta chain that makes this cheap.
 #
 # Usage:
-#   scripts/artifacts_link.sh              # create or verify the symlinks
+#   scripts/artifacts_link.sh              # create or verify the symlinks and the secret hook
 #   scripts/artifacts_link.sh --check      # report only, change nothing, non-zero if unlinked
 #   scripts/artifacts_link.sh --migrate    # FIRST RUN on the machine that holds the data:
 #                                          # move each real directory into the artifacts repo,
@@ -63,6 +63,18 @@ if [[ ! -d $ARTIFACTS_DIR/.git ]]; then
 fi
 
 exit_code=0
+
+# Every commit to the artifacts repo passes scripts/hooks/no_secrets.py, so no API key reaches its history.
+HOOKS_DIR="$REPO_ROOT/scripts/hooks/artifacts"
+if [[ "$(git -C "$ARTIFACTS_DIR" config core.hooksPath || true)" == "$HOOKS_DIR" ]]; then
+  printf '  ok       %-18s -> %s\n' "secret hook" "$HOOKS_DIR"
+elif [[ $MODE == "check" ]]; then
+  printf '  MISSING  %-18s core.hooksPath is not %s\n' "secret hook" "$HOOKS_DIR"
+  exit_code=1
+else
+  git -C "$ARTIFACTS_DIR" config core.hooksPath "$HOOKS_DIR"
+  printf '  linked   %-18s -> %s\n' "secret hook" "$HOOKS_DIR"
+fi
 
 # A relative link keeps the pair valid when both checkouts move together, but it only resolves
 # when the artifacts repo really is a sibling. Anywhere else (METACULUS_BOT_ARTIFACTS_DIR pointing

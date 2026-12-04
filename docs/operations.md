@@ -2604,6 +2604,14 @@ dir, which is the point: 90 days is a hard ceiling for this repo
 disk is the source of truth the moment an artifact is grabbed. An artifact
 already in the store is never re-downloaded: uploads are immutable, so only
 absent or half-extracted dirs are fetched.
+
+The store and the other artifact trees are symlinks into the private
+`No-Stream/metaculus-bot-artifacts` repo (`scripts/artifacts_link.sh`), and `sync_all` ends with
+`make artifacts_push`, which commits everything pending there and pushes it, so a machine loss costs at most
+one sync. `artifacts_link.sh` points that repo's `core.hooksPath` at `scripts/hooks/artifacts/`, whose
+pre-commit hook runs `scripts/hooks/no_secrets.py`: a commit that adds an exact `.env` secret or an OpenRouter,
+Anthropic, OpenAI project or GitHub key is refused, and the same hook guards this repo through pre-commit.
+Files over GitHub's 100 MB limit go in the artifacts repo's `.gitignore`.
 Missing artifacts are downloaded oldest-first with up to six workers; progress is
 reported from the main thread every 25 successful downloads. Archive harvesting
 still follows the existing oldest-first order.

@@ -221,6 +221,8 @@ max-nested-blocks = 4
 ]
 # CLI entry points print by design.
 "scripts/**" = ["T201"]
+# Git hooks run git itself with fixed arguments.
+"scripts/hooks/**" = ["T201", "S603", "S607"]
 "main.py" = ["T201"]
 "metaculus_bot/check_openrouter_credits.py" = ["T201"]
 "metaculus_bot/performance_analysis/cli.py" = ["T201"]
