@@ -100,6 +100,9 @@ class TestMemberSummary:
         assert result["coverage"] == pytest.approx(1 / 3)
         assert result["statuses"] == {"scored": 1, "api_error": 1, "missing": 1}
         assert result["mean_cost_per_question"] == pytest.approx(0.4)
+        assert result["per_type"]["binary"]["questions"] == 1
+        assert result["per_type"]["binary"]["mean"] == result["mean"]
+        assert result["per_type"]["binary"]["median"] == result["median"]
 
 
 class TestAnalysisReport:

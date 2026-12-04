@@ -61,10 +61,10 @@ def _summarize(
         del statuses["missing"]
     per_question = {qid: fmean(values) for qid, values in scores.items()}
     values = list(per_question.values())
-    by_type = {
-        qtype: fmean(value for qid, value in per_question.items() if types[qid] == qtype)
-        for qtype in sorted({types[qid] for qid in per_question})
-    }
+    by_type = {}
+    for qtype in sorted({types[qid] for qid in per_question}):
+        type_scores = [value for qid, value in per_question.items() if types[qid] == qtype]
+        by_type[qtype] = {"questions": len(type_scores), "mean": fmean(type_scores), "median": median(type_scores)}
     return {
         "arm": arm,
         "model": model,
