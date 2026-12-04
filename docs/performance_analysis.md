@@ -229,8 +229,7 @@ Reading rules that follow from this:
   holding an artifact record must be served by one in `latest/`.
 - A backtest manifest (`metaculus_bot/backtest/manifest.py`) reads the winning record in
   `latest/` for each question and skips a record marked `is_trimmed`, so it never replays
-  research shortened for a comment. It does not record the record class, so read `source`
-  in `latest/` before comparing backtests built from different archive snapshots.
+  research shortened for a comment.
 
 ### The research record's fields
 
@@ -816,7 +815,7 @@ robustness summaries. Use `fit_model` and `summarize_fit` directly when a caller
 analysis. The sampler controls, thresholds and diagnostics policy are explicit arguments; failed diagnostics raise
 unless the caller opts to record them as warnings.
 
-The main caller is the backtest report, `metaculus_bot/backtest/report.py` (how to run it is in `docs/operations.md`
+The backtest report, `metaculus_bot/backtest/report.py`, calls it (how to run the report is in `docs/operations.md`
 "Backtesting"). For each question and model it averages each arm's scored draws, takes treatment minus reference in
 spot-peer points, and passes those rows to `compare_paired` per model, pooled over models and for the ensemble, with
 `allow_diagnostics_warnings=False` so a failed sampler diagnostic stops the report. The paired rows it fitted are saved

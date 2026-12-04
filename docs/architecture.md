@@ -720,14 +720,14 @@ What the bot takes from the framework, and the one place it overrides it:
   framework's own CDF builder is used only on the fallback path.
 
 The offline backtest framework (`metaculus_bot/backtest/`, see `docs/operations.md` "Backtesting") does not run
-`TemplateForecaster` or send its forecaster calls through `GeneralLlm`. The bot wraps every forecaster call in a
-per-call deadline and a per-question time budget, which a backtest should not replay, and a Batch API reply never
-passes through litellm, so litellm's cost tracking would not see it. So `backtest/model_call.py` calls
-`litellm.acompletion` directly in sync mode and `backtest/batch_call.py` calls OpenRouter's batch endpoint. Each reply
-then goes through the same reply-to-prediction functions the production runners use (`binary_prediction_from_reply`,
-`mc_prediction_from_reply`, `numeric_prediction_from_reply` in `forecaster_runners.py`), with a `GeneralLlm` salvage
-parser because the extraction ladder takes one. The production experiment combines members through
-`AggregationPipeline.base_combine` and `floor_published_tails`.
+`TemplateForecaster` or send its forecaster calls through `GeneralLlm`, for three reasons. The bot wraps every
+forecaster call in a per-call deadline and a per-question time budget. A Batch API reply never passes through litellm,
+so litellm's cost tracking would not see it. Experiments with several draws or dependent rounds do not fit one bot
+object. Instead, `backtest/model_call.py` calls `litellm.acompletion` directly in sync mode and `backtest/batch_call.py`
+calls OpenRouter's batch endpoint. Each reply then goes through the same reply-to-prediction functions the production
+runners use (`binary_prediction_from_reply`, `mc_prediction_from_reply`, `numeric_prediction_from_reply` in
+`forecaster_runners.py`), with a `GeneralLlm` salvage parser because the extraction ladder takes one. The production
+experiment combines members through `AggregationPipeline.base_combine` and `floor_published_tails`.
 
 ### Harness seams on the constructor
 
