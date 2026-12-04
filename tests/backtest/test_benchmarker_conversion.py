@@ -4,7 +4,9 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
-from metaculus_bot.backtest.legacy import benchmarker_question_ids, cache_benchmarker_question
+from forecasting_tools import MultipleChoiceQuestion
+
+from metaculus_bot.backtest.legacy import benchmarker_forecast, benchmarker_question_ids, cache_benchmarker_question
 from metaculus_bot.backtest.manifest import load_manifest, rebuild_question
 
 
@@ -30,3 +32,21 @@ class TestBenchmarkerInputs:
         )
         (tmp_path / "run.log").write_text("not JSON")
         assert benchmarker_question_ids(tmp_path) == {(10, 20)}
+
+
+class TestBenchmarkerForecast:
+    def test_binary_and_option_order(self) -> None:
+        fixture = (
+            Path(__file__).parents[1] / "fixtures" / "backtest_legacy" / "cross_pollination_main" / "manifest.json"
+        )
+        entries = load_manifest(fixture).questions
+        binary = rebuild_question(next(entry for entry in entries if entry.qtype == "binary"))
+        assert benchmarker_forecast(binary, 0.2) == 0.2
+        mc = rebuild_question(next(entry for entry in entries if entry.qtype == "multiple_choice"))
+        assert isinstance(mc, MultipleChoiceQuestion)
+        options = [
+            {"option_name": option, "probability": (i + 1) / sum(range(1, len(mc.options) + 1))}
+            for i, option in enumerate(mc.options)
+        ]
+        result = benchmarker_forecast(mc, {"predicted_options": list(reversed(options))})
+        assert result == [item["probability"] for item in options]

@@ -8,6 +8,10 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
+from forecasting_tools import BinaryQuestion, MultipleChoiceQuestion, NumericQuestion
+from forecasting_tools.data_models.numeric_report import NumericDistribution
+from forecasting_tools.data_models.questions import MetaculusQuestion
+
 from metaculus_bot.backtest.manifest import _question_type, fetch_question
 from metaculus_bot.backtest.model_call import CallKey, custom_id
 from metaculus_bot.backtest.models import model_by_label
@@ -169,3 +173,16 @@ def cache_benchmarker_questions(source: Path, out_dir: Path) -> None:
     """Cache the current API question for every historical question pair."""
     for post_id, question_id in sorted(benchmarker_question_ids(source)):
         cache_benchmarker_question(out_dir, post_id, question_id)
+
+
+def benchmarker_forecast(question: MetaculusQuestion, prediction: Any) -> float | list[float]:
+    """Convert a saved prediction into a scalar, ordered ballot, or CDF."""
+    if isinstance(question, BinaryQuestion):
+        return float(prediction)
+    if isinstance(question, MultipleChoiceQuestion):
+        options = {item["option_name"]: float(item["probability"]) for item in prediction["predicted_options"]}
+        return [options[option] for option in question.options]
+    if isinstance(question, NumericQuestion):
+        distribution = NumericDistribution.model_validate(prediction)
+        return [float(point.percentile) for point in distribution.get_cdf()]
+    raise TypeError(f"unsupported question class {type(question).__name__}")
