@@ -88,6 +88,7 @@ class TestMemberSummary:
         good.cost_usd = 0.4
         bad = row(entry.question_id, "a", 2, 0.5)
         bad.status = "api_error"
+        bad.cost_usd = 0.0
         run = AnalysisRun(
             path.parent, manifest, [good, bad], {"arms": {"production_prompt": {"draws": 3, "models": {"a": {}}}}}
         )
@@ -117,3 +118,26 @@ class TestAnalysisReport:
         assert result["ensembles"][0]["members"] == [("production_prompt", "a"), ("production_prompt", "b")]
         assert result["ensembles"][0]["questions"] == 1
         assert len(result["leave_one_out"]) == 2
+
+
+class TestMissingData:
+    def test_unknown_cost_is_not_reported_as_free(self) -> None:
+        path = Path(__file__).parents[1] / "fixtures" / "backtest_legacy" / "cross_pollination_main" / "manifest.json"
+        manifest = load_manifest(path)
+        entry = next(item for item in manifest.questions if item.qtype == "binary")
+        manifest = replace(manifest, questions=[entry])
+        forecast = row(entry.question_id, "a", 1, 0.2)
+        forecast.score = score_forecast(
+            rebuild_question(entry), manifest_resolution(entry, rebuild_question(entry)), 0.2
+        )
+        metadata = {"arms": {"production_prompt": {"draws": 1, "models": {"a": {}}}}}
+        run = AnalysisRun(path.parent, manifest, [forecast], metadata)
+        assert member_summary([run], ("production_prompt", "a"))["mean_cost_per_question"] is None
+        assert not analyze([run], max_cost=1)["ensembles"]
+
+    def test_undefined_component_correlation_is_counted_separately(self) -> None:
+        rows = [row(1, "a", 1, [0.5, 0.5]), row(1, "b", 1, [0.1, 0.9])]
+        pair = correlations(rows)[(("production_prompt", "a"), ("production_prompt", "b"))]
+        assert pair["component_questions"] == 1
+        assert pair["component_pearson_questions"] == 0
+        assert pair["component_pearson"] is None

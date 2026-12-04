@@ -1,5 +1,6 @@
 """Build offline member, correlation and ensemble analysis tables."""
 
+import math
 from itertools import combinations
 from statistics import fmean
 from typing import Any
@@ -50,10 +51,8 @@ def analyze(
     candidates = []
     for size in range(min_size, min(max_size or len(members), len(members)) + 1):
         for subset in combinations(members, size):
-            cost = sum(
-                item["mean_cost_per_question"] or 0 for item in summaries if (item["arm"], item["model"]) in subset
-            )
-            if cost > max_cost:
+            cost = _subset_cost(subset, summaries)
+            if (cost is None and math.isfinite(max_cost)) or (cost is not None and cost > max_cost):
                 continue
             result = evaluate(entries, rows, list(subset))
             candidates.append(_candidate(subset, cost, result, matrices))
@@ -93,7 +92,7 @@ def _score_spreads(entries: dict[int, Any], summaries: list[dict[str, Any]]) -> 
     return spreads
 
 
-def _candidate(subset: tuple, cost: float, result: dict, matrices: dict) -> dict:
+def _candidate(subset: tuple, cost: float | None, result: dict, matrices: dict) -> dict:
     values = [
         matrices[pair]["component_pearson"]
         if matrices[pair]["component_pearson"] is not None
@@ -102,7 +101,9 @@ def _candidate(subset: tuple, cost: float, result: dict, matrices: dict) -> dict
     ]
     observed = [value for value in values if value is not None]
     diversity = 1 - fmean(observed) if observed else None
-    efficiency = result["production"] / cost if result["production"] is not None and cost > 0 else None
+    efficiency = (
+        result["production"] / cost if result["production"] is not None and cost is not None and cost > 0 else None
+    )
     return {"members": list(subset), "cost": cost, "diversity": diversity, "efficiency": efficiency, **result}
 
 
@@ -117,3 +118,8 @@ def _leave_one_out(member: tuple, result: dict, all_members: dict) -> dict:
         "change": fmean(changes) if changes else None,
         **result,
     }
+
+
+def _subset_cost(subset: tuple, summaries: list[dict[str, Any]]) -> float | None:
+    costs = [item["mean_cost_per_question"] for item in summaries if (item["arm"], item["model"]) in subset]
+    return None if any(value is None for value in costs) else sum(costs)

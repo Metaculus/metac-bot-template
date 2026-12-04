@@ -86,6 +86,8 @@ def _pair_correlations(
         "pearson": _correlation(scalar_left, scalar_right),
         "spearman": _correlation(scalar_left, scalar_right, rank=True),
         "component_questions": component_questions,
+        "component_pearson_questions": len(component_pearson),
+        "component_spearman_questions": len(component_spearman),
         "component_pearson": fmean(component_pearson) if component_pearson else None,
         "component_spearman": fmean(component_spearman) if component_spearman else None,
     }

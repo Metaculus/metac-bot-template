@@ -16,6 +16,7 @@ def member_summary(runs: list[AnalysisRun], member: Member, qtypes: set[str] | N
     types: dict[int, str] = {}
     costs: dict[int, float] = defaultdict(float)
     planned = 0
+    unknown_costs = 0
     for run in runs:
         metadata = run.metadata.get("arms", {}).get(arm)
         if metadata is None or model not in metadata["models"]:
@@ -29,13 +30,17 @@ def member_summary(runs: list[AnalysisRun], member: Member, qtypes: set[str] | N
             statuses[row.status] += 1
             if row.cost_usd is not None:
                 costs[row.question_id] += row.cost_usd
+            else:
+                unknown_costs += 1
             if row.status == "scored":
                 if row.score is None:
                     raise ValueError(f"scored row for question {row.question_id} has no score")
                 value = peer_score(entries[row.question_id], row.score)
                 if value is not None:
                     scores[row.question_id].append(value)
-    return _summarize(member, planned=planned, statuses=statuses, scores=scores, types=types, costs=costs)
+    return _summarize(
+        member, planned=planned, statuses=statuses, scores=scores, types=types, costs=costs, unknown_costs=unknown_costs
+    )
 
 
 def _summarize(
@@ -46,6 +51,7 @@ def _summarize(
     scores: dict[int, list[float]],
     types: dict[int, str],
     costs: dict[int, float],
+    unknown_costs: int,
 ) -> dict[str, Any]:
     arm, model = member
     statuses["missing"] = planned - sum(statuses.values())
@@ -70,5 +76,6 @@ def _summarize(
         "per_type": by_type,
         "per_question": per_question,
         "statuses": dict(statuses),
-        "mean_cost_per_question": sum(costs.values()) / len(types) if types else None,
+        "mean_cost_per_question": sum(costs.values()) / len(types) if types and not unknown_costs else None,
+        "unknown_costs": unknown_costs,
     }
