@@ -1,13 +1,14 @@
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
 
 import pytest
 
+from metaculus_bot.backtest.manifest import Manifest, build_contexts, build_manifest
 from metaculus_bot.backtest.models import ALL_BENCH_MODELS, BENCH_MODELS, model_by_label
 from metaculus_bot.constants import CROSS_POLLINATION_BENCH_SONNET_MODEL
 from scripts.probes.cross_pollination_bench import estimate, report
-from scripts.probes.cross_pollination_bench.manifest import Manifest, build_contexts, build_manifest
 from scripts.probes.cross_pollination_bench.rows import BenchCallRow
 from scripts.probes.cross_pollination_bench.schedule import RunConfig
 from tests.cross_pollination_bench_fakes import write_fake_round
@@ -68,7 +69,14 @@ def test_estimator_selects_batch_prices_and_counts_dependency_waves(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake_round = write_fake_round(tmp_path)
-    manifest = build_manifest(fake_round.perf_path, fake_round.archive_dir, event_map=None, fetch=fake_round.fetch)
+    manifest = build_manifest(
+        fake_round.perf_path,
+        fake_round.archive_dir,
+        leak_cutoff=date.fromisoformat("2026-09-17"),
+        newest_model_release=date.fromisoformat("2026-10-17"),
+        event_map=None,
+        fetch=fake_round.fetch,
+    )
     contexts = build_contexts(manifest, fake_round.archive_dir)[:2]
     model = model_by_label("deepseek")
     config = RunConfig(

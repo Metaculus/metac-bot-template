@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ from forecasting_tools.data_models.multiple_choice_report import PredictedOption
 from forecasting_tools.data_models.questions import MetaculusQuestion, NumericQuestion
 
 from metaculus_bot.aggregation_strategies import aggregate_multiple_choice_median
+from metaculus_bot.backtest.manifest import Manifest, build_manifest, rebuild_question
 from metaculus_bot.backtest.reply_scoring import STATUS_SCORED
 from metaculus_bot.numeric.utils import aggregate_numeric
 from scripts.probes.cross_pollination_bench.aggregate import (
@@ -24,7 +26,6 @@ from scripts.probes.cross_pollination_bench.aggregate import (
     paired_rows,
     panel,
 )
-from scripts.probes.cross_pollination_bench.manifest import Manifest, build_manifest, rebuild_question
 from scripts.probes.cross_pollination_bench.rows import STAGE_FIRST, VARIANT_PEERS_FULL, BenchCallRow
 from tests.cross_pollination_bench_fakes import write_fake_round
 
@@ -32,7 +33,14 @@ from tests.cross_pollination_bench_fakes import write_fake_round
 @pytest.fixture
 def round_data(tmp_path: Path) -> tuple[Manifest, dict[int, MetaculusQuestion]]:
     fake_round = write_fake_round(tmp_path)
-    manifest = build_manifest(fake_round.perf_path, fake_round.archive_dir, event_map=None, fetch=fake_round.fetch)
+    manifest = build_manifest(
+        fake_round.perf_path,
+        fake_round.archive_dir,
+        leak_cutoff=date.fromisoformat("2026-09-17"),
+        newest_model_release=date.fromisoformat("2026-10-17"),
+        event_map=None,
+        fetch=fake_round.fetch,
+    )
     questions = {entry.question_id: rebuild_question(entry) for entry in manifest.questions}
     return manifest, questions
 

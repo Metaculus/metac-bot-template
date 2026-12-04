@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from datetime import date
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -9,10 +10,10 @@ from unittest.mock import MagicMock
 import pytest
 
 from metaculus_bot.backtest import spend
+from metaculus_bot.backtest.manifest import build_contexts, build_manifest, write_manifest
 from metaculus_bot.backtest.model_call import SpendMeter
 from metaculus_bot.backtest.models import BENCH_MODELS
 from scripts.probes.cross_pollination_bench import cli, estimate, report
-from scripts.probes.cross_pollination_bench.manifest import build_contexts, build_manifest, write_manifest
 from scripts.probes.cross_pollination_bench.rows import BenchCallRow
 from scripts.probes.cross_pollination_bench.schedule import MAIN_RUN
 from tests.cross_pollination_bench_fakes import FakeBenchModel, write_fake_round
@@ -20,7 +21,14 @@ from tests.cross_pollination_bench_fakes import FakeBenchModel, write_fake_round
 
 def test_the_estimate_arithmetic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fake = write_fake_round(tmp_path)
-    manifest = build_manifest(fake.perf_path, fake.archive_dir, event_map=None, fetch=fake.fetch)
+    manifest = build_manifest(
+        fake.perf_path,
+        fake.archive_dir,
+        leak_cutoff=date.fromisoformat("2026-09-17"),
+        newest_model_release=date.fromisoformat("2026-10-17"),
+        event_map=None,
+        fetch=fake.fetch,
+    )
 
     contexts = build_contexts(manifest, fake.archive_dir)[:2]
     monkeypatch.setattr(estimate, "count_tokens", lambda model, prompt: 100)
@@ -126,9 +134,28 @@ def test_arguments_that_would_disable_the_run_are_refused(arguments: list[str]) 
         cli.parse_args(arguments)
 
 
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--build-manifest", "--perf-json", "perf.json"],
+        ["--build-manifest", "--perf-json", "perf.json", "--leak-cutoff-date", "2026-09-17"],
+    ],
+)
+def test_build_manifest_requires_both_explicit_dates(arguments: list[str]) -> None:
+    with pytest.raises(SystemExit):
+        cli.parse_args(arguments)
+
+
 def _fake_manifest(tmp_path: Path):
     fake = write_fake_round(tmp_path)
-    manifest = build_manifest(fake.perf_path, fake.archive_dir, event_map=None, fetch=fake.fetch)
+    manifest = build_manifest(
+        fake.perf_path,
+        fake.archive_dir,
+        leak_cutoff=date.fromisoformat("2026-09-17"),
+        newest_model_release=date.fromisoformat("2026-10-17"),
+        event_map=None,
+        fetch=fake.fetch,
+    )
     run_dir = tmp_path / "run"
     run_dir.mkdir()
     write_manifest(manifest, run_dir / "manifest.json")
@@ -332,6 +359,10 @@ def test_build_manifest_writes_a_run_dir_and_prints_the_selection(
                 str(fake.perf_path),
                 "--archive-dir",
                 str(fake.archive_dir),
+                "--leak-cutoff-date",
+                "2026-09-17",
+                "--newest-model-release-date",
+                "2026-10-17",
                 "--out-root",
                 str(tmp_path / "outputs"),
             ]

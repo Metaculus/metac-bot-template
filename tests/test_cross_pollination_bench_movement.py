@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import math
+from datetime import date
 from pathlib import Path
 
 import pytest
 
+from metaculus_bot.backtest.manifest import Manifest, build_manifest
 from metaculus_bot.backtest.reply_scoring import STATUS_SCORED
 from scripts.probes.cross_pollination_bench.aggregate import FIRST_MEDIAN, AggregateScore
-from scripts.probes.cross_pollination_bench.manifest import Manifest, build_manifest
 from scripts.probes.cross_pollination_bench.movement import (
     contrast_by_first_spread,
     correction_counts,
@@ -27,7 +28,14 @@ from tests.cross_pollination_bench_fakes import write_fake_round
 @pytest.fixture
 def manifest(tmp_path: Path) -> Manifest:
     fake = write_fake_round(tmp_path)
-    return build_manifest(fake.perf_path, fake.archive_dir, event_map=None, fetch=fake.fetch)
+    return build_manifest(
+        fake.perf_path,
+        fake.archive_dir,
+        leak_cutoff=date.fromisoformat("2026-09-17"),
+        newest_model_release=date.fromisoformat("2026-10-17"),
+        event_map=None,
+        fetch=fake.fetch,
+    )
 
 
 def _row(qid: int, qtype: str, model: str, draw: int, stage: str, forecast, score: float, **kwargs) -> BenchCallRow:

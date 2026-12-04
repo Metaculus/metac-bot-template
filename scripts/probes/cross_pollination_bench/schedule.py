@@ -11,6 +11,7 @@ from typing import Any, cast
 import openai
 from forecasting_tools import GeneralLlm, MultipleChoiceQuestion
 
+from metaculus_bot.backtest.manifest import QuestionContext
 from metaculus_bot.backtest.model_call import (
     ACCOUNT_REFUSAL_STATUSES,
     EMPTY_REPLY_ERROR,
@@ -36,7 +37,6 @@ from metaculus_bot.backtest.reply_scoring import (
     score_reply,
 )
 from metaculus_bot.exceptions import UnitMismatchError, ValueExtractionError
-from scripts.probes.cross_pollination_bench.manifest import QuestionContext
 from scripts.probes.cross_pollination_bench.prompts import (
     PeerAnswer,
     Variant,

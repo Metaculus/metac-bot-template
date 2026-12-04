@@ -3,9 +3,10 @@ id: TASK-56.4
 title: >-
   Backtest unification: move the question manifest into metaculus_bot/backtest
   with explicit leak dates
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-03 06:55'
+updated_date: '2026-12-04 01:07'
 labels:
   - backtest
   - code-quality
@@ -26,7 +27,7 @@ Plan: scratch_docs_and_planning/backtest_unification_plan_2026-12-03.md, "Task 4
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Old manifests (with and without type_quota) still load
-- [ ] #2 build_manifest refuses to run without both dates
-- [ ] #3 Research hash mismatch still raises
+- [x] #1 Old manifests (with and without type_quota) still load
+- [x] #2 build_manifest refuses to run without both dates
+- [x] #3 Research hash mismatch still raises
 <!-- AC:END -->

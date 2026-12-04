@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
@@ -183,13 +184,20 @@ def test_load_paired_rows_hashes_and_groups(tmp_path: Path) -> None:
 
 
 def test_analyze_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_comparison: dict) -> None:
+    from metaculus_bot.backtest.manifest import build_manifest, write_manifest
     from metaculus_bot.backtest.models import BENCH_MODELS
-    from scripts.probes.cross_pollination_bench.manifest import build_manifest, write_manifest
     from tests.cross_pollination_bench_fakes import FakeBenchModel, write_fake_round
     from tests.test_cross_pollination_bench_cli import _patch_cli
 
     fake = write_fake_round(tmp_path)
-    manifest = build_manifest(fake.perf_path, fake.archive_dir, event_map=None, fetch=fake.fetch)
+    manifest = build_manifest(
+        fake.perf_path,
+        fake.archive_dir,
+        leak_cutoff=date.fromisoformat("2026-09-17"),
+        newest_model_release=date.fromisoformat("2026-10-17"),
+        event_map=None,
+        fetch=fake.fetch,
+    )
     run_dir = tmp_path / "run"
     run_dir.mkdir()
     write_manifest(manifest, run_dir / "manifest.json")

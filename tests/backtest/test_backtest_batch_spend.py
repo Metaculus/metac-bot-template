@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -9,9 +10,9 @@ import httpx
 import pytest
 
 from metaculus_bot.backtest.batch_call import BatchBudget, BatchCoordinator
+from metaculus_bot.backtest.manifest import QuestionContext, build_contexts, build_manifest
 from metaculus_bot.backtest.model_call import SpendMeter
 from metaculus_bot.backtest.models import BenchModel, model_by_label
-from scripts.probes.cross_pollination_bench.manifest import QuestionContext, build_contexts, build_manifest
 from scripts.probes.cross_pollination_bench.rows import (
     BenchCallRow,
     CallKey,
@@ -106,7 +107,14 @@ async def run_empty_reply(
 
 async def test_resuming_a_saved_billed_empty_batch_reply_does_not_charge_it_twice(tmp_path: Path) -> None:
     fake_round = write_fake_round(tmp_path)
-    manifest = build_manifest(fake_round.perf_path, fake_round.archive_dir, event_map=None, fetch=fake_round.fetch)
+    manifest = build_manifest(
+        fake_round.perf_path,
+        fake_round.archive_dir,
+        leak_cutoff=date.fromisoformat("2026-09-17"),
+        newest_model_release=date.fromisoformat("2026-10-17"),
+        event_map=None,
+        fetch=fake_round.fetch,
+    )
     context = next(
         context for context in build_contexts(manifest, fake_round.archive_dir) if context.entry.question_id == 101
     )

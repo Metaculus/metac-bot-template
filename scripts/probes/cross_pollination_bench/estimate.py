@@ -8,9 +8,9 @@ from math import ceil
 from typing import Any
 
 from metaculus_bot.backtest.batch_call import MAX_REQUESTS_PER_BATCH
+from metaculus_bot.backtest.manifest import Manifest, QuestionContext
 from metaculus_bot.backtest.models import BenchModel
 from metaculus_bot.backtest.prompting import count_tokens
-from scripts.probes.cross_pollination_bench.manifest import Manifest, QuestionContext
 from scripts.probes.cross_pollination_bench.rows import VARIANT_PEERS_FULL
 from scripts.probes.cross_pollination_bench.schedule import RunConfig, planned_calls
 

@@ -19,6 +19,12 @@ from metaculus_bot.aggregation_strategies import (
     combine_multiple_choice_predictions,
     combine_numeric_predictions,
 )
+from metaculus_bot.backtest.manifest import (
+    Manifest,
+    ManifestQuestion,
+    bench_resolution,
+    rebuild_question,
+)
 from metaculus_bot.backtest.reply_scoring import (
     STATUS_SCORED,
     Resolution,
@@ -32,12 +38,6 @@ from metaculus_bot.numeric.pchip_cdf import build_cdf_value_grid
 from metaculus_bot.numeric.pchip_processing import create_pchip_numeric_distribution
 from metaculus_bot.numeric.validation import resolve_zero_point
 from metaculus_bot.scoring_common import baseline_to_peer_factor
-from scripts.probes.cross_pollination_bench.manifest import (
-    Manifest,
-    ManifestQuestion,
-    bench_resolution,
-    rebuild_question,
-)
 from scripts.probes.cross_pollination_bench.rows import (
     STAGE_FIRST,
     UPDATE_VARIANTS,

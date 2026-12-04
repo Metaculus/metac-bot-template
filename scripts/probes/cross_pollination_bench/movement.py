@@ -11,6 +11,7 @@ from typing import Any
 
 from forecasting_tools import BinaryQuestion
 
+from metaculus_bot.backtest.manifest import Manifest, bench_resolution, rebuild_question
 from metaculus_bot.scoring_common import baseline_to_peer_factor
 from scripts.probes.cross_pollination_bench.aggregate import (
     FIRST_MEDIAN,
@@ -19,7 +20,6 @@ from scripts.probes.cross_pollination_bench.aggregate import (
     score_forecast,
     variant_median,
 )
-from scripts.probes.cross_pollination_bench.manifest import Manifest, bench_resolution, rebuild_question
 from scripts.probes.cross_pollination_bench.rows import STAGE_FIRST, UPDATE_VARIANTS, BenchCallRow
 
 

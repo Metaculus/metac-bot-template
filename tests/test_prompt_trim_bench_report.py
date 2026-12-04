@@ -1,15 +1,16 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import date
 from pathlib import Path
 
 import pytest
 
+from metaculus_bot.backtest.manifest import Manifest, bench_resolution, build_manifest, rebuild_question
 from metaculus_bot.backtest.model_call import EMPTY_REPLY_ERROR
 from metaculus_bot.backtest.reply_scoring import STATUS_API_ERROR, STATUS_SCORED
 from metaculus_bot.scoring_common import baseline_to_peer_factor
 from scripts.probes.cross_pollination_bench.aggregate import score_forecast
-from scripts.probes.cross_pollination_bench.manifest import Manifest, bench_resolution, build_manifest, rebuild_question
 from scripts.probes.cross_pollination_bench.rows import BenchCallRow
 from scripts.probes.prompt_trim_bench.report import (
     build_results,
@@ -23,7 +24,14 @@ from tests.cross_pollination_bench_fakes import write_fake_round
 @pytest.fixture
 def manifest(tmp_path: Path) -> Manifest:
     fake = write_fake_round(tmp_path)
-    return build_manifest(fake.perf_path, fake.archive_dir, event_map=None, fetch=fake.fetch)
+    return build_manifest(
+        fake.perf_path,
+        fake.archive_dir,
+        leak_cutoff=date.fromisoformat("2026-09-17"),
+        newest_model_release=date.fromisoformat("2026-10-17"),
+        event_map=None,
+        fetch=fake.fetch,
+    )
 
 
 def row(qid: int, qtype: str, draw: int, forecast: float | list[float], score: float = 0.0, **kwargs) -> BenchCallRow:

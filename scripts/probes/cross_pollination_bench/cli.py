@@ -14,6 +14,15 @@ from pathlib import Path
 from typing import Any
 
 from metaculus_bot.backtest.batch_call import BatchBudget, BatchCoordinator
+from metaculus_bot.backtest.manifest import (
+    Manifest,
+    QuestionContext,
+    build_contexts,
+    build_manifest,
+    fetch_question,
+    load_manifest,
+    write_manifest,
+)
 from metaculus_bot.backtest.model_call import (
     CALL_RETRIES,
     CALL_TIMEOUT_S,
@@ -31,16 +40,6 @@ from metaculus_bot.performance_analysis.posterior_summary import DEFAULT_CHAINS,
 from scripts.probes.bench_common.cli_support import positive_finite_float, positive_int
 from scripts.probes.cross_pollination_bench.analysis import load_paired_rows, run_analysis
 from scripts.probes.cross_pollination_bench.estimate import RunEstimate, estimate_run, print_plan
-from scripts.probes.cross_pollination_bench.manifest import (
-    LEAK_CUTOFF_DATE,
-    Manifest,
-    QuestionContext,
-    build_contexts,
-    build_manifest,
-    fetch_question,
-    load_manifest,
-    write_manifest,
-)
 from scripts.probes.cross_pollination_bench.report import write_analysis_outputs, write_outputs
 from scripts.probes.cross_pollination_bench.rows import BenchCallRow, append_row, load_rows, saved_replies
 from scripts.probes.cross_pollination_bench.schedule import MAIN_RUN, SMOKE_RUN, RunConfig, run_questions
@@ -59,6 +58,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--archive-dir", type=Path, default=None)
     parser.add_argument("--event-map", type=Path, help="JSON object mapping question ids to event labels")
     parser.add_argument("--leak-cutoff-date", type=date.fromisoformat)
+    parser.add_argument("--newest-model-release-date", type=date.fromisoformat)
     parser.add_argument("--type-quota", nargs="+", metavar="TYPE=N")
     parser.add_argument("--exclude-manifest", type=Path, action="append", default=[])
     parser.add_argument("--out-root", type=Path, default=DEFAULT_OUT_ROOT)
@@ -100,11 +100,16 @@ def _validate_manifest_options(args: argparse.Namespace, parser: argparse.Argume
         except ValueError as exc:
             parser.error(str(exc))
     if not args.build_manifest and (
-        args.type_quota is not None or args.exclude_manifest or args.leak_cutoff_date is not None
+        args.type_quota is not None
+        or args.exclude_manifest
+        or args.leak_cutoff_date is not None
+        or args.newest_model_release_date is not None
     ):
         parser.error("manifest selection options require --build-manifest")
-    if args.leak_cutoff_date is None:
-        args.leak_cutoff_date = LEAK_CUTOFF_DATE
+    if args.build_manifest and args.leak_cutoff_date is None:
+        parser.error("--build-manifest requires --leak-cutoff-date")
+    if args.build_manifest and args.newest_model_release_date is None:
+        parser.error("--build-manifest requires --newest-model-release-date")
     if args.build_manifest and (args.run_dir or args.rescore or args.i_accept_spend):
         parser.error("--build-manifest cannot be combined with run modes")
     if args.questions and args.build_manifest:
@@ -179,7 +184,8 @@ def _manifest_mode(args: argparse.Namespace) -> int:
         archive_dir,
         event_map=_read_event_map(args.event_map),
         fetch=fetch_question,
-        cutoff=args.leak_cutoff_date,
+        leak_cutoff=args.leak_cutoff_date,
+        newest_model_release=args.newest_model_release_date,
         type_quota=args.type_quota,
         exclude_question_ids=excluded_ids,
     )

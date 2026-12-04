@@ -4,20 +4,15 @@ import json
 from dataclasses import asdict, replace
 from datetime import date
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 from forecasting_tools import BinaryQuestion, MultipleChoiceQuestion, NumericQuestion
 from forecasting_tools.data_models.questions import DiscreteQuestion, OutOfBoundsResolution
 
 from metaculus_bot import prompts
-from metaculus_bot.backtest import models
-from metaculus_bot.constants import (
-    CROSS_POLLINATION_BENCH_DEEPSEEK_MODEL,
-    CROSS_POLLINATION_BENCH_GLM_MODEL,
-    CROSS_POLLINATION_BENCH_HAIKU_MODEL,
-)
-from scripts.probes.cross_pollination_bench import manifest
-from scripts.probes.cross_pollination_bench.manifest import (
+from metaculus_bot.backtest import manifest, models
+from metaculus_bot.backtest.manifest import (
     assign_event_keys,
     bench_resolution,
     build_contexts,
@@ -28,6 +23,11 @@ from scripts.probes.cross_pollination_bench.manifest import (
     research_text,
     select_records,
     write_manifest,
+)
+from metaculus_bot.constants import (
+    CROSS_POLLINATION_BENCH_DEEPSEEK_MODEL,
+    CROSS_POLLINATION_BENCH_GLM_MODEL,
+    CROSS_POLLINATION_BENCH_HAIKU_MODEL,
 )
 from scripts.probes.cross_pollination_bench.rows import (
     REPLY_STATUSES,
@@ -43,7 +43,9 @@ from tests.cross_pollination_bench_fakes import write_fake_round
 
 def test_the_leak_rule_is_a_utc_date_comparison(tmp_path: Path) -> None:
     fake_round = write_fake_round(tmp_path)
-    records = select_records(json.loads(fake_round.perf_path.read_text()), fake_round.archive_dir)
+    records = select_records(
+        json.loads(fake_round.perf_path.read_text()), fake_round.archive_dir, cutoff=date(2026, 9, 17)
+    )
     assert [row[0]["question_id"] for row in records] == [101, 102, 103, 104, 105, 108]
 
 
@@ -67,7 +69,7 @@ def test_duplicate_question_rows_must_agree_on_type_and_resolution(tmp_path: Pat
     duplicate = dict(perf_rows[0], resolution_parsed=True)
     perf_rows.append(duplicate)
     with pytest.raises(ValueError, match=r"101.*duplicate"):
-        select_records(perf_rows, fake_round.archive_dir)
+        select_records(perf_rows, fake_round.archive_dir, cutoff=date(2026, 9, 17))
 
 
 def test_unusable_resolutions_do_not_count_toward_type_quota(tmp_path: Path) -> None:
@@ -88,9 +90,9 @@ def test_manifest_records_cutoff_and_quota_and_old_manifest_defaults_to_none(tmp
     result = build_manifest(
         fake_round.perf_path,
         fake_round.archive_dir,
-        event_map=None,
+        newest_model_release=date.fromisoformat("2026-10-17"),
         fetch=fake_round.fetch,
-        cutoff=date(2026, 7, 1),
+        leak_cutoff=date(2026, 7, 1),
         type_quota={"binary": 1},
     )
     assert result.leak_cutoff_date == "2026-07-01"
@@ -102,10 +104,37 @@ def test_manifest_records_cutoff_and_quota_and_old_manifest_defaults_to_none(tmp
     assert load_manifest(path).type_quota is None
 
 
+def test_old_manifest_fixture_without_type_quota_loads() -> None:
+    fixture = Path("tests/fixtures/backtest_legacy/variants/manifest_without_type_quota.json")
+    assert load_manifest(fixture).type_quota is None
+
+
+def test_build_manifest_requires_explicit_dates(tmp_path: Path) -> None:
+    fake_round = write_fake_round(tmp_path)
+    build_manifest_any = cast(Any, manifest.build_manifest)
+    with pytest.raises(TypeError, match="leak_cutoff"):
+        build_manifest_any(
+            fake_round.perf_path,
+            fake_round.archive_dir,
+            newest_model_release=date(2026, 10, 17),
+        )
+    with pytest.raises(TypeError, match="newest_model_release"):
+        build_manifest_any(
+            fake_round.perf_path,
+            fake_round.archive_dir,
+            leak_cutoff=date(2026, 9, 17),
+        )
+
+
 def test_after_release_is_flagged(tmp_path: Path) -> None:
     fake_round = write_fake_round(tmp_path)
     manifest_result = build_manifest(
-        fake_round.perf_path, fake_round.archive_dir, event_map=None, fetch=fake_round.fetch
+        fake_round.perf_path,
+        fake_round.archive_dir,
+        leak_cutoff=date.fromisoformat("2026-09-17"),
+        newest_model_release=date.fromisoformat("2026-10-17"),
+        event_map=None,
+        fetch=fake_round.fetch,
     )
     assert [entry.question_id for entry in manifest_result.questions if entry.after_release] == [108]
 
@@ -117,7 +146,7 @@ def test_an_archive_record_for_another_post_raises(tmp_path: Path) -> None:
     record["post_id"] = 999
     archive_path.write_text(json.dumps(record))
     with pytest.raises(ValueError, match="101"):
-        select_records(json.loads(fake_round.perf_path.read_text()), fake_round.archive_dir)
+        select_records(json.loads(fake_round.perf_path.read_text()), fake_round.archive_dir, cutoff=date(2026, 9, 17))
 
 
 def test_an_archive_that_saved_shortened_research_is_skipped(tmp_path: Path) -> None:
@@ -125,7 +154,9 @@ def test_an_archive_that_saved_shortened_research_is_skipped(tmp_path: Path) -> 
     archive_path = fake_round.archive_dir / "101.json"
     record = {key: value for key, value in json.loads(archive_path.read_text()).items() if key != "post_id"}
     archive_path.write_text(json.dumps({**record, "is_trimmed": True}))
-    records = select_records(json.loads(fake_round.perf_path.read_text()), fake_round.archive_dir)
+    records = select_records(
+        json.loads(fake_round.perf_path.read_text()), fake_round.archive_dir, cutoff=date(2026, 9, 17)
+    )
     assert 101 not in [row[0]["question_id"] for row in records]
 
 
@@ -143,13 +174,20 @@ def test_records_written_before_the_platform_field_read_as_metaculus(tmp_path: P
     for row in perf_rows:
         if row["question_id"] in (101, 106):
             del row["platform"]
-    records = select_records(perf_rows, fake_round.archive_dir)
+    records = select_records(perf_rows, fake_round.archive_dir, cutoff=date(2026, 9, 17))
     assert [int(row["question_id"]) for row, _ in records] == [101, 102, 103, 104, 105, 108]
 
 
 def test_duplicate_titles_share_an_event_and_the_map_overrides(tmp_path: Path) -> None:
     fake_round = write_fake_round(tmp_path)
-    result = build_manifest(fake_round.perf_path, fake_round.archive_dir, event_map=None, fetch=fake_round.fetch)
+    result = build_manifest(
+        fake_round.perf_path,
+        fake_round.archive_dir,
+        leak_cutoff=date.fromisoformat("2026-09-17"),
+        newest_model_release=date.fromisoformat("2026-10-17"),
+        event_map=None,
+        fetch=fake_round.fetch,
+    )
     by_id = {entry.question_id: entry for entry in result.questions}
     assert by_id[101].event_key == by_id[105].event_key
     event_map = {103: "x", 104: "x"}
@@ -201,12 +239,26 @@ def test_a_type_mismatch_raises(tmp_path: Path) -> None:
         else original_fetch(post_id, question_id)
     )
     with pytest.raises(ValueError, match="103"):
-        build_manifest(fake_round.perf_path, fake_round.archive_dir, event_map=None, fetch=fake_round.fetch)
+        build_manifest(
+            fake_round.perf_path,
+            fake_round.archive_dir,
+            leak_cutoff=date.fromisoformat("2026-09-17"),
+            newest_model_release=date.fromisoformat("2026-10-17"),
+            event_map=None,
+            fetch=fake_round.fetch,
+        )
 
 
 def test_the_manifest_stores_criteria_and_a_clean_question(tmp_path: Path) -> None:
     fake_round = write_fake_round(tmp_path)
-    result = build_manifest(fake_round.perf_path, fake_round.archive_dir, event_map=None, fetch=fake_round.fetch)
+    result = build_manifest(
+        fake_round.perf_path,
+        fake_round.archive_dir,
+        leak_cutoff=date.fromisoformat("2026-09-17"),
+        newest_model_release=date.fromisoformat("2026-10-17"),
+        event_map=None,
+        fetch=fake_round.fetch,
+    )
     entry = next(question for question in result.questions if question.question_id == 101)
     assert entry.resolution_criteria == "Criteria for 101."
     assert entry.fine_print == "Fine print for 101."
@@ -217,7 +269,14 @@ def test_the_manifest_stores_criteria_and_a_clean_question(tmp_path: Path) -> No
 
 def test_manifest_round_trips(tmp_path: Path) -> None:
     fake_round = write_fake_round(tmp_path)
-    original = build_manifest(fake_round.perf_path, fake_round.archive_dir, event_map=None, fetch=fake_round.fetch)
+    original = build_manifest(
+        fake_round.perf_path,
+        fake_round.archive_dir,
+        leak_cutoff=date.fromisoformat("2026-09-17"),
+        newest_model_release=date.fromisoformat("2026-10-17"),
+        event_map=None,
+        fetch=fake_round.fetch,
+    )
     path = tmp_path / "manifest.json"
     write_manifest(original, path)
     loaded = load_manifest(path)
@@ -246,7 +305,14 @@ def test_manifest_round_trips(tmp_path: Path) -> None:
 
 def test_research_text_refuses_a_changed_archive(tmp_path: Path) -> None:
     fake_round = write_fake_round(tmp_path)
-    result = build_manifest(fake_round.perf_path, fake_round.archive_dir, event_map=None, fetch=fake_round.fetch)
+    result = build_manifest(
+        fake_round.perf_path,
+        fake_round.archive_dir,
+        leak_cutoff=date.fromisoformat("2026-09-17"),
+        newest_model_release=date.fromisoformat("2026-10-17"),
+        event_map=None,
+        fetch=fake_round.fetch,
+    )
     entry = next(question for question in result.questions if question.question_id == 101)
     (fake_round.archive_dir / "101.json").write_text(
         json.dumps({"research_text": "Changed archived research."}), encoding="utf-8"
@@ -257,7 +323,14 @@ def test_research_text_refuses_a_changed_archive(tmp_path: Path) -> None:
 
 def test_the_prompt_shows_the_archive_date_and_a_blank_background(tmp_path: Path) -> None:
     fake_round = write_fake_round(tmp_path)
-    result = build_manifest(fake_round.perf_path, fake_round.archive_dir, event_map=None, fetch=fake_round.fetch)
+    result = build_manifest(
+        fake_round.perf_path,
+        fake_round.archive_dir,
+        leak_cutoff=date.fromisoformat("2026-09-17"),
+        newest_model_release=date.fromisoformat("2026-10-17"),
+        event_map=None,
+        fetch=fake_round.fetch,
+    )
     entry = next(question for question in result.questions if question.question_id == 108)
     original_window = prompts._forecasting_window_str
     context = next(context for context in build_contexts(result, fake_round.archive_dir) if context.entry == entry)

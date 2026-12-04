@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, replace
+from datetime import date
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -9,16 +10,16 @@ import httpx
 import pytest
 
 from metaculus_bot.backtest.batch_call import BatchCoordinator
-from metaculus_bot.backtest.model_call import first_messages, message_sha256
-from metaculus_bot.backtest.models import BENCH_MODELS
-from scripts.probes.cross_pollination_bench import cli as cross_pollination_cli
-from scripts.probes.cross_pollination_bench import estimate
-from scripts.probes.cross_pollination_bench.manifest import (
+from metaculus_bot.backtest.manifest import (
     build_contexts,
     build_manifest,
     load_manifest,
     write_manifest,
 )
+from metaculus_bot.backtest.model_call import first_messages, message_sha256
+from metaculus_bot.backtest.models import BENCH_MODELS
+from scripts.probes.cross_pollination_bench import cli as cross_pollination_cli
+from scripts.probes.cross_pollination_bench import estimate
 from scripts.probes.cross_pollination_bench.rows import BenchCallRow, load_rows
 from scripts.probes.prompt_trim_bench import cli, report
 from tests.backtest.test_backtest_batch_call import FakeBatchServer
@@ -40,7 +41,14 @@ def _current_rows(contexts, *, draws=(1, 2), corrupt: int | None = None) -> list
 
 def _cross_pollination_dir(tmp_path: Path, **row_options) -> tuple[Path, list[int]]:
     fake = write_fake_round(tmp_path)
-    manifest = build_manifest(fake.perf_path, fake.archive_dir, event_map=None, fetch=fake.fetch)
+    manifest = build_manifest(
+        fake.perf_path,
+        fake.archive_dir,
+        leak_cutoff=date.fromisoformat("2026-09-17"),
+        newest_model_release=date.fromisoformat("2026-10-17"),
+        event_map=None,
+        fetch=fake.fetch,
+    )
     run_dir = tmp_path / "cross_pollination"
     run_dir.mkdir()
     write_manifest(manifest, run_dir / "manifest.json")

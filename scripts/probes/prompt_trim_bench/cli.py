@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from metaculus_bot.backtest.batch_call import BatchBudget, BatchCoordinator
+from metaculus_bot.backtest.manifest import QuestionContext, build_contexts, load_manifest
 from metaculus_bot.backtest.model_call import (
     CALL_RETRIES,
     CALL_TIMEOUT_S,
@@ -49,7 +50,6 @@ from metaculus_bot.performance_analysis.posterior_summary import DEFAULT_CHAINS,
 from scripts.probes.bench_common.cli_support import positive_finite_float, positive_int
 from scripts.probes.cross_pollination_bench.cli import _model_metadata as cross_pollination_model_metadata
 from scripts.probes.cross_pollination_bench.estimate import RunEstimate, estimate_run
-from scripts.probes.cross_pollination_bench.manifest import QuestionContext, build_contexts, load_manifest
 from scripts.probes.cross_pollination_bench.rows import STAGE_FIRST, BenchCallRow, append_row, load_rows, saved_replies
 from scripts.probes.cross_pollination_bench.schedule import RunConfig, run_questions
 from scripts.probes.prompt_trim_bench import report

@@ -1,14 +1,15 @@
 from __future__ import annotations
 
 import textwrap
+from datetime import date
 from pathlib import Path
 
 import pytest
 
 from metaculus_bot import prompts as production_prompts
+from metaculus_bot.backtest.manifest import QuestionContext, build_contexts, build_manifest
 from metaculus_bot.backtest.prompting import render_prompt
 from metaculus_bot.prompts import MARKET_SNAPSHOT_SECTION_HEADER
-from scripts.probes.cross_pollination_bench.manifest import QuestionContext, build_contexts, build_manifest
 from scripts.probes.prompt_trim_bench.prompts import OUTPUT_FORMAT_START, trimmed_prompt
 from tests.cross_pollination_bench_fakes import write_fake_round
 
@@ -21,7 +22,14 @@ def _first_line(constant: str) -> str:
 def contexts(tmp_path_factory: pytest.TempPathFactory) -> dict[str, QuestionContext]:
     tmp_path = tmp_path_factory.mktemp("trim")
     fake = write_fake_round(tmp_path)
-    manifest = build_manifest(fake.perf_path, fake.archive_dir, event_map=None, fetch=fake.fetch)
+    manifest = build_manifest(
+        fake.perf_path,
+        fake.archive_dir,
+        leak_cutoff=date.fromisoformat("2026-09-17"),
+        newest_model_release=date.fromisoformat("2026-10-17"),
+        event_map=None,
+        fetch=fake.fetch,
+    )
     trimmed = build_contexts(manifest, fake.archive_dir, render=trimmed_prompt)
     return {context.entry.qtype: context for context in trimmed}
 
@@ -30,7 +38,14 @@ def contexts(tmp_path_factory: pytest.TempPathFactory) -> dict[str, QuestionCont
 def production(tmp_path_factory: pytest.TempPathFactory) -> dict[str, QuestionContext]:
     tmp_path = tmp_path_factory.mktemp("production")
     fake = write_fake_round(tmp_path)
-    manifest = build_manifest(fake.perf_path, fake.archive_dir, event_map=None, fetch=fake.fetch)
+    manifest = build_manifest(
+        fake.perf_path,
+        fake.archive_dir,
+        leak_cutoff=date.fromisoformat("2026-09-17"),
+        newest_model_release=date.fromisoformat("2026-10-17"),
+        event_map=None,
+        fetch=fake.fetch,
+    )
     return {context.entry.qtype: context for context in build_contexts(manifest, fake.archive_dir)}
 
 
@@ -140,6 +155,13 @@ class TestMarketClause:
 
 def test_build_contexts_defaults_to_the_production_prompt(tmp_path: Path) -> None:
     fake = write_fake_round(tmp_path)
-    manifest = build_manifest(fake.perf_path, fake.archive_dir, event_map=None, fetch=fake.fetch)
+    manifest = build_manifest(
+        fake.perf_path,
+        fake.archive_dir,
+        leak_cutoff=date.fromisoformat("2026-09-17"),
+        newest_model_release=date.fromisoformat("2026-10-17"),
+        event_map=None,
+        fetch=fake.fetch,
+    )
     contexts = build_contexts(manifest, fake.archive_dir)
     assert all("Analysis Template" in context.prompt for context in contexts)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+from datetime import date
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -11,10 +12,10 @@ import pytest
 
 from metaculus_bot import value_extraction
 from metaculus_bot.backtest import model_call as request
+from metaculus_bot.backtest.manifest import build_contexts, build_manifest
 from metaculus_bot.backtest.model_call import EMPTY_REPLY_ERROR, SpendMeter, message_sha256
 from metaculus_bot.backtest.models import BENCH_MODELS
 from scripts.probes.cross_pollination_bench import schedule
-from scripts.probes.cross_pollination_bench.manifest import build_contexts, build_manifest
 from scripts.probes.cross_pollination_bench.rows import BenchCallRow, append_row, call_key, load_rows, saved_replies
 from scripts.probes.cross_pollination_bench.schedule import (
     MAIN_RUN,
@@ -29,7 +30,14 @@ from tests.cross_pollination_bench_fakes import FakeBenchModel, write_fake_round
 @pytest.fixture
 def setup_run(tmp_path: Path):
     fake = write_fake_round(tmp_path)
-    manifest = build_manifest(fake.perf_path, fake.archive_dir, event_map=None, fetch=fake.fetch)
+    manifest = build_manifest(
+        fake.perf_path,
+        fake.archive_dir,
+        leak_cutoff=date.fromisoformat("2026-09-17"),
+        newest_model_release=date.fromisoformat("2026-10-17"),
+        event_map=None,
+        fetch=fake.fetch,
+    )
     contexts = {context.entry.question_id: context for context in build_contexts(manifest, fake.archive_dir)}
     events = []
     calls = {model.label: FakeBenchModel(model.label, events=events) for model in BENCH_MODELS}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 from collections.abc import Callable, Collection, Mapping
@@ -11,17 +12,14 @@ from pathlib import Path
 from typing import Any, cast
 
 from forecasting_tools import BinaryQuestion, MetaculusApi, MultipleChoiceQuestion, NumericQuestion
-from forecasting_tools.data_models.questions import DiscreteQuestion, MetaculusQuestion
+from forecasting_tools.data_models.questions import DiscreteQuestion, MetaculusQuestion, QuestionState
 
 from metaculus_bot.backtest.prompting import prompt_clock, render_prompt
-from metaculus_bot.backtest.question_prep import _prepare_question_for_backtest
 from metaculus_bot.backtest.reply_scoring import Resolution, typed_resolution
 from metaculus_bot.constants import PLATFORM_METACULUS
 from metaculus_bot.performance_analysis.id_mapping import record_platform
 from metaculus_bot.prompts import forecasting_window_at
 
-LEAK_CUTOFF_DATE = date(2026, 9, 17)
-NEWEST_MODEL_RELEASE_DATE = date(2026, 10, 17)
 FALL_2026_EVENT_MAP: dict[int, str] = {
     46184: "brazil-2026-presidential-election",
     46185: "brazil-2026-presidential-election",
@@ -69,6 +67,8 @@ class QuestionContext:
     entry: ManifestQuestion
     question: MetaculusQuestion
     resolution: Resolution
+    research: str
+    archive_time: datetime
     prompt: str
 
 
@@ -102,7 +102,7 @@ def select_records(
     perf_rows: list[dict[str, Any]],
     archive_dir: Path,
     *,
-    cutoff: date = LEAK_CUTOFF_DATE,
+    cutoff: date,
     type_quota: Mapping[str, int] | None = None,
     exclude_question_ids: Collection[int] = (),
 ) -> list[tuple[dict[str, Any], dict[str, Any]]]:
@@ -215,9 +215,12 @@ def fetch_question(post_id: int, question_id: int) -> MetaculusQuestion:
     raise ValueError(f"post {post_id} did not contain question {question_id}")
 
 
-def prepare_question(question: MetaculusQuestion) -> MetaculusQuestion:
-    prepared = _prepare_question_for_backtest(question)
-    prepared.api_json = {"question": {}}
+def prepare_question_for_backtest(question: MetaculusQuestion) -> MetaculusQuestion:
+    prepared = copy.deepcopy(question)
+    prepared.state = QuestionState.OPEN
+    prepared.resolution_string = None
+    prepared.actual_resolution_time = None
+    prepared.background_info = ""
     return prepared
 
 
@@ -244,16 +247,17 @@ def build_manifest(
     perf_path: Path,
     archive_dir: Path,
     *,
-    event_map: dict[int, str] | None,
-    fetch: QuestionFetch,
-    cutoff: date = LEAK_CUTOFF_DATE,
+    leak_cutoff: date,
+    newest_model_release: date,
+    event_map: Mapping[int, str] | None = None,
     type_quota: Mapping[str, int] | None = None,
     exclude_question_ids: Collection[int] = (),
+    fetch: QuestionFetch = fetch_question,
 ) -> Manifest:
     selected = select_records(
         _read_perf_rows(perf_path),
         archive_dir,
-        cutoff=cutoff,
+        cutoff=leak_cutoff,
         type_quota=type_quota,
         exclude_question_ids=exclude_question_ids,
     )
@@ -273,7 +277,8 @@ def build_manifest(
                 f"question {question_id}: dataset type {row['type']!r} differs from API type {actual_type!r}"
             )
         api_resolution_string = raw_question.resolution_string
-        question = prepare_question(raw_question)
+        question = prepare_question_for_backtest(raw_question)
+        question.api_json = {"question": {}}
         research = archive["research_text"]
         entries.append(
             ManifestQuestion(
@@ -283,7 +288,7 @@ def build_manifest(
                 title=row["title"],
                 event_key=event_keys[question_id],
                 archive_timestamp=archive["timestamp"],
-                after_release=_timestamp_date(archive["timestamp"]) > NEWEST_MODEL_RELEASE_DATE,
+                after_release=_timestamp_date(archive["timestamp"]) > newest_model_release,
                 n_options=len(question.options) if isinstance(question, MultipleChoiceQuestion) else None,
                 resolution_raw=str(row["resolution_raw"]),
                 resolution_parsed=row["resolution_parsed"],
@@ -308,8 +313,8 @@ def build_manifest(
         created_utc=datetime.now(UTC).isoformat(),
         perf_json=str(perf_path),
         archive_dir=str(archive_dir),
-        leak_cutoff_date=cutoff.isoformat(),
-        newest_model_release_date=NEWEST_MODEL_RELEASE_DATE.isoformat(),
+        leak_cutoff_date=leak_cutoff.isoformat(),
+        newest_model_release_date=newest_model_release.isoformat(),
         questions=entries,
         type_quota=dict(type_quota) if type_quota is not None else None,
     )
@@ -356,18 +361,26 @@ def research_text(entry: ManifestQuestion, archive_dir: Path) -> str:
     return research
 
 
+def render_in_question_clock(context: QuestionContext, render: Callable[[MetaculusQuestion, str], str]) -> str:
+    with prompt_clock(
+        lambda question: forecasting_window_at(question, context.archive_time),
+        context.archive_time.astimezone(UTC).strftime("%Y-%m-%d"),
+    ):
+        return render(context.question, context.research)
+
+
 def build_contexts(
-    manifest: Manifest, archive_dir: Path, *, render: Callable[[MetaculusQuestion, str], str] = render_prompt
+    manifest: Manifest,
+    archive_dir: Path,
+    *,
+    render: Callable[[MetaculusQuestion, str], str] = render_prompt,
 ) -> list[QuestionContext]:
     contexts: list[QuestionContext] = []
     for entry in manifest.questions:
         question = rebuild_question(entry)
         timestamp = datetime.fromisoformat(entry.archive_timestamp.replace("Z", "+00:00"))
         research = research_text(entry, archive_dir)
-        with prompt_clock(
-            lambda current_question, archive_time=timestamp: forecasting_window_at(current_question, archive_time),
-            timestamp.astimezone(UTC).strftime("%Y-%m-%d"),
-        ):
-            prompt = render(question, research)
-        contexts.append(QuestionContext(entry, question, bench_resolution(entry, question), prompt))
+        context = QuestionContext(entry, question, bench_resolution(entry, question), research, timestamp, "")
+        prompt = render_in_question_clock(context, render)
+        contexts.append(QuestionContext(entry, question, context.resolution, research, timestamp, prompt))
     return contexts

@@ -8,22 +8,22 @@ import json
 import shutil
 import tempfile
 from dataclasses import MISSING, asdict, fields, replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
 from forecasting_tools.data_models.questions import MetaculusQuestion
 
-from metaculus_bot.backtest.model_call import BenchReply, SpendMeter
-from metaculus_bot.backtest.models import BENCH_MODELS
-from scripts.probes.cross_pollination_bench import report as cross_report
-from scripts.probes.cross_pollination_bench.manifest import (
+from metaculus_bot.backtest.manifest import (
     QuestionContext,
     build_contexts,
     build_manifest,
     write_manifest,
 )
+from metaculus_bot.backtest.model_call import BenchReply, SpendMeter
+from metaculus_bot.backtest.models import BENCH_MODELS
+from scripts.probes.cross_pollination_bench import report as cross_report
 from scripts.probes.cross_pollination_bench.rows import BenchCallRow, call_key
 from scripts.probes.cross_pollination_bench.schedule import MAIN_RUN, RunConfig, run_questions
 from scripts.probes.prompt_trim_bench import report as trim_report
@@ -163,7 +163,14 @@ def _make_fixture() -> None:
                 question = question.model_copy(update={"cdf_size": COMPACT_CDF_SIZES[question_id]})
             return question
 
-        manifest = build_manifest(fake_round.perf_path, fake_round.archive_dir, event_map=None, fetch=fetch)
+        manifest = build_manifest(
+            fake_round.perf_path,
+            fake_round.archive_dir,
+            leak_cutoff=date.fromisoformat("2026-09-17"),
+            newest_model_release=date.fromisoformat("2026-10-17"),
+            event_map=None,
+            fetch=fetch,
+        )
         manifest = replace(
             manifest,
             created_utc=FIXTURE_TIME.isoformat(),

@@ -8,6 +8,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
+from metaculus_bot.backtest.manifest import Manifest
 from metaculus_bot.backtest.models import BENCH_MODELS, BenchModel
 from metaculus_bot.backtest.reply_scoring import STATUS_SCORED
 from scripts.probes.cross_pollination_bench.aggregate import (
@@ -19,7 +20,6 @@ from scripts.probes.cross_pollination_bench.aggregate import (
     paired_rows,
 )
 from scripts.probes.cross_pollination_bench.analysis import _paired_rows_digest, decide, load_paired_rows
-from scripts.probes.cross_pollination_bench.manifest import Manifest
 from scripts.probes.cross_pollination_bench.movement import (
     contrast_by_first_spread,
     correction_counts,
