@@ -151,3 +151,21 @@ def cache_benchmarker_question(out_dir: Path, post_id: int, question_id: int) ->
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return result
+
+
+def benchmarker_question_ids(source: Path) -> set[tuple[int, int]]:
+    """Collect each distinct post and question pair from Benchmarker JSONL files."""
+    paths = sorted(source.glob("*.jsonl")) if source.is_dir() else [source]
+    pairs: set[tuple[int, int]] = set()
+    for path in paths:
+        for record in _records(path):
+            for report in record["forecast_reports"]:
+                question = report["question"]
+                pairs.add((int(question["id_of_post"]), int(question["id_of_question"])))
+    return pairs
+
+
+def cache_benchmarker_questions(source: Path, out_dir: Path) -> None:
+    """Cache the current API question for every historical question pair."""
+    for post_id, question_id in sorted(benchmarker_question_ids(source)):
+        cache_benchmarker_question(out_dir, post_id, question_id)
