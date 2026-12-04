@@ -1706,3 +1706,24 @@ A per-record serialized-payload cap. A raw AskNews dual-phase pull or a grounded
 beyond this many chars the payload is replaced with a bounded truncation marker, carrying a preview and the
 original length, so one giant pull cannot blow up the log file. GitHub Actions zips the artifact on upload, so
 on-disk size is the only concern, and 200 KB per record is generous headroom for real payloads.
+
+## MODEL-ABILITY FIT: when each ensemble member was released, and whether it is a small or fast tier
+
+### MODEL_RELEASES, ModelRelease, FLAGSHIP_TIER, SMALL_TIER, OPENROUTER_LISTING
+
+The hierarchical model-ability fit (`performance_analysis/model_ability.py`, `docs/performance_analysis.md` "Model
+ability on one scale") gives every model a shared trend in release date and a fixed effect for small or fast models,
+so it needs each fitted model's release date and tier. The table holds every model that has served as an ensemble
+member on Metaculus; the fit raises on a model without a row, so a new member needs one before the next fit.
+
+Dates are the `created` timestamp in OpenRouter's public model catalog (`https://openrouter.ai/api/v1/models`, read
+keylessly on 2026-12-04), which is the date OpenRouter listed the model and usually its release day. Six models had
+left the catalog and use secondary sources, named in each row: claude-sonnet-4 (Claude 4 launch, 22 May 2025),
+qwen3-235b-a22b-thinking-2507 (25 July 2025, one source says 26), kimi-k2-0905 (5 September 2025; Wikipedia says 9
+September), grok-4-fast (Engadget's 20 September 2025 report of xAI's announcement; other sources give 19 to 22
+September), gemini-3-pro-preview (18 November 2025, Wikipedia) and grok-4.1-fast (19 November 2025). None of these
+is a primary vendor page. A few days of error moves a point on the release-date spline by a negligible amount.
+
+The small or fast tier is Sonnet, Flash and the fast Grok variants; every other model, open-weight ones included, is
+a flagship. Gemini 4 Argon and the Sol models are their vendors' frontier tier at the time (Argon is priced as Carbon,
+Sol at twice Terra; `docs/roster_history.md`).

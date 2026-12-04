@@ -751,3 +751,58 @@ BACKTEST_REPORT_PROMPT_TRIM_SEED: int = 20261201
 BACKTEST_REPORT_CROSS_POLLINATION_SEED: int = 20261125
 # Sync-mode calls in flight at once; the invocation budget reserves spend for each one before it is sent.
 BACKTEST_SYNC_CONCURRENCY: int = 16
+
+
+# =============================================================================
+# MODEL-ABILITY FIT: when each ensemble member was released, and whether it is a small or fast tier
+# =============================================================================
+# Read by the model-ability fit's trend and tier terms. Receipt: docs/constants.md "MODEL_RELEASES".
+class ModelRelease(NamedTuple):
+    released: date
+    tier: str
+    source: str
+
+
+FLAGSHIP_TIER: str = "flagship"
+SMALL_TIER: str = "small or fast"
+
+
+OPENROUTER_LISTING: str = "OpenRouter catalog created date (keyless read 2026-12-04)"
+MODEL_RELEASES: dict[str, ModelRelease] = {
+    "o3": ModelRelease(date(2025, 4, 16), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "claude-sonnet-4": ModelRelease(date(2025, 5, 22), SMALL_TIER, "Claude 4 launch; secondary (Opper, PromptLayer)"),
+    "qwen3-235b-a22b-thinking-2507": ModelRelease(
+        date(2025, 7, 25), FLAGSHIP_TIER, "secondary (gradually.ai, LLM Gateway)"
+    ),
+    "gpt-5": ModelRelease(date(2025, 8, 7), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "kimi-k2-0905": ModelRelease(
+        date(2025, 9, 5), FLAGSHIP_TIER, "secondary (LLM Stats, DataLearner); Wikipedia says 9 Sep"
+    ),
+    "grok-4-fast": ModelRelease(
+        date(2025, 9, 20), SMALL_TIER, "Engadget 2025-09-20 on xAI's announcement; others 19-22 Sep"
+    ),
+    "claude-sonnet-4.5": ModelRelease(date(2025, 9, 29), SMALL_TIER, OPENROUTER_LISTING),
+    "gpt-5.1": ModelRelease(date(2025, 11, 13), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "gemini-3-pro-preview": ModelRelease(date(2025, 11, 18), FLAGSHIP_TIER, "Wikipedia, Gemini 3; secondary"),
+    "grok-4.1-fast": ModelRelease(
+        date(2025, 11, 19), SMALL_TIER, "xAI announcement per VentureBeat and GIGAZINE; secondary"
+    ),
+    "claude-opus-4.5": ModelRelease(date(2025, 11, 24), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "gpt-5.2": ModelRelease(date(2025, 12, 10), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "gemini-3-flash-preview": ModelRelease(date(2025, 12, 17), SMALL_TIER, OPENROUTER_LISTING),
+    "claude-opus-4.6": ModelRelease(date(2026, 2, 4), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "gemini-3.1-pro-preview": ModelRelease(date(2026, 2, 19), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "gpt-5.4": ModelRelease(date(2026, 3, 5), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "claude-opus-4.7": ModelRelease(date(2026, 4, 16), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "gpt-5.5": ModelRelease(date(2026, 4, 24), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "grok-4.3": ModelRelease(date(2026, 4, 30), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "claude-opus-4.8": ModelRelease(date(2026, 5, 27), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "claude-fable-5": ModelRelease(date(2026, 6, 9), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "grok-4.5": ModelRelease(date(2026, 7, 8), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "gpt-5.6-sol": ModelRelease(date(2026, 7, 9), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "claude-opus-5.5": ModelRelease(date(2026, 9, 22), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "gpt-6-sol": ModelRelease(date(2026, 9, 22), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "gpt-6.1-sol": ModelRelease(date(2026, 9, 29), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "gemini-4-argon": ModelRelease(date(2026, 10, 13), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "claude-fable-5.2": ModelRelease(date(2026, 11, 9), FLAGSHIP_TIER, OPENROUTER_LISTING),
+}

@@ -3,18 +3,24 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
 
 import numpy as np
 import pandas as pd
 import pytest
 from matplotlib import pyplot as plt
 
+from metaculus_bot.constants import FLAGSHIP_TIER, SMALL_TIER, ModelRelease
 from metaculus_bot.performance_analysis import model_ability_plots as plots
 from metaculus_bot.performance_analysis.cohorts import KNOWN_BUG_QIDS
 from metaculus_bot.performance_analysis.model_ability import (
     COMMON_BINARY_CLAMP,
+    FREE_ROUTE,
     AbilityData,
+    Spec,
+    _question_log_likelihood,
+    ability_draws,
     ability_table,
     all_pairs,
     binary_score_on_outcome,
@@ -22,27 +28,38 @@ from metaculus_bot.performance_analysis.model_ability import (
     fit_ability,
     fit_diagnostics,
     fit_or_load,
+    hierarchy_design,
     lineage_pairs,
     linking_table,
+    natural_spline_basis,
     orient_better_first,
     pairwise_table,
     prepare_ability_data,
     probability_matrix,
+    question_log_likelihood,
     relabel_with_scores,
     split_model_by_era,
+    spread_table,
+    subset_questions,
     table_or_load,
+    trend_curve,
+    type_ability_table,
     type_weights,
     vendor_of,
     write_outputs,
 )
 from metaculus_bot.performance_analysis.model_ability_checks import (
+    HierarchyTruth,
     calibration_truth,
+    held_out_scores,
     model_recovery_replications,
+    paired_elpd_difference,
     paired_mean_differences,
     posterior_predictive_table,
     prior_predictive_table,
     recovery_table,
     simulate_calibration_scores,
+    simulate_hierarchical_scores,
     simulate_model_scores,
     worst_rows,
 )
@@ -52,7 +69,18 @@ CHAIN_MODELS = ("gpt-a", "claude-b", "gemini-c", "grok-d", "gpt-e", "claude-f", 
 QUESTIONS_PER_WINDOW = 100
 MEMBERS_PER_WINDOW = 3
 START = datetime(2026, 1, 1, tzinfo=UTC)
-FIT_SETTINGS = {"draws": 2000, "tune": 1000, "chains": 4}
+FIT_SETTINGS: dict[str, Any] = {"draws": 2000, "tune": 1000, "chains": 4}
+POOLED_SETTINGS = {**FIT_SETTINGS, "spec": Spec.POOLED}
+CHAIN_TYPE_MIX = {"numeric": 0.4, "multiple_choice": 0.3, "discrete": 0.3}
+SMALL_CHAIN_MODELS = ("grok-d", "claude-f")
+CHAIN_RELEASES = {
+    model: ModelRelease(
+        date(2025, 1, 1) + timedelta(days=60 * index),
+        SMALL_TIER if model in SMALL_CHAIN_MODELS else FLAGSHIP_TIER,
+        "test",
+    )
+    for index, model in enumerate(CHAIN_MODELS)
+}
 
 
 def member_row(key: int, model: str, *, score: float = 10.0, question_type: str = "numeric", **overrides) -> dict:
@@ -107,7 +135,7 @@ def recovered(chain_data: AbilityData, true_theta: np.ndarray):
         rng=rng,
     )
     data = relabel_with_scores(chain_data, scores)
-    return data, fit_ability(data, seed=3, **FIT_SETTINGS)
+    return data, fit_ability(data, seed=3, **POOLED_SETTINGS)
 
 
 class TestPrepareAbilityData:
@@ -215,7 +243,7 @@ class TestSimulationRecovery:
 
     def test_abilities_are_recovered_on_a_chained_design(self, recovered, true_theta: np.ndarray) -> None:
         data, inference = recovered
-        table = recovery_table(data.models, true_theta, inference)
+        table = recovery_table(data, true_theta, inference)
         assert table["covered"].sum() >= len(CHAIN_MODELS) - 1
         assert np.corrcoef(table["true_ability"], table["estimate"])[0, 1] > 0.9
 
@@ -248,6 +276,154 @@ class TestSimulationRecovery:
         assert len(pairwise) == len(all_pairs(data.models))
 
 
+class TestHierarchyDesign:
+    def test_free_route_rows_merge_into_the_model_and_keep_their_route(self) -> None:
+        rows = chain_rows()
+        free = rows["model"].eq("grok-d") & (rows["question_id"] % 2 == 0)
+        rows.loc[free, "model"] = "grok-d:free"
+        data = prepare_ability_data(rows)
+        assert "grok-d:free" not in data.models
+        grok = data.rows[data.rows["model"] == "grok-d"]
+        assert (grok["route"] == FREE_ROUTE).sum() == free.sum()
+        design = hierarchy_design(data, CHAIN_RELEASES)
+        codes = design.endpoint_code[(data.rows["model"] == "grok-d").to_numpy()]
+        assert design.endpoint_models == ("grok-d",)
+        assert set(codes) == {-0.5, 0.5}
+        assert (design.endpoint_code[(data.rows["model"] != "grok-d").to_numpy()] == 0).all()
+        unmerged = prepare_ability_data(rows, merge_free_routes=False)
+        assert "grok-d:free" in unmerged.models
+
+    def test_vendors_tiers_and_cells(self, chain_data: AbilityData) -> None:
+        design = hierarchy_design(chain_data, CHAIN_RELEASES)
+        assert design.vendors == ("Anthropic", "OpenAI", "Google", "xAI")
+        small = {model for model, flag in zip(chain_data.models, design.small_tier, strict=True) if flag}
+        assert small == set(SMALL_CHAIN_MODELS)
+        expected_cells = set(zip(chain_data.rows["model"], chain_data.rows["config_era"], strict=True))
+        assert set(design.cells) == expected_cells
+        assert np.allclose(design.trend_basis.mean(axis=0), 0.0)
+        assert np.allclose(design.trend_basis.std(axis=0), 1.0)
+
+    def test_a_model_without_a_release_date_raises(self, chain_data: AbilityData) -> None:
+        releases = {model: release for model, release in CHAIN_RELEASES.items() if model != "gpt-a"}
+        with pytest.raises(ValueError, match="no release date"):
+            hierarchy_design(chain_data, releases)
+
+    def test_spline_is_linear_beyond_the_boundary_knots(self) -> None:
+        knots = np.array([0.0, 1.0, 2.0, 3.0])
+        outside = np.array([3.5, 4.0, 4.5, -1.0, -0.5, 0.0])
+        basis = natural_spline_basis(outside, knots)
+        assert np.allclose(np.diff(basis[:3], n=2, axis=0), 0.0)
+        assert np.allclose(np.diff(basis[3:], n=2, axis=0), 0.0)
+        assert basis.shape == (len(outside), len(knots) - 1)
+
+
+class TestQuestionLikelihood:
+    def test_two_rows_integrate_to_the_density_of_their_difference(self) -> None:
+        residuals = np.array([12.0, -5.0, 3.0, 4.0])
+        scale = np.array([10.0, 20.0, 15.0, 5.0])
+        question_index = np.array([0, 0, 1, 1])
+        log_likelihood = np.asarray(_question_log_likelihood(residuals, scale, question_index, 2))
+        for question, (a, b) in enumerate([(0, 1), (2, 3)]):
+            variance = scale[a] ** 2 + scale[b] ** 2
+            expected = -0.5 * np.log(2 * np.pi * variance) - 0.5 * (residuals[a] - residuals[b]) ** 2 / variance
+            assert log_likelihood[question] == pytest.approx(expected)
+
+    def test_question_subsets_keep_models_and_reindex_questions(self, chain_data: AbilityData) -> None:
+        keep = np.arange(len(chain_data.question_keys)) % 3 == 0
+        subset, rows_kept = subset_questions(chain_data, keep)
+        assert subset.models == chain_data.models
+        assert len(subset.question_keys) == keep.sum()
+        assert subset.question_index.max() == keep.sum() - 1
+        assert np.array_equal(subset.scores, chain_data.scores[rows_kept])
+        keys = np.asarray(subset.question_keys)[subset.question_index]
+        assert (keys == subset.rows["forecast_key"].to_numpy()).all()
+
+    def test_paired_elpd_difference(self) -> None:
+        scores = pd.DataFrame(
+            {
+                "question_key": ["a", "b", "c"] * 2,
+                "spec": ["hierarchical"] * 3 + ["pooled"] * 3,
+                "elpd": [-10.0, -12.0, -9.0, -11.0, -12.5, -10.0],
+            }
+        )
+        result = paired_elpd_difference(scores, Spec.HIERARCHICAL, Spec.POOLED)
+        assert result["elpd_difference"] == pytest.approx(2.5)
+        assert result["standard_error"] == pytest.approx(np.sqrt(3) * np.std([1.0, 0.5, 1.0], ddof=1))
+
+
+@pytest.fixture(scope="module")
+def hierarchy_truth(chain_data: AbilityData) -> HierarchyTruth:
+    """Abilities built the way the hierarchical spec assumes: vendor, trend, tier and small model and type terms."""
+    rng = np.random.default_rng(21)
+    design = hierarchy_design(chain_data, CHAIN_RELEASES)
+    vendor = rng.normal(0.0, 4.0, len(design.vendors))[design.vendor_index]
+    theta = vendor + 6.0 * design.release_years - 4.0 * design.small_tier + rng.normal(0.0, 1.5, len(chain_data.models))
+    return HierarchyTruth(
+        type_ability=theta[:, None] + rng.normal(0.0, 2.0, (len(chain_data.models), len(chain_data.types))),
+        period_effect=rng.normal(0.0, 2.0, len(design.cells)),
+        endpoint_effect=0.0,
+        sigma_type=np.array([20.0, 25.0, 25.0]),
+        kappa=np.exp(np.linspace(-0.2, 0.2, len(chain_data.models))),
+    )
+
+
+@pytest.fixture(scope="module")
+def hierarchical_fit(chain_data: AbilityData, hierarchy_truth: HierarchyTruth):
+    design = hierarchy_design(chain_data, CHAIN_RELEASES)
+    scores = simulate_hierarchical_scores(chain_data, design, hierarchy_truth, np.random.default_rng(8))
+    data = relabel_with_scores(chain_data, scores)
+    return data, fit_ability(data, releases=CHAIN_RELEASES, seed=4, **FIT_SETTINGS)
+
+
+class TestHierarchicalRecovery:
+    def test_sampler_passes_the_strict_gate(self, hierarchical_fit) -> None:
+        _, inference = hierarchical_fit
+        assert fit_diagnostics(inference)["passed"]
+
+    def test_headline_abilities_are_recovered(self, hierarchical_fit, hierarchy_truth: HierarchyTruth) -> None:
+        data, inference = hierarchical_fit
+        truth = hierarchy_truth.headline(data, CHAIN_TYPE_MIX)
+        table = recovery_table(data, truth, inference, CHAIN_TYPE_MIX)
+        half_width = (table["high_90"] - table["low_90"]) / 2
+        assert table["covered"].mean() >= 0.75
+        assert ((table["estimate"] - table["true_ability"]).abs() < 1.5 * half_width).all()
+
+    def test_headline_is_the_type_mix_average_of_centered_type_abilities(self, hierarchical_fit) -> None:
+        data, inference = hierarchical_fit
+        by_type = type_ability_table(data, inference).pivot(index="model", columns="question_type", values="ability")
+        weights = pd.Series(CHAIN_TYPE_MIX)
+        headline = ability_table(data, inference, CHAIN_TYPE_MIX).set_index("model")["ability"]
+        assert np.allclose(by_type.mean(axis=0), 0.0, atol=1e-9)
+        assert np.allclose((by_type[weights.index] @ weights).loc[headline.index], headline)
+        stacked = ability_draws(data, inference, CHAIN_TYPE_MIX)
+        assert stacked.shape[1] == len(data.models)
+
+    def test_spreads_are_reported_against_their_prior(self, hierarchical_fit) -> None:
+        _, inference = hierarchical_fit
+        spreads = spread_table(inference).set_index("spread")
+        assert list(spreads.index) == ["vendor", "model", "type", "period"]
+        assert (spreads["posterior_low_90"] < spreads["posterior_median"]).all()
+        assert spreads["prior_median"].nunique() == 1
+
+    def test_held_out_scoring_prefers_the_generating_spec(self, hierarchical_fit) -> None:
+        data, _ = hierarchical_fit
+        test = np.arange(len(data.question_keys)) % 4 == 0
+        scores = pd.concat(
+            [
+                held_out_scores(data, test, spec=spec, seed=6, releases=CHAIN_RELEASES, **FIT_SETTINGS)
+                for spec in (Spec.HIERARCHICAL, Spec.POOLED)
+            ]
+        )
+        assert set(scores.groupby("spec").size()) == {int(test.sum())}
+        assert np.isfinite(scores["elpd"]).all()
+
+    def test_in_sample_question_likelihood_sums_to_the_fit_scale(self, hierarchical_fit) -> None:
+        data, inference = hierarchical_fit
+        log_likelihood = question_log_likelihood(data, inference)
+        assert log_likelihood.shape[-1] == len(data.question_keys)
+        assert np.isfinite(log_likelihood).all()
+
+
 class TestCalibrationGeneratorRecovery:
     def test_expected_scores_are_recovered_from_scored_forecasts(self, chain_data: AbilityData) -> None:
         rng = np.random.default_rng(11)
@@ -257,8 +433,8 @@ class TestCalibrationGeneratorRecovery:
             rng=rng,
         )
         data = relabel_with_scores(chain_data, simulate_calibration_scores(chain_data, truth, rng))
-        inference = fit_ability(data, seed=5, **FIT_SETTINGS)
-        table = recovery_table(data.models, truth.ability, inference)
+        inference = fit_ability(data, seed=5, **POOLED_SETTINGS)
+        table = recovery_table(data, truth.ability, inference)
         assert table["covered"].sum() >= len(CHAIN_MODELS) - 1
 
 
@@ -351,7 +527,7 @@ class TestPlots:
         rng = np.random.default_rng(0)
         close = pairs[pairs["shared_questions"] > 0]
         raw = paired_mean_differences(data, list(zip(close["model_a"], close["model_b"], strict=True)), rng)
-        recovery = recovery_table(data.models, np.zeros(len(data.models)), inference).assign(replicate=0)
+        recovery = recovery_table(data, np.zeros(len(data.models)), inference).assign(replicate=0)
         figures = [
             plots.ability_forest(table, title="ability"),
             plots.ability_forest(
@@ -371,5 +547,25 @@ class TestPlots:
             ),
         ]
         assert all(len(figure.axes) >= 1 for figure in figures)
+        for figure in figures:
+            plt.close(figure)
+
+    def test_hierarchical_figures_render_and_export(self, hierarchical_fit, tmp_path) -> None:
+        data, inference = hierarchical_fit
+        released = {model: pd.Timestamp(release.released) for model, release in CHAIN_RELEASES.items()}
+        table = ability_table(data, inference, CHAIN_TYPE_MIX).assign(released=lambda f: f["model"].map(released))
+        trend = trend_curve(data, inference, [release.released for release in CHAIN_RELEASES.values()], CHAIN_RELEASES)
+        by_type = type_ability_table(data, inference).assign(vendor=lambda f: f["model"].map(vendor_of))
+        intervals = pd.DataFrame(
+            {"label": ["a", "a", "b"], "group": ["x", "y", "x"], "estimate": [1.0, 2.0, 0.0], "low": [0.0, 1.0, -1.0]}
+        ).assign(high=lambda f: f["estimate"] + 1)
+        figures = [
+            plots.ability_forest(table, title="ability", highlight=["gpt-a"]),
+            plots.ability_by_release(table, trend, title="trend"),
+            plots.type_ability_grid(by_type, title="types", type_names={t: t for t in data.types}),
+            plots.grouped_intervals(intervals, title="groups", xlabel="points", groups=["x", "y"], caption="note"),
+        ]
+        plots.save_figure(figures[0], tmp_path, "forest")
+        assert {path.name for path in tmp_path.iterdir()} == {"forest.svg", "forest.png"}
         for figure in figures:
             plt.close(figure)

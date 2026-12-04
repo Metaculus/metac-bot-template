@@ -10,12 +10,15 @@ shared questions. Design, evidence for the choices and reading rules: `docs/perf
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import functools
 import json
 import logging
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import date
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -27,9 +30,12 @@ import numpyro
 import numpyro.distributions as dist
 import pandas as pd
 from numpyro.infer import MCMC, NUTS
-from scipy.sparse import coo_matrix
+from scipy.sparse import coo_matrix, csr_matrix
 from scipy.sparse.csgraph import connected_components, shortest_path
+from scipy.stats import halfnorm
 
+from metaculus_bot.constants import MODEL_RELEASES, SMALL_TIER, ModelRelease
+from metaculus_bot.performance_analysis import eras
 from metaculus_bot.performance_analysis.cohorts import DEGRADED_RUN_QIDS, KNOWN_BUG_QIDS
 from metaculus_bot.performance_analysis.posterior_summary import (
     DEFAULT_CHAINS,
@@ -43,6 +49,8 @@ logger = logging.getLogger(__name__)
 
 # Offsets reach -500 points, and the integrated-out offset's quadratic form cancels badly in float32.
 jax.config.update("jax_enable_x64", val=True)
+# One CPU device per chain so chains run in parallel; it takes effect only before JAX's first computation.
+numpyro.set_host_device_count(DEFAULT_CHAINS)
 
 PLATFORM = "metaculus"
 MEMBER_ROLE = "member"
@@ -58,8 +66,21 @@ EXCLUDED_QIDS: frozenset[str] = KNOWN_BUG_QIDS | DEGRADED_RUN_QIDS
 ABILITY_PRIOR_SD = 20.0
 TYPE_SCALE_PRIOR_SD = 100.0
 LOG_KAPPA_PRIOR_SD = 0.5
+# Spreads of the hierarchical deviations (vendor, model, model by type, model by period), in points.
+SPREAD_PRIOR_SD = 5.0
+TREND_COEF_PRIOR_SD = 10.0
+TIER_PRIOR_SD = 10.0
+ENDPOINT_PRIOR_SD = 10.0
+# Harrell's knot quantiles for a four-knot restricted cubic spline (Regression Modeling Strategies, section 2.4.6).
+TREND_KNOT_QUANTILES = (0.05, 0.35, 0.65, 0.95)
+DAYS_PER_YEAR = 365.25
+TREND_ORIGIN = date(2025, 1, 1)
 # About 60 smooth parameters with the question offsets integrated out; no divergences at 0.95 in the prototypes.
 TARGET_ACCEPT = 0.95
+# Small simulated hierarchies (four vendors, eight models) diverged once per 32,000 draws on half the seeds at 0.95.
+HIERARCHICAL_TARGET_ACCEPT = 0.99
+INTERVAL_LEVELS = (80, 90, 95)
+LOG_LIKELIHOOD_CHUNK = 2000
 
 # Family tokens, not model ids (tests/test_model_name_locations.py pins where ids may live).
 VENDOR_PATTERNS: dict[str, re.Pattern[str]] = {
@@ -67,9 +88,20 @@ VENDOR_PATTERNS: dict[str, re.Pattern[str]] = {
     "OpenAI": re.compile(r"^(?:gpt|o\d)"),
     "Google": re.compile(r"^gemini"),
     "xAI": re.compile(r"^grok"),
-    "Moonshot": re.compile(r"^kimi"),
-    "Alibaba": re.compile(r"^qwen"),
+    "Open-weight": re.compile(r"^(?:kimi|qwen)"),
 }
+# OpenRouter's free route of a model: the same weights on another endpoint, fitted as one model plus an endpoint term.
+FREE_ROUTE_SUFFIX = ":free"
+FREE_ROUTE = "free"
+STANDARD_ROUTE = "standard"
+PERIOD_COLUMN = "config_era"
+PERIOD_NAMES: dict[str, str] = {
+    eras.PRE_FLIP: "Sep 2025 to 18 May 2026",
+    eras.POST_FLIP: "18 May to 21 Jul 2026",
+    eras.TRIPLE_ERA: "21 Jul 2026 on",
+}
+# Metaculus questions since May 2026 (backlog task-52, commit f12248d7); the headline weights, by operator decision.
+PRODUCTION_TYPE_MIX: dict[str, float] = {"binary": 0.497, "numeric": 0.214, "multiple_choice": 0.169, "discrete": 0.12}
 
 MEMBER_COLUMNS = [
     "forecast_key",
@@ -82,6 +114,13 @@ MEMBER_COLUMNS = [
     "prob_on_outcome",
 ]
 FORECAST_COLUMNS = ["forecast_key", "question_id", "title", "submitted_at", "config_era"]
+
+
+class Spec(StrEnum):
+    """`pooled`: one ability per model, type only in the noise scale. `hierarchical`: the vendor, trend and tier fit."""
+
+    POOLED = "pooled"
+    HIERARCHICAL = "hierarchical"
 
 
 @dataclass(frozen=True)
@@ -127,18 +166,26 @@ def prepare_ability_data(
     rows: pd.DataFrame,
     *,
     merge_slug_spellings: bool = True,
+    merge_free_routes: bool = True,
     min_rows_per_model: int = MIN_ROWS_PER_MODEL,
     excluded_qids: frozenset[str] = EXCLUDED_QIDS,
 ) -> AbilityData:
-    """Validate, rescore binary rows under one clamp, drop what carries no contrast, and index the rest."""
+    """Validate, rescore binary rows under one clamp, drop what carries no contrast, and index the rest.
+
+    `merge_free_routes` fits a model's OpenRouter free route as that model, with the route kept in `rows["route"]`.
+    """
     platforms = set(rows["platform"].unique())
     if platforms != {PLATFORM}:
         raise ValueError(f"model ability is fitted on Metaculus rows only; got platforms {sorted(platforms)}")
     frame = rows.copy()
     if merge_slug_spellings:
         frame["model"] = frame["model"].map(canonical_model_name)
+    free = frame["model"].str.endswith(FREE_ROUTE_SUFFIX)
+    frame["route"] = np.where(free, FREE_ROUTE, STANDARD_ROUTE)
+    if merge_free_routes:
+        frame["model"] = frame["model"].str.removesuffix(FREE_ROUTE_SUFFIX)
     if frame.duplicated(["forecast_key", "model"]).any():
-        raise ValueError("a model appears twice on one question after merging slug spellings")
+        raise ValueError("a model appears twice on one question after merging slug spellings or routes")
     binary = (frame["question_type"] == BINARY).to_numpy()
     if frame.loc[binary, "prob_on_outcome"].isna().any():
         raise ValueError("binary member rows without prob_on_outcome")
@@ -224,6 +271,30 @@ def relabel_with_scores(data: AbilityData, scores: np.ndarray) -> AbilityData:
     )
 
 
+def subset_questions(data: AbilityData, keep: np.ndarray) -> tuple[AbilityData, np.ndarray]:
+    """The data restricted to the questions where `keep` (one flag per question) is true, and the kept-row mask.
+
+    Models and types keep their indices, so a model with no kept rows stays in the fit and is placed by its priors.
+    """
+    if keep.shape != (len(data.question_keys),):
+        raise ValueError(f"keep has shape {keep.shape}, expected one flag per question")
+    rows_kept = keep[data.question_index]
+    new_index = np.cumsum(keep) - 1
+    subset = AbilityData(
+        scores=data.scores[rows_kept],
+        question_index=new_index[data.question_index[rows_kept]],
+        model_index=data.model_index[rows_kept],
+        question_keys=tuple(np.asarray(data.question_keys)[keep]),
+        question_type_index=data.question_type_index[keep],
+        models=data.models,
+        types=data.types,
+        rows=data.rows[rows_kept].reset_index(drop=True),
+        excluded=data.excluded,
+        sparse_models=data.sparse_models,
+    )
+    return subset, rows_kept
+
+
 def split_model_by_era(rows: pd.DataFrame, model: str) -> pd.DataFrame:
     """Relabel one model's rows as one entrant per config era (`model@era`), to test that one ability fits it."""
     if not (rows["model"] == model).any():
@@ -275,6 +346,99 @@ def linking_table(data: AbilityData) -> pd.DataFrame:
     return pd.DataFrame.from_records(records)
 
 
+@dataclass(frozen=True)
+class HierarchyDesign:
+    """What the hierarchical fit knows about each model and row beyond the scores.
+
+    The trend basis is a natural cubic spline of release date, each column centered and scaled over the fitted models;
+    `endpoint_code` is +1/2 on a free-route row and -1/2 on a standard-route row of a model seen on both, else 0.
+    """
+
+    vendors: tuple[str, ...]
+    vendor_index: np.ndarray
+    small_tier: np.ndarray
+    release_years: np.ndarray
+    knots: np.ndarray
+    basis_center: np.ndarray
+    basis_scale: np.ndarray
+    trend_basis: np.ndarray
+    periods: tuple[str, ...]
+    cells: tuple[tuple[str, str], ...]
+    cell_index: np.ndarray
+    endpoint_code: np.ndarray
+    endpoint_models: tuple[str, ...]
+
+
+def years_since_origin(day: date) -> float:
+    return (day - TREND_ORIGIN).days / DAYS_PER_YEAR
+
+
+def natural_spline_basis(x: np.ndarray, knots: np.ndarray) -> np.ndarray:
+    """Natural cubic spline basis without the intercept: x, then one column per interior knot (ESL eq. 5.4-5.5)."""
+    x = np.asarray(x, dtype=float)
+
+    def truncated_cube_difference(k: int) -> np.ndarray:
+        last = knots[-1]
+        return (np.maximum(x - knots[k], 0.0) ** 3 - np.maximum(x - last, 0.0) ** 3) / (last - knots[k])
+
+    penultimate = truncated_cube_difference(len(knots) - 2)
+    columns = [x] + [truncated_cube_difference(k) - penultimate for k in range(len(knots) - 2)]
+    return np.column_stack(columns)
+
+
+def hierarchy_design(data: AbilityData, releases: Mapping[str, ModelRelease] = MODEL_RELEASES) -> HierarchyDesign:
+    """Vendor, tier, release-date spline, model-by-period cells and the endpoint coding for a prepared dataset."""
+    missing = [model for model in data.models if model not in releases]
+    if missing:
+        raise ValueError(f"no release date or tier for {missing}; add them to constants.MODEL_RELEASES")
+    vendor_names = [vendor_of(model) for model in data.models]
+    vendors = tuple(vendor for vendor in VENDOR_PATTERNS if vendor in vendor_names)
+    release_years = np.array([years_since_origin(releases[model].released) for model in data.models])
+    knots = np.quantile(release_years, TREND_KNOT_QUANTILES)
+    if len(np.unique(knots)) != len(knots):
+        raise ValueError(f"trend knots collapse on these release dates: {knots}")
+    raw_basis = natural_spline_basis(release_years, knots)
+    center, scale = raw_basis.mean(axis=0), raw_basis.std(axis=0)
+    row_cells = list(zip(data.rows["model"].astype(str), data.rows[PERIOD_COLUMN].astype(str), strict=True))
+    cells = tuple(sorted(set(row_cells)))
+    endpoint_models, endpoint_code = _endpoint_coding(data.rows)
+    return HierarchyDesign(
+        vendors=vendors,
+        vendor_index=np.array([vendors.index(vendor) for vendor in vendor_names]),
+        small_tier=np.array([float(releases[model].tier == SMALL_TIER) for model in data.models]),
+        release_years=release_years,
+        knots=knots,
+        basis_center=center,
+        basis_scale=scale,
+        trend_basis=(raw_basis - center) / scale,
+        periods=tuple(sorted(data.rows[PERIOD_COLUMN].astype(str).unique())),
+        cells=cells,
+        cell_index=np.array([cells.index(cell) for cell in row_cells]),
+        endpoint_code=endpoint_code,
+        endpoint_models=endpoint_models,
+    )
+
+
+def _endpoint_coding(rows: pd.DataFrame) -> tuple[tuple[str, ...], np.ndarray]:
+    """Models seen on both routes, and each row's code: +1/2 free route, -1/2 standard route, 0 for other models."""
+    routes = rows.groupby("model")["route"].nunique()
+    endpoint_models = tuple(sorted(routes.index[routes > 1]))
+    on_both = rows["model"].isin(endpoint_models).to_numpy()
+    return endpoint_models, np.where(on_both, np.where(rows["route"] == FREE_ROUTE, 0.5, -0.5), 0.0)
+
+
+def trend_basis_at(design: HierarchyDesign, release_years: np.ndarray) -> np.ndarray:
+    """The fitted trend's basis at other release dates (for drawing the curve)."""
+    return (natural_spline_basis(release_years, design.knots) - design.basis_center) / design.basis_scale
+
+
+def restrict_design(design: HierarchyDesign, rows_kept: np.ndarray) -> HierarchyDesign:
+    """The same design (cells, endpoint models, trend) for a subset of rows, as `subset_questions` returns it."""
+    return dataclasses.replace(
+        design, cell_index=design.cell_index[rows_kept], endpoint_code=design.endpoint_code[rows_kept]
+    )
+
+
 def _segment_sum(values: Any, segments: Any, count: int) -> Any:
     return jax.ops.segment_sum(values, segments, num_segments=count)
 
@@ -290,61 +454,163 @@ def ability_model(
     question_slots, model_slots, type_slots = slots
     n_questions, n_models, n_types = question_slots.shape[0], model_slots.shape[0], type_slots.shape[0]
     theta = jnp.asarray(numpyro.sample("theta", dist.ZeroSumNormal(ABILITY_PRIOR_SD, event_shape=(n_models,))))
+    scale = _sample_noise_scale(n_models, n_types, model_index, row_type_index)
+    residuals = scores - theta[model_index]
+    numpyro.factor("scores", jnp.sum(_question_log_likelihood(residuals, scale, question_index, n_questions)))
+
+
+def hierarchical_ability_model(
+    *,
+    scores: Any,
+    question_index: Any,
+    model_index: Any,
+    row_type_index: Any,
+    cell_index: Any,
+    endpoint_code: Any,
+    vendor_index: Any,
+    small_tier: Any,
+    trend_basis: Any,
+    slots: tuple[Any, Any, Any, Any],
+) -> None:
+    """theta[m, t] = mu[vendor] + trend(release) + tier + delta[m] + gamma[m, t]; rows add a per-period deviation.
+
+    Every deviation is non-centered (a unit normal times its learned spread). The flat question offset is integrated
+    out as in `ability_model`, so abilities are centered across models within each type, per draw.
+    """
+    question_slots, vendor_slots, type_slots, cell_slots = slots
+    n_models, n_types = small_tier.shape[0], type_slots.shape[0]
+    ability_type = _sample_type_abilities(
+        vendor_index, small_tier, trend_basis, n_vendors=vendor_slots.shape[0], n_types=n_types
+    )
+    period_effect = jnp.asarray(numpyro.deterministic("period_effect", _deviation("period", [cell_slots.shape[0]])))
+    endpoint_effect = jnp.asarray(numpyro.sample("endpoint_effect", dist.Normal(0.0, ENDPOINT_PRIOR_SD)))
+    mean = ability_type[model_index, row_type_index] + period_effect[cell_index] + endpoint_effect * endpoint_code
+    scale = _sample_noise_scale(n_models, n_types, model_index, row_type_index)
+    log_likelihood = _question_log_likelihood(scores - mean, scale, question_index, question_slots.shape[0])
+    numpyro.factor("scores", jnp.sum(log_likelihood))
+
+
+def _deviation(name: str, shape: list[int]) -> Any:
+    """A non-centered normal deviation: unit normals `<name>_z` times a half-normal spread `tau_<name>`."""
+    spread = jnp.asarray(numpyro.sample(f"tau_{name}", dist.HalfNormal(SPREAD_PRIOR_SD)))
+    return spread * jnp.asarray(numpyro.sample(f"{name}_z", dist.Normal(0.0, 1.0).expand(shape)))
+
+
+def _sample_type_abilities(
+    vendor_index: Any, small_tier: Any, trend_basis: Any, *, n_vendors: int, n_types: int
+) -> Any:
+    """theta[m, t] centered across models within each type (the flat offsets leave only contrasts identified)."""
+    n_models = small_tier.shape[0]
+    trend_coef = numpyro.sample("trend_coef", dist.Normal(0.0, TREND_COEF_PRIOR_SD).expand([trend_basis.shape[1]]))
+    tier_effect = jnp.asarray(numpyro.sample("tier_effect", dist.Normal(0.0, TIER_PRIOR_SD)))
+    theta = (
+        _deviation("vendor", [n_vendors])[vendor_index]
+        + trend_basis @ trend_coef
+        + tier_effect * small_tier
+        + _deviation("model", [n_models])
+    )
+    theta_type = theta[:, None] + _deviation("type", [n_models, n_types])
+    return jnp.asarray(numpyro.deterministic("ability_type", theta_type - theta_type.mean(axis=0)))
+
+
+def _sample_noise_scale(n_models: int, n_types: int, model_index: Any, row_type_index: Any) -> Any:
     sigma_type = jnp.asarray(numpyro.sample("sigma_type", dist.HalfNormal(TYPE_SCALE_PRIOR_SD).expand([n_types])))
     log_kappa = jnp.asarray(
         numpyro.sample("log_kappa", dist.ZeroSumNormal(LOG_KAPPA_PRIOR_SD, event_shape=(n_models,)))
     )
     numpyro.deterministic("kappa", jnp.exp(log_kappa))
-    scale = sigma_type[row_type_index] * jnp.exp(log_kappa[model_index])
-    numpyro.factor("scores", _marginal_log_likelihood(scores - theta[model_index], scale, question_index, n_questions))
+    return sigma_type[row_type_index] * jnp.exp(log_kappa[model_index])
 
 
-def _marginal_log_likelihood(residuals: Any, scale: Any, question_index: Any, n_questions: int) -> Any:
-    """Gaussian rows sharing a flat per-question offset, the offset integrated out in closed form."""
+def _question_log_likelihood(residuals: Any, scale: Any, question_index: Any, n_questions: int) -> Any:
+    """Per question: Gaussian rows sharing a flat offset, the offset integrated out in closed form."""
     weight = 1.0 / scale**2
     total_weight = _segment_sum(weight, question_index, n_questions)
     weighted_sum = _segment_sum(weight * residuals, question_index, n_questions)
     weighted_square = _segment_sum(weight * residuals**2, question_index, n_questions)
+    log_scale = _segment_sum(jnp.log(2 * jnp.pi * scale**2), question_index, n_questions)
     quadratic = weighted_square - weighted_sum**2 / total_weight
-    normalizer = -0.5 * jnp.sum(jnp.log(2 * jnp.pi * scale**2)) + 0.5 * jnp.sum(jnp.log(2 * jnp.pi / total_weight))
-    return normalizer - 0.5 * jnp.sum(quadratic)
+    return -0.5 * log_scale + 0.5 * jnp.log(2 * jnp.pi / total_weight) - 0.5 * quadratic
 
 
 def fit_ability(
     data: AbilityData,
     *,
+    spec: Spec = Spec.HIERARCHICAL,
+    releases: Mapping[str, ModelRelease] = MODEL_RELEASES,
+    design: HierarchyDesign | None = None,
     draws: int = DEFAULT_DRAWS,
     tune: int = DEFAULT_TUNE,
     chains: int = DEFAULT_CHAINS,
     seed: int = 0,
 ) -> az.InferenceData:
-    """NUTS on the marginal model; chains are vectorized, which suits a model this small."""
-    mcmc = _sampler(draws, tune, chains, (len(data.scores), len(data.question_keys), len(data.models), len(data.types)))
-    slots = (np.zeros(len(data.question_keys)), np.zeros(len(data.models)), np.zeros(len(data.types)))
+    """NUTS on the marginal model, one chain per CPU device (sequential, with numpyro's warning, if JAX started first).
+
+    The hierarchical fit stores each row's model-by-period cell and endpoint code as constant data, so a saved fit
+    carries what `question_log_likelihood` needs.
+    """
+    shape = (spec, len(data.scores), len(data.question_keys), len(data.models), len(data.types))
+    common = {
+        "scores": data.scores,
+        "question_index": data.question_index,
+        "model_index": data.model_index,
+        "row_type_index": data.row_type_index,
+    }
+    if spec is Spec.POOLED:
+        mcmc = _sampler(ability_model, draws=draws, tune=tune, chains=chains, shape=shape)
+        slots = (np.zeros(len(data.question_keys)), np.zeros(len(data.models)), np.zeros(len(data.types)))
+        mcmc.run(jax.random.PRNGKey(seed), **common, slots=slots)
+        return az.from_numpyro(mcmc)
+    design = hierarchy_design(data, releases) if design is None else design
+    if len(design.cell_index) != len(data.scores):
+        raise ValueError("the design's rows do not match the data's rows")
+    mcmc = _sampler(
+        hierarchical_ability_model,
+        draws=draws,
+        tune=tune,
+        chains=chains,
+        shape=(*shape, len(design.vendors), len(design.cells)),
+    )
+    slots = (
+        np.zeros(len(data.question_keys)),
+        np.zeros(len(design.vendors)),
+        np.zeros(len(data.types)),
+        np.zeros(len(design.cells)),
+    )
     mcmc.run(
         jax.random.PRNGKey(seed),
-        scores=data.scores,
-        question_index=data.question_index,
-        model_index=data.model_index,
-        row_type_index=data.row_type_index,
+        **common,
+        cell_index=design.cell_index,
+        endpoint_code=design.endpoint_code,
+        vendor_index=design.vendor_index,
+        small_tier=design.small_tier,
+        trend_basis=design.trend_basis,
         slots=slots,
     )
-    return az.from_numpyro(mcmc)
+    constant_data = {"cell_index": design.cell_index, "endpoint_code": design.endpoint_code}
+    return az.from_numpyro(mcmc, constant_data=constant_data, dims={name: ["row"] for name in constant_data})
 
 
 @functools.cache
-def _sampler(draws: int, tune: int, chains: int, shape: tuple[int, int, int, int]) -> MCMC:
-    """One compiled sampler per size and settings; `shape` is only a cache key (a sampler reused across sizes fails)."""
+def _sampler(model: Callable[..., None], *, draws: int, tune: int, chains: int, shape: tuple[Any, ...]) -> MCMC:
+    """One compiled sampler per model, size and settings; `shape` is only a cache key (reuse across sizes fails)."""
     del shape
     return MCMC(
-        NUTS(ability_model, target_accept_prob=TARGET_ACCEPT),
+        NUTS(
+            model,
+            target_accept_prob=HIERARCHICAL_TARGET_ACCEPT if model is hierarchical_ability_model else TARGET_ACCEPT,
+        ),
         num_warmup=tune,
         num_samples=draws,
         num_chains=chains,
-        chain_method="vectorized",
+        chain_method="parallel",
         progress_bar=False,
         jit_model_args=True,
     )
+
+
+def is_hierarchical(inference: az.InferenceData) -> bool:
+    return "ability_type" in inference.posterior
 
 
 def fit_or_load(data: AbilityData, path: Path, **fit_settings: Any) -> az.InferenceData:
@@ -378,35 +644,123 @@ def fit_diagnostics(inference: az.InferenceData, *, allow_diagnostics_warnings: 
     return sampling_diagnostics(inference, allow_diagnostics_warnings=allow_diagnostics_warnings)
 
 
-def ability_table(data: AbilityData, inference: az.InferenceData) -> pd.DataFrame:
-    """One row per model: ability (points per question against the fitted models' mean) with intervals."""
-    theta = posterior_draws(inference, "theta")
+def mix_weights(data: AbilityData, type_mix: Mapping[str, float]) -> np.ndarray:
+    """`type_mix` in the data's type order, validated: every fitted type weighted, weights summing to one."""
+    if set(type_mix) != set(data.types):
+        raise ValueError(f"type mix covers {sorted(type_mix)}, the data {sorted(data.types)}")
+    weights = np.array([type_mix[question_type] for question_type in data.types])
+    if not np.isclose(weights.sum(), 1.0) or (weights < 0).any():
+        raise ValueError(f"type mix weights must be non-negative and sum to one: {dict(type_mix)}")
+    return weights
+
+
+def type_ability_draws(inference: az.InferenceData) -> np.ndarray:
+    """(draws, models, types): ability within each question type, centered across models per type."""
+    if not is_hierarchical(inference):
+        raise ValueError("per-type abilities exist only in the hierarchical fit")
+    return posterior_draws(inference, "ability_type")
+
+
+def ability_draws(
+    data: AbilityData, inference: az.InferenceData, type_mix: Mapping[str, float] = PRODUCTION_TYPE_MIX
+) -> np.ndarray:
+    """(draws, models): the headline ability, points per question against the fitted models' mean.
+
+    Pooled fit: the one ability per model. Hierarchical fit: per-type abilities averaged with `type_mix`.
+    """
+    if not is_hierarchical(inference):
+        return posterior_draws(inference, "theta")
+    return type_ability_draws(inference) @ mix_weights(data, type_mix)
+
+
+def _interval_columns(values: np.ndarray, prefix: str) -> dict[str, float]:
+    columns = {prefix: float(np.mean(values))}
+    for level in INTERVAL_LEVELS:
+        tail = (100 - level) / 200
+        low, high = np.quantile(values, [tail, 1 - tail])
+        columns[f"{prefix}_low_{level}"] = float(low)
+        columns[f"{prefix}_high_{level}"] = float(high)
+    return columns
+
+
+def ability_table(
+    data: AbilityData, inference: az.InferenceData, type_mix: Mapping[str, float] = PRODUCTION_TYPE_MIX
+) -> pd.DataFrame:
+    """One row per model: headline ability (points per question against the fitted models' mean) with intervals."""
+    ability = ability_draws(data, inference, type_mix)
     kappa = posterior_draws(inference, "kappa")
-    rows = data.rows
-    by_model = rows.groupby("model").agg(
+    by_model = data.rows.groupby("model").agg(
         rows=("score", "size"),
         first_submitted=("submitted_at", "min"),
         last_submitted=("submitted_at", "max"),
         eras=("config_era", lambda eras: ", ".join(sorted(set(eras.astype(str))))),
     )
-    records = []
-    for index, model in enumerate(data.models):
-        summary = interval_summary(theta[:, index])
-        records.append(
-            {
-                "model": model,
-                "vendor": vendor_of(model),
-                "ability": summary["mean"],
-                "ability_low_90": summary["interval_90"][0],
-                "ability_high_90": summary["interval_90"][1],
-                "ability_low_95": summary["interval_95"][0],
-                "ability_high_95": summary["interval_95"][1],
-                "prob_above_mean": float((theta[:, index] > 0).mean()),
-                "scale_multiplier": float(kappa[:, index].mean()),
-            }
-        )
+    records = [
+        {
+            "model": model,
+            "vendor": vendor_of(model),
+            **_interval_columns(ability[:, index], "ability"),
+            "prob_above_mean": float((ability[:, index] > 0).mean()),
+            "scale_multiplier": float(kappa[:, index].mean()),
+        }
+        for index, model in enumerate(data.models)
+    ]
     table = pd.DataFrame.from_records(records).set_index("model").join(by_model)
     return table.sort_values("ability", ascending=False).reset_index()
+
+
+def type_ability_table(data: AbilityData, inference: az.InferenceData) -> pd.DataFrame:
+    """One row per model and question type: the per-type ability with intervals and the rows behind it."""
+    draws = type_ability_draws(inference)
+    rows = data.rows.groupby(["model", "question_type"]).size()
+    return pd.DataFrame.from_records(
+        {
+            "model": model,
+            "question_type": question_type,
+            "rows": int(rows.get((model, question_type), 0)),
+            **_interval_columns(draws[:, m, t], "ability"),
+        }
+        for m, model in enumerate(data.models)
+        for t, question_type in enumerate(data.types)
+    )
+
+
+def period_deviation_table(data: AbilityData, inference: az.InferenceData) -> pd.DataFrame:
+    """One row per model and period: the fitted deviation from the model's ability in that period."""
+    effects = posterior_draws(inference, "period_effect")
+    cell_index = np.asarray(inference.constant_data["cell_index"].values)
+    keys = list(zip(data.rows["model"].astype(str), data.rows[PERIOD_COLUMN].astype(str), strict=True))
+    cells = dict(zip(cell_index.tolist(), keys, strict=True))
+    return pd.DataFrame.from_records(
+        {
+            "model": cells[cell][0],
+            "period": cells[cell][1],
+            "rows": int((cell_index == cell).sum()),
+            **_interval_columns(effects[:, cell], "deviation"),
+        }
+        for cell in sorted(cells)
+    )
+
+
+def spread_table(inference: az.InferenceData) -> pd.DataFrame:
+    """Each learned spread against its half-normal prior: posterior median and 90% interval beside the prior's."""
+    prior_quantiles = np.asarray(halfnorm.ppf([0.05, 0.5, 0.95], scale=SPREAD_PRIOR_SD), dtype=float)
+    records = []
+    for name in ("vendor", "model", "type", "period"):
+        draws = posterior_draws(inference, f"tau_{name}")
+        low, median, high = np.quantile(draws, [0.05, 0.5, 0.95])
+        records.append(
+            {
+                "spread": name,
+                "posterior_median": float(median),
+                "posterior_low_90": float(low),
+                "posterior_high_90": float(high),
+                "prior_median": float(prior_quantiles[1]),
+                "prior_low_90": float(prior_quantiles[0]),
+                "prior_high_90": float(prior_quantiles[2]),
+            }
+        )
+    return pd.DataFrame.from_records(records)
 
 
 def type_weights(data: AbilityData, inference: az.InferenceData) -> pd.DataFrame:
@@ -425,9 +779,95 @@ def type_weights(data: AbilityData, inference: az.InferenceData) -> pd.DataFrame
     )
 
 
-def pairwise_table(data: AbilityData, inference: az.InferenceData, pairs: Sequence[tuple[str, str]]) -> pd.DataFrame:
+def trend_curve(
+    data: AbilityData,
+    inference: az.InferenceData,
+    days: Sequence[date],
+    releases: Mapping[str, ModelRelease] = MODEL_RELEASES,
+) -> pd.DataFrame:
+    """The shared release-date trend at `days`: posterior mean and 90% interval, centered on the fitted models."""
+    design = hierarchy_design(data, releases)
+    basis = trend_basis_at(design, np.array([years_since_origin(day) for day in days]))
+    curve = posterior_draws(inference, "trend_coef") @ basis.T
+    low, high = np.quantile(curve, [0.05, 0.95], axis=0)
+    return pd.DataFrame({"released": pd.to_datetime(list(days)), "mean": curve.mean(axis=0), "low": low, "high": high})
+
+
+def question_log_likelihood(
+    data: AbilityData, inference: az.InferenceData, design: HierarchyDesign | None = None
+) -> np.ndarray:
+    """(chains, draws, questions): each question's marginal log likelihood under each posterior draw, either spec.
+
+    `data` may hold other questions than the fit (held-out scoring); a hierarchical fit then needs their `design`.
+    """
+    chains, draws = inference.posterior.sizes["chain"], inference.posterior.sizes["draw"]
+    row_mean = _row_mean_draws(data, inference, design)
+    sigma_type, kappa = posterior_draws(inference, "sigma_type"), posterior_draws(inference, "kappa")
+    incidence = csr_matrix(
+        (np.ones(len(data.scores)), (data.question_index, np.arange(len(data.scores)))),
+        shape=(len(data.question_keys), len(data.scores)),
+    )
+
+    def per_question(values: np.ndarray) -> np.ndarray:
+        return np.asarray(incidence @ values.T).T
+
+    blocks = []
+    for start in range(0, chains * draws, LOG_LIKELIHOOD_CHUNK):
+        chunk = slice(start, min(start + LOG_LIKELIHOOD_CHUNK, chains * draws))
+        scale = sigma_type[chunk][:, data.row_type_index] * kappa[chunk][:, data.model_index]
+        residuals = data.scores - row_mean(chunk)
+        weight = 1.0 / scale**2
+        total_weight = per_question(weight)
+        quadratic = per_question(weight * residuals**2) - per_question(weight * residuals) ** 2 / total_weight
+        log_scale = per_question(np.log(2 * np.pi * scale**2))
+        blocks.append(-0.5 * log_scale + 0.5 * np.log(2 * np.pi / total_weight) - 0.5 * quadratic)
+    return np.concatenate(blocks).reshape(chains, draws, len(data.question_keys))
+
+
+def _row_mean_draws(
+    data: AbilityData, inference: az.InferenceData, design: HierarchyDesign | None
+) -> Callable[[slice], np.ndarray]:
+    """A function from a slice of stacked draws to each row's fitted mean (question offset excluded)."""
+    if not is_hierarchical(inference):
+        theta = posterior_draws(inference, "theta")
+        return lambda chunk: theta[chunk][:, data.model_index]
+    if design is None:
+        cell_index = np.asarray(inference.constant_data["cell_index"].values)
+        endpoint_code = np.asarray(inference.constant_data["endpoint_code"].values)
+    else:
+        cell_index, endpoint_code = design.cell_index, design.endpoint_code
+    if len(cell_index) != len(data.scores):
+        raise ValueError("the design's rows do not match the data's rows")
+    ability = posterior_draws(inference, "ability_type")
+    period = posterior_draws(inference, "period_effect")
+    endpoint = posterior_draws(inference, "endpoint_effect")
+    return lambda chunk: (
+        ability[chunk][:, data.model_index, data.row_type_index]
+        + period[chunk][:, cell_index]
+        + endpoint[chunk][:, None] * endpoint_code
+    )
+
+
+def loo_by_question(data: AbilityData, inference: az.InferenceData) -> Any:
+    """PSIS-LOO with the question as the unit: each question's members' scores are left out together."""
+    log_likelihood = question_log_likelihood(data, inference)
+    tree = az.from_dict(
+        {
+            "posterior": {"sigma_type": inference.posterior["sigma_type"].values},
+            "log_likelihood": {"scores": log_likelihood},
+        }
+    )
+    return az.loo(tree, pointwise=True, var_name="scores")
+
+
+def pairwise_table(
+    data: AbilityData,
+    inference: az.InferenceData,
+    pairs: Sequence[tuple[str, str]],
+    type_mix: Mapping[str, float] = PRODUCTION_TYPE_MIX,
+) -> pd.DataFrame:
     """Posterior of ability(a) - ability(b) in points per question, and P(a scores higher on the same question)."""
-    theta = posterior_draws(inference, "theta")
+    ability = ability_draws(data, inference, type_mix)
     position = {model: index for index, model in enumerate(data.models)}
     links = linking_table(data)
     link_lookup = {frozenset((row.model_a, row.model_b)): row for row in links.itertuples(index=False)}
@@ -435,7 +875,7 @@ def pairwise_table(data: AbilityData, inference: az.InferenceData, pairs: Sequen
     for model_a, model_b in pairs:
         if model_a not in position or model_b not in position:
             raise ValueError(f"pair ({model_a}, {model_b}) names a model outside the fit")
-        difference = theta[:, position[model_a]] - theta[:, position[model_b]]
+        difference = ability[:, position[model_a]] - ability[:, position[model_b]]
         summary = interval_summary(difference)
         link = link_lookup[frozenset((model_a, model_b))]
         records.append(
@@ -470,11 +910,16 @@ def orient_better_first(pairs: pd.DataFrame) -> pd.DataFrame:
     return oriented
 
 
-def probability_matrix(data: AbilityData, inference: az.InferenceData, models: Sequence[str]) -> pd.DataFrame:
+def probability_matrix(
+    data: AbilityData,
+    inference: az.InferenceData,
+    models: Sequence[str],
+    type_mix: Mapping[str, float] = PRODUCTION_TYPE_MIX,
+) -> pd.DataFrame:
     """P(row model's ability exceeds column model's), for a chosen set of models."""
-    theta = posterior_draws(inference, "theta")
+    ability = ability_draws(data, inference, type_mix)
     position = {model: index for index, model in enumerate(data.models)}
-    chosen = theta[:, [position[model] for model in models]]
+    chosen = ability[:, [position[model] for model in models]]
     matrix = (chosen[:, :, None] > chosen[:, None, :]).mean(axis=0)
     return pd.DataFrame(matrix, index=list(models), columns=list(models))
 
@@ -506,6 +951,10 @@ def write_outputs(data: AbilityData, inference: az.InferenceData, output_dir: Pa
     diagnostics = fit_diagnostics(inference)
     table = ability_table(data, inference)
     table.to_csv(output_dir / "ability.csv", index=False)
+    if is_hierarchical(inference):
+        type_ability_table(data, inference).to_csv(output_dir / "ability_by_type.csv", index=False)
+        period_deviation_table(data, inference).to_csv(output_dir / "period_deviations.csv", index=False)
+        spread_table(inference).to_csv(output_dir / "spreads.csv", index=False)
     pairwise_table(data, inference, all_pairs(data.models)).to_csv(output_dir / "pairwise.csv", index=False)
     linking_table(data).to_csv(output_dir / "linking.csv", index=False)
     summary = {
@@ -528,11 +977,12 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--tune", type=int, default=DEFAULT_TUNE)
     parser.add_argument("--chains", type=int, default=DEFAULT_CHAINS)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--spec", type=Spec, choices=list(Spec), default=Spec.HIERARCHICAL)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
-    data = prepare_ability_data(load_member_rows(args.index_dir))
-    logger.info(f"fitting {len(data.models)=} {len(data.question_keys)=} {len(data.scores)=} {data.excluded=}")
-    inference = fit_ability(data, draws=args.draws, tune=args.tune, chains=args.chains, seed=args.seed)
+    data = prepare_ability_data(load_member_rows(args.index_dir), merge_free_routes=args.spec is Spec.HIERARCHICAL)
+    logger.info(f"fitting {args.spec=} {len(data.models)=} {len(data.question_keys)=} {len(data.scores)=}")
+    inference = fit_ability(data, spec=args.spec, draws=args.draws, tune=args.tune, chains=args.chains, seed=args.seed)
     summary = write_outputs(data, inference, args.output_dir)
     logger.info(f"wrote {args.output_dir}: {summary['diagnostics']=}")
 

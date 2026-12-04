@@ -7,25 +7,35 @@ scale" says how to read each.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 import arviz as az
 import numpy as np
 import pandas as pd
-from scipy.special import expit
+from scipy.special import expit, logsumexp
 
+from metaculus_bot.constants import MODEL_RELEASES, ModelRelease
 from metaculus_bot.performance_analysis.model_ability import (
     ABILITY_PRIOR_SD,
     LOG_KAPPA_PRIOR_SD,
+    PRODUCTION_TYPE_MIX,
     TYPE_SCALE_PRIOR_SD,
     AbilityData,
+    HierarchyDesign,
+    Spec,
+    ability_draws,
     binary_score_on_outcome,
     fit_ability,
     fit_diagnostics,
+    hierarchy_design,
+    mix_weights,
     posterior_draws,
+    question_log_likelihood,
     relabel_with_scores,
+    restrict_design,
+    subset_questions,
 )
 
 PREDICTIVE_DRAWS = 400
@@ -84,15 +94,20 @@ def simulate_calibration_scores(data: AbilityData, truth: CalibrationTruth, rng:
     return binary_score_on_outcome(on_outcome)
 
 
-def recovery_table(models: tuple[str, ...], true_ability: np.ndarray, inference: az.InferenceData) -> pd.DataFrame:
-    """Per model: true ability, posterior mean and 90% interval, and whether the interval covers the truth."""
-    theta = posterior_draws(inference, "theta")
-    low, high = np.quantile(theta, [0.05, 0.95], axis=0)
+def recovery_table(
+    data: AbilityData,
+    true_ability: np.ndarray,
+    inference: az.InferenceData,
+    type_mix: Mapping[str, float] = PRODUCTION_TYPE_MIX,
+) -> pd.DataFrame:
+    """Per model: true headline ability, posterior mean and 90% interval, and whether the interval covers the truth."""
+    ability = ability_draws(data, inference, type_mix)
+    low, high = np.quantile(ability, [0.05, 0.95], axis=0)
     return pd.DataFrame(
         {
-            "model": models,
+            "model": data.models,
             "true_ability": true_ability,
-            "estimate": theta.mean(axis=0),
+            "estimate": ability.mean(axis=0),
             "low_90": low,
             "high_90": high,
             "covered": (low <= true_ability) & (true_ability <= high),
@@ -192,7 +207,8 @@ def model_recovery_replications(
     tables = []
     for replicate in range(replications):
         scores = simulate_model_scores(data, theta=theta, sigma_type=sigma_type, kappa=kappa, rng=rng)
-        tables.append(_refit(data, scores, theta, replicate=replicate, seed=seed, fit_settings=fit_settings))
+        refit_settings = {**fit_settings, "spec": Spec.POOLED}
+        tables.append(_refit(data, scores, theta, replicate=replicate, seed=seed, fit_settings=refit_settings))
     return pd.concat(tables, ignore_index=True)
 
 
@@ -213,7 +229,7 @@ def _refit(
 ) -> pd.DataFrame:
     inference = fit_ability(relabel_with_scores(data, scores), seed=seed + replicate, **fit_settings)
     diagnostics = fit_diagnostics(inference)
-    table = recovery_table(data.models, true_ability, inference)
+    table = recovery_table(data, true_ability, inference)
     return table.assign(
         replicate=replicate, max_r_hat=diagnostics["max_r_hat"], min_ess_bulk=diagnostics["min_ess_bulk"]
     )
@@ -252,3 +268,196 @@ def worst_rows(data: AbilityData, model: str, count: int) -> pd.DataFrame:
         raise ValueError(f"no fitted rows for {model=}")
     columns = ["question_id", "title", "question_type", "submitted_at", "prob_on_outcome", "score", "deviation"]
     return own.nsmallest(count, "deviation")[columns].reset_index(drop=True)
+
+
+@dataclass(frozen=True)
+class HierarchyTruth:
+    """Known parameters for the hierarchical generator: per-type abilities, period deviations, endpoint, noise."""
+
+    type_ability: np.ndarray
+    period_effect: np.ndarray
+    endpoint_effect: float
+    sigma_type: np.ndarray
+    kappa: np.ndarray
+
+    def headline(self, data: AbilityData, type_mix: Mapping[str, float] = PRODUCTION_TYPE_MIX) -> np.ndarray:
+        centered = self.type_ability - self.type_ability.mean(axis=0)
+        return centered @ mix_weights(data, type_mix)
+
+
+def hierarchy_truth_from_fit(inference: az.InferenceData) -> HierarchyTruth:
+    """The hierarchical fit's posterior means, as a generator for recovery on the real design."""
+    return HierarchyTruth(
+        type_ability=posterior_draws(inference, "ability_type").mean(axis=0),
+        period_effect=posterior_draws(inference, "period_effect").mean(axis=0),
+        endpoint_effect=float(posterior_draws(inference, "endpoint_effect").mean()),
+        sigma_type=posterior_draws(inference, "sigma_type").mean(axis=0),
+        kappa=posterior_draws(inference, "kappa").mean(axis=0),
+    )
+
+
+def simulate_hierarchical_scores(
+    data: AbilityData, design: HierarchyDesign, truth: HierarchyTruth, rng: np.random.Generator
+) -> np.ndarray:
+    """Scores from the hierarchical generator on the data's incidence; question offsets are arbitrary."""
+    offsets = rng.normal(30.0, 60.0, size=len(data.question_keys))
+    mean = (
+        truth.type_ability[data.model_index, data.row_type_index]
+        + truth.period_effect[design.cell_index]
+        + truth.endpoint_effect * design.endpoint_code
+    )
+    scale = truth.sigma_type[data.row_type_index] * truth.kappa[data.model_index]
+    return offsets[data.question_index] + mean + rng.normal(0.0, 1.0, len(data.scores)) * scale
+
+
+def hierarchy_recovery_replications(
+    data: AbilityData,
+    truth: HierarchyTruth,
+    *,
+    replications: int,
+    seed: int,
+    releases: Mapping[str, ModelRelease] = MODEL_RELEASES,
+    **fit_settings: Any,
+) -> pd.DataFrame:
+    """Refit scores simulated from `truth` with the hierarchical spec; one headline recovery table per replicate."""
+    design = hierarchy_design(data, releases)
+    rng = np.random.default_rng(seed)
+    tables = []
+    for replicate in range(replications):
+        scores = simulate_hierarchical_scores(data, design, truth, rng)
+        settings = {**fit_settings, "spec": Spec.HIERARCHICAL, "releases": releases}
+        tables.append(_refit(data, scores, truth.headline(data), replicate=replicate, seed=seed, fit_settings=settings))
+    return pd.concat(tables, ignore_index=True)
+
+
+def held_out_elpd(data: AbilityData, inference: az.InferenceData, design: HierarchyDesign | None = None) -> np.ndarray:
+    """Per question: log of the posterior-mean predictive density of its scores (the questions were not fitted)."""
+    log_likelihood = question_log_likelihood(data, inference, design)
+    flat = log_likelihood.reshape(-1, log_likelihood.shape[-1])
+    return logsumexp(flat, axis=0) - np.log(flat.shape[0])
+
+
+def held_out_scores(
+    data: AbilityData,
+    test: np.ndarray,
+    *,
+    spec: Spec,
+    seed: int,
+    releases: Mapping[str, ModelRelease] = MODEL_RELEASES,
+    **fit_settings: Any,
+) -> pd.DataFrame:
+    """Fit on the questions outside `test` and score the `test` questions; the strict gate applies to the fit.
+
+    The hierarchical design (cells, trend, endpoint coding) comes from all the data, so a model or a period seen only
+    in the test questions is placed by its priors, as a new model would be.
+    """
+    train_data, train_rows = subset_questions(data, ~test)
+    test_data, test_rows = subset_questions(data, test)
+    design = hierarchy_design(data, releases) if spec is Spec.HIERARCHICAL else None
+    inference = fit_ability(
+        train_data,
+        spec=spec,
+        releases=releases,
+        design=None if design is None else restrict_design(design, train_rows),
+        seed=seed,
+        **fit_settings,
+    )
+    diagnostics = fit_diagnostics(inference)
+    elpd = held_out_elpd(test_data, inference, None if design is None else restrict_design(design, test_rows))
+    return pd.DataFrame(
+        {
+            "question_key": test_data.question_keys,
+            "spec": str(spec),
+            "elpd": elpd,
+            "max_r_hat": diagnostics["max_r_hat"],
+            "min_ess_bulk": diagnostics["min_ess_bulk"],
+        }
+    )
+
+
+def questions_submitted_from(data: AbilityData, cutoff: pd.Timestamp) -> np.ndarray:
+    """One flag per question: forecast on or after `cutoff` (a time-ordered hold-out for new models)."""
+    submitted = data.rows.groupby("forecast_key")["submitted_at"].min()
+    return (submitted.loc[list(data.question_keys)] >= cutoff).to_numpy()
+
+
+def kfold_by_question(data: AbilityData, *, spec: Spec, folds: int, seed: int, **fit_settings: Any) -> pd.DataFrame:
+    """K-fold cross-validation with whole questions held out; the fold assignment depends on `seed` only."""
+    assignment = np.random.default_rng(seed).permutation(np.arange(len(data.question_keys)) % folds)
+    tables = [
+        held_out_scores(data, assignment == fold, spec=spec, seed=seed + fold, **fit_settings).assign(fold=fold)
+        for fold in range(folds)
+    ]
+    return pd.concat(tables, ignore_index=True)
+
+
+def paired_elpd_difference(scores: pd.DataFrame, better: Spec, worse: Spec) -> dict[str, float]:
+    """Sum over questions of elpd(better) - elpd(worse), with its standard error from the per-question differences."""
+    wide = scores.pivot(index="question_key", columns="spec", values="elpd")
+    if wide.isna().any().any():
+        raise ValueError("the two specs were not scored on the same questions")
+    difference = (wide[str(better)] - wide[str(worse)]).to_numpy()
+    return {
+        "questions": len(difference),
+        "elpd_difference": float(difference.sum()),
+        "standard_error": float(np.sqrt(len(difference)) * difference.std(ddof=1)),
+    }
+
+
+def paired_gaps_by_window(
+    data: AbilityData,
+    pairs: Sequence[tuple[str, str]],
+    windows: Mapping[str, np.ndarray],
+    rng: np.random.Generator,
+) -> pd.DataFrame:
+    """Raw mean score gap of each pair on the questions of each window (one flag per question), bootstrap 90%."""
+    wide = data.rows.pivot(index="forecast_key", columns="model", values="score").loc[list(data.question_keys)]
+    records = []
+    for model_a, model_b in pairs:
+        for window, flags in windows.items():
+            gaps = (wide[model_a] - wide[model_b])[flags].dropna().to_numpy()
+            if len(gaps) == 0:
+                raise ValueError(f"{model_a} and {model_b} share no question in window {window}")
+            resampled = gaps[rng.integers(0, len(gaps), (BOOTSTRAP_DRAWS, len(gaps)))].mean(axis=1)
+            low, high = np.quantile(resampled, [0.05, 0.95])
+            records.append(
+                {
+                    "label": f"{model_a} minus {model_b}",
+                    "group": window,
+                    "estimate": float(gaps.mean()),
+                    "median": float(np.median(gaps)),
+                    "low": float(low),
+                    "high": float(high),
+                    "questions": len(gaps),
+                }
+            )
+    return pd.DataFrame.from_records(records)
+
+
+def deviation_by_period(
+    data: AbilityData, model: str, type_groups: Mapping[str, Sequence[str]], rng: np.random.Generator
+) -> pd.DataFrame:
+    """A model's score minus its question's mean member score, by period and group of types, bootstrap 90%."""
+    rows = data.rows.assign(deviation=within_question_deviations(data, data.scores))
+    own = rows[rows["model"] == model]
+    if own.empty:
+        raise ValueError(f"no fitted rows for {model=}")
+    records = []
+    for label, types in type_groups.items():
+        for period, group in own[own["question_type"].isin(types)].groupby("config_era", sort=False):
+            deviations = group["deviation"].to_numpy()
+            resampled = deviations[rng.integers(0, len(deviations), (BOOTSTRAP_DRAWS, len(deviations)))].mean(axis=1)
+            low, high = np.quantile(resampled, [0.05, 0.95])
+            records.append(
+                {
+                    "label": label,
+                    "group": str(period),
+                    "estimate": float(deviations.mean()),
+                    "median": float(np.median(deviations)),
+                    "low": float(low),
+                    "high": float(high),
+                    "rows": len(deviations),
+                    "rows_100_below": int((deviations < -100).sum()),
+                }
+            )
+    return pd.DataFrame.from_records(records)

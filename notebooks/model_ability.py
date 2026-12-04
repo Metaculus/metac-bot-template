@@ -19,7 +19,7 @@ with app.setup:
     CURRENT_MEMBERS = ("gpt-6.1-sol", "claude-opus-5.5", "gemini-4-argon", "gemini-3.1-pro-preview")
     RECENT_MEMBERS = (*CURRENT_MEMBERS, "gpt-5.6-sol", "claude-opus-4.8", "gpt-5.5")
     RAW_COMPARISON_MIN_SHARED = 60
-    RECOVERY_FIT = {"draws": 2000, "tune": 1000, "chains": 8}
+    RECOVERY_FIT = {"draws": 2000, "tune": 1000, "chains": 8, "spec": ability.Spec.POOLED}
     MODEL_RECOVERY_REPLICATES = 10
     CALIBRATION_REPLICATES = 5
     SPLIT_MODEL = "gemini-3.1-pro-preview"
@@ -48,6 +48,9 @@ def _(data, diagnostics, manifest):
     `scratch/model_ability/fits/`, one folder per index build, so a rerun on the same build only reloads them. The main fit passed the strict
     sampler gate ({diagnostics["divergences"]} divergences, largest R-hat {diagnostics["max_r_hat"]:.4f}, smallest
     bulk ESS {diagnostics["min_ess_bulk"]:,.0f}).
+
+    **Specification.** This notebook documents the earlier specification, one ability per model.
+    `notebooks/model_ability_review.py` presents the vendor, trend and type hierarchy that replaced it.
 
     **Where the results are.** Section 1 ranks every model, Section 2 compares the current members, Section 3 follows
     each vendor's lineage. Sections 4 to 8 support them, and Section 9 says what the model cannot tell you.
@@ -85,7 +88,7 @@ def _():
     manifest = json.loads((INDEX_DIR / "manifest.json").read_text())
     fit_dir = FIT_ROOT / manifest["built_at"].replace(":", "")
     member_rows = ability.load_member_rows(INDEX_DIR)
-    data = ability.prepare_ability_data(member_rows)
+    data = ability.prepare_ability_data(member_rows, merge_free_routes=False)
     assert data.rows.groupby("forecast_key")["model"].size().min() >= 2
     assert not data.rows.duplicated(["forecast_key", "model"]).any()
     assert (data.rows["platform"] == "metaculus").all()
@@ -95,7 +98,7 @@ def _():
 
 @app.cell
 def _(data, fit_dir):
-    inference = ability.fit_or_load(data, fit_dir / "main.nc")
+    inference = ability.fit_or_load(data, fit_dir / "main.nc", spec=ability.Spec.POOLED)
     diagnostics = ability.fit_diagnostics(inference)
     table = ability.ability_table(data, inference)
     weights = ability.type_weights(data, inference)
@@ -408,12 +411,14 @@ def _(data, posterior_checks):
 
 @app.cell
 def _(fit_dir, member_rows):
-    _unmerged_data = ability.prepare_ability_data(member_rows, merge_slug_spellings=False)
-    _unmerged = ability.fit_or_load(_unmerged_data, fit_dir / "unmerged_aliases.nc")
+    _unmerged_data = ability.prepare_ability_data(member_rows, merge_slug_spellings=False, merge_free_routes=False)
+    _unmerged = ability.fit_or_load(_unmerged_data, fit_dir / "unmerged_aliases.nc", spec=ability.Spec.POOLED)
     ability.fit_diagnostics(_unmerged)
     _unmerged_pair = ability.pairwise_table(_unmerged_data, _unmerged, [("claude-opus-4.6", "claude-4.6-opus")])
-    _split_data = ability.prepare_ability_data(ability.split_model_by_era(member_rows, SPLIT_MODEL))
-    _split = ability.fit_or_load(_split_data, fit_dir / "split_by_era.nc")
+    _split_data = ability.prepare_ability_data(
+        ability.split_model_by_era(member_rows, SPLIT_MODEL), merge_free_routes=False
+    )
+    _split = ability.fit_or_load(_split_data, fit_dir / "split_by_era.nc", spec=ability.Spec.POOLED)
     ability.fit_diagnostics(_split)
     _halves = [model for model in _split_data.models if model.startswith(SPLIT_MODEL + "@")]
     _split_pairs = ability.pairwise_table(_split_data, _split, ability.all_pairs(_halves))

@@ -1,8 +1,12 @@
-"""Figures for the model-ability notebook: one function per figure, light theme, colors fixed per vendor."""
+"""Figures for the model-ability notebooks: one function per figure, dark theme, colors fixed per vendor.
+
+The palette is the visualization skill's dark theme (colorblind-checked); `save_figure` writes SVG and PNG for posting.
+"""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 
 import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
@@ -13,32 +17,30 @@ from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.ticker import NullFormatter
 
-INK = "#1d2026"
-MUTED_INK = "#6b7280"
-GRID = "#e6e8eb"
-CONTEXT_GRAY = "#b4b9c2"
+BACKGROUND = "#15171c"
+INK = "#e8eaee"
+MUTED_INK = "#9aa1ac"
+GRID = "#2a2e36"
+CONTEXT_GRAY = "#5c626d"
+HIGHLIGHT_BAND = "#232730"
+PALETTE = ("#3068c8", "#30a272", "#ab8cee", "#c9832a", "#b9478a")
 VENDOR_COLORS: dict[str, str] = {
-    "Anthropic": "#c47812",
-    "OpenAI": "#2a9d6f",
-    "Google": "#1f5fbf",
-    "xAI": "#a47de3",
-    "Moonshot": MUTED_INK,
-    "Alibaba": MUTED_INK,
+    "OpenAI": PALETTE[1],
+    "Anthropic": PALETTE[3],
+    "Google": PALETTE[0],
+    "xAI": PALETTE[2],
+    "Open-weight": PALETTE[4],
 }
-MISS_COLOR = "#b3261e"
-LEGEND_VENDORS: dict[str, str] = {
-    "Anthropic": "Anthropic",
-    "OpenAI": "OpenAI",
-    "Google": "Google",
-    "xAI": "xAI",
-    "Moonshot": "Moonshot and Alibaba",
-    "Alibaba": "Moonshot and Alibaba",
-}
+FOCUS_COLOR = PALETTE[0]
+MISS_COLOR = PALETTE[4]
 STYLE = {
-    "figure.facecolor": "#ffffff",
-    "axes.facecolor": "#ffffff",
+    "figure.facecolor": BACKGROUND,
+    "axes.facecolor": BACKGROUND,
+    "savefig.facecolor": BACKGROUND,
+    "savefig.edgecolor": BACKGROUND,
     "text.color": INK,
     "axes.labelcolor": INK,
+    "axes.titlecolor": INK,
     "axes.edgecolor": MUTED_INK,
     "xtick.color": MUTED_INK,
     "ytick.color": MUTED_INK,
@@ -52,12 +54,38 @@ STYLE = {
     "axes.titleweight": "bold",
     "font.size": 10,
     "legend.frameon": False,
+    "savefig.dpi": 200,
+    "savefig.bbox": "tight",
 }
-INTERVAL_NOTE = "Thick bar: 90% posterior interval; thin bar: 95%."
+INTERVAL_NOTE = "Thick bar: 80% posterior interval; middle: 90%; thin: 95%."
+INTERVAL_WIDTHS = {80: 5.0, 90: 2.6, 95: 1.0}
+FIGURE_FORMATS = ("svg", "png")
 
 
 def use_style() -> None:
     plt.style.use(STYLE)
+
+
+def save_figure(fig: Figure, directory: Path, name: str) -> Figure:
+    """Write the figure as `<name>.svg` and `<name>.png` in `directory`, on the dark background; return it."""
+    directory.mkdir(parents=True, exist_ok=True)
+    for extension in FIGURE_FORMATS:
+        fig.savefig(directory / f"{name}.{extension}")
+    return fig
+
+
+def _stacked_intervals(ax: Axes, positions: np.ndarray, frame: pd.DataFrame, *, prefix: str, colors: list[str]) -> None:
+    """80%, 90% and 95% intervals drawn as nested bars of decreasing thickness."""
+    for level, width in sorted(INTERVAL_WIDTHS.items(), reverse=True):
+        alpha = 1.0 if level == 80 else 0.75
+        ax.hlines(
+            positions,
+            frame[f"{prefix}_low_{level}"],
+            frame[f"{prefix}_high_{level}"],
+            color=colors,
+            lw=width,
+            alpha=alpha,
+        )
 
 
 def _horizontal_grid(ax: Axes) -> None:
@@ -69,13 +97,9 @@ def _caption(fig: Figure, text: str) -> None:
     fig.text(0.01, 0.005, text, color=MUTED_INK, fontsize=9, ha="left", va="bottom", wrap=True)
 
 
-def _vendor_legend(ax: Axes, vendors: list[str]) -> None:
-    labels = dict.fromkeys(LEGEND_VENDORS[v] for v in vendors)
-    first_vendor = {LEGEND_VENDORS[v]: v for v in reversed(vendors)}
-    handles = [
-        Line2D([], [], marker="o", ls="", color=VENDOR_COLORS[first_vendor[label]], label=label) for label in labels
-    ]
-    ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, -0.07), ncol=3)
+def _vendor_legend(ax: Axes, vendors: list[str], *, below: float = -0.07) -> None:
+    handles = [Line2D([], [], marker="o", ls="", color=VENDOR_COLORS[vendor], label=vendor) for vendor in vendors]
+    ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, below), ncol=len(handles))
 
 
 def ability_forest(
@@ -85,17 +109,16 @@ def ability_forest(
     highlight: Sequence[str] = (),
     era_names: Mapping[str, str] | None = None,
 ) -> Figure:
-    """Every model's ability with 90% and 95% intervals, best at the top, colored by vendor.
+    """Every model's ability with stacked 80%, 90% and 95% intervals, best at the top, colored by vendor.
 
-    `highlight` models get a shaded row and a bold label; `era_names` adds each model's eras to its label.
+    `highlight` models get a shaded row and a bold label; `era_names` adds each model's periods to its label.
     """
     ordered = table.sort_values("ability")
     fig, ax = plt.subplots(figsize=(9, 0.32 * len(ordered) + 1.6))
     positions = np.arange(len(ordered))
     colors = [VENDOR_COLORS[v] for v in ordered["vendor"]]
-    ax.hlines(positions, ordered["ability_low_95"], ordered["ability_high_95"], color=colors, lw=1)
-    ax.hlines(positions, ordered["ability_low_90"], ordered["ability_high_90"], color=colors, lw=3.5)
-    ax.scatter(ordered["ability"], positions, color=colors, zorder=3, s=22)
+    _stacked_intervals(ax, positions, ordered, prefix="ability", colors=colors)
+    ax.scatter(ordered["ability"], positions, color=INK, edgecolors=colors, zorder=3, s=20)
     ax.axvline(0, color=MUTED_INK, lw=0.8, ls="--")
     labels = [f"{model}  (n={rows})" for model, rows in zip(ordered["model"], ordered["rows"], strict=True)]
     if era_names is not None:
@@ -106,7 +129,7 @@ def ability_forest(
     ax.set_yticks(positions, labels)
     highlighted = ordered["model"].isin(highlight).to_numpy()
     for position in positions[highlighted]:
-        ax.axhspan(position - 0.45, position + 0.45, color=GRID, zorder=0)
+        ax.axhspan(position - 0.45, position + 0.45, color=HIGHLIGHT_BAND, zorder=0)
     for tick, bold in zip(ax.get_yticklabels(), highlighted, strict=True):
         tick.set_fontweight("bold" if bold else "normal")
     ax.set_xlabel("Ability: expected own-score points per question, relative to the mean fitted model")
@@ -124,8 +147,8 @@ def difference_forest(pairs: pd.DataFrame, *, title: str, label_column: str = "l
     fig, ax = plt.subplots(figsize=(9, 0.42 * len(pairs) + 1.4))
     positions = np.arange(len(pairs))[::-1]
     ax.hlines(positions, pairs["difference_low_95"], pairs["difference_high_95"], color=MUTED_INK, lw=1)
-    ax.hlines(positions, pairs["difference_low_90"], pairs["difference_high_90"], color="#1f5fbf", lw=3.5)
-    ax.scatter(pairs["difference"], positions, color="#1f5fbf", zorder=3, s=22)
+    ax.hlines(positions, pairs["difference_low_90"], pairs["difference_high_90"], color=FOCUS_COLOR, lw=3.5)
+    ax.scatter(pairs["difference"], positions, color=FOCUS_COLOR, zorder=3, s=22)
     ax.axvline(0, color=MUTED_INK, lw=0.8, ls="--")
     ax.set_yticks(positions, pairs[label_column])
     right = ax.get_xlim()[1]
@@ -144,7 +167,7 @@ def probability_heatmap(matrix: pd.DataFrame, *, title: str) -> Figure:
     fig, ax = plt.subplots(figsize=(1.0 * len(matrix) + 2.5, 0.8 * len(matrix) + 1.5))
     values = matrix.to_numpy(dtype=float, copy=True)
     np.fill_diagonal(values, np.nan)
-    colormap = plt.get_cmap("RdBu").with_extremes(bad="#ffffff")
+    colormap = plt.get_cmap("RdBu").with_extremes(bad=BACKGROUND)
     image = ax.imshow(np.ma.masked_invalid(values), cmap=colormap, vmin=0, vmax=1)
     ax.set_xticks(range(len(matrix)), matrix.columns, rotation=30, ha="right")
     ax.set_yticks(range(len(matrix)), matrix.index)
@@ -158,7 +181,7 @@ def probability_heatmap(matrix: pd.DataFrame, *, title: str) -> Figure:
                 ha="center",
                 va="center",
                 fontsize=10,
-                color="white" if abs(value - 0.5) > 0.3 else INK,
+                color="white" if abs(value - 0.5) > 0.3 else "#1d2026",
             )
     fig.colorbar(image, ax=ax, label="P(row scores higher than column)")
     ax.set_title(title)
@@ -231,7 +254,7 @@ def model_versus_raw(compare: pd.DataFrame, *, title: str) -> Figure:
         ],
         fmt="o",
         ms=4,
-        color="#1f5fbf",
+        color=FOCUS_COLOR,
         ecolor=CONTEXT_GRAY,
         elinewidth=0.7,
         alpha=0.6,
@@ -256,7 +279,7 @@ def recovery_scatter(replications: pd.DataFrame, *, title: str) -> Figure:
         replications.loc[covered, "estimate"],
         s=10,
         alpha=0.5,
-        color="#1f5fbf",
+        color=FOCUS_COLOR,
         label="90% interval covers the truth",
     )
     ax.scatter(
@@ -303,4 +326,94 @@ def predictive_intervals(table: pd.DataFrame, *, statistic: str, title: str) -> 
         "Gray: 90% interval of the statistic in data replicated from the posterior, rows sorted by its median. "
         "Dot: observed, red when outside the interval.",
     )
+    return fig
+
+
+def grouped_intervals(
+    table: pd.DataFrame,
+    *,
+    title: str,
+    xlabel: str,
+    groups: Sequence[str],
+    caption: str,
+    reference: float | None = 0.0,
+) -> Figure:
+    """Rows of estimates with intervals, one marker per group on each row, offset vertically so they do not overlap.
+
+    `table` has columns label, group, estimate, low and high; rows keep their first-seen order, top to bottom.
+    """
+    labels = list(dict.fromkeys(table["label"]))
+    fig, ax = plt.subplots(figsize=(9, 0.5 * len(labels) + 1.8))
+    offsets = np.linspace(-0.18, 0.18, len(groups)) if len(groups) > 1 else np.zeros(1)
+    base = {label: len(labels) - 1 - index for index, label in enumerate(labels)}
+    for offset, group, color in zip(offsets, groups, PALETTE, strict=False):
+        rows = table[table["group"] == group]
+        positions = rows["label"].map(base).to_numpy(dtype=float) + offset
+        ax.hlines(positions, rows["low"], rows["high"], color=color, lw=2.4)
+        ax.scatter(rows["estimate"], positions, color=color, zorder=3, s=24, label=group)
+    if reference is not None:
+        ax.axvline(reference, color=MUTED_INK, lw=0.8, ls="--")
+    ax.set_yticks(list(base.values()), list(base.keys()))
+    ax.set_xlabel(xlabel)
+    fig.suptitle(title, x=0.01, ha="left", fontweight="bold", fontsize=13)
+    _horizontal_grid(ax)
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.12), ncol=len(groups))
+    fig.tight_layout(rect=(0, 0.06, 1, 1))
+    _caption(fig, caption)
+    return fig
+
+
+def ability_by_release(table: pd.DataFrame, trend: pd.DataFrame, *, title: str) -> Figure:
+    """Headline ability against release date, colored by vendor, with the shared release-date trend and its band.
+
+    `table` needs model, vendor, released and the ability interval columns; `trend` needs released, mean, low, high.
+    """
+    fig, ax = plt.subplots(figsize=(10, 6))
+    ax.fill_between(trend["released"], trend["low"], trend["high"], color=CONTEXT_GRAY, alpha=0.35, lw=0)
+    ax.plot(trend["released"], trend["mean"], color=MUTED_INK, lw=1.5)
+    for vendor, group in table.groupby("vendor"):
+        color = VENDOR_COLORS[str(vendor)]
+        ax.vlines(group["released"], group["ability_low_90"], group["ability_high_90"], color=color, lw=1.2, alpha=0.8)
+        ax.scatter(group["released"], group["ability"], color=color, s=30, zorder=3)
+    for row in table.itertuples(index=False):
+        ax.annotate(
+            str(row.model), (row.released, row.ability), xytext=(4, 3), textcoords="offset points", fontsize=7.5
+        )
+    ax.axhline(0, color=MUTED_INK, lw=0.8, ls="--")
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%b %Y"))
+    ax.set_xlabel("Release date")
+    ax.set_ylabel("Ability (points per question, vs the fitted models' mean)")
+    ax.set_title(title)
+    _vendor_legend(ax, [vendor for vendor in VENDOR_COLORS if vendor in set(table["vendor"])], below=-0.1)
+    fig.tight_layout(rect=(0, 0.05, 1, 1))
+    _caption(
+        fig,
+        "Bars: 90% intervals. Gray line and band: the shared release-date trend (mean, 90%), centered on the fitted models.",
+    )
+    return fig
+
+
+def type_ability_grid(table: pd.DataFrame, *, title: str, type_names: Mapping[str, str]) -> Figure:
+    """Small multiples, one panel per question type: each chosen model's ability within that type, with intervals."""
+    types = list(type_names)
+    fig, axes = plt.subplots(
+        1, len(types), figsize=(3.1 * len(types), 0.45 * table["model"].nunique() + 1.8), sharex=True, sharey=True
+    )
+    models = list(dict.fromkeys(table.sort_values("model")["model"]))
+    positions = {model: len(models) - 1 - index for index, model in enumerate(models)}
+    for ax, question_type in zip(np.atleast_1d(axes), types, strict=True):
+        rows = table[table["question_type"] == question_type]
+        y = rows["model"].map(positions).to_numpy(dtype=float)
+        colors = [VENDOR_COLORS[vendor] for vendor in rows["vendor"]]
+        _stacked_intervals(ax, y, rows, prefix="ability", colors=colors)
+        ax.scatter(rows["ability"], y, color=INK, edgecolors=colors, zorder=3, s=18)
+        ax.axvline(0, color=MUTED_INK, lw=0.8, ls="--")
+        ax.set_title(type_names[question_type], fontsize=11)
+        _horizontal_grid(ax)
+    first = np.atleast_1d(axes)[0]
+    first.set_yticks(list(positions.values()), list(positions.keys()))
+    fig.supxlabel("Ability within the question type (points per question)", fontsize=10)
+    fig.suptitle(title, x=0.01, ha="left", fontweight="bold", fontsize=13)
+    fig.tight_layout(rect=(0, 0.05, 1, 1))
+    _caption(fig, INTERVAL_NOTE)
     return fig
