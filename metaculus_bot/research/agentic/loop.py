@@ -88,6 +88,7 @@ from metaculus_bot.research.agentic.tool_schemas import (
     _tool_schemas,
 )
 from metaculus_bot.research.agentic.types import (
+    ContinuationContext,
     Finding,
     FindingSupport,
     GhostContext,
@@ -724,6 +725,7 @@ async def _run_loop_body(
 
     state.telemetry.wall_s = now() - state.started_at_s
     findings_markdown = render_findings(state.findings, state.pending_leads)
+    continuation_context = _continuation_context(state, offered_tools, llm_call, config)
     ghost: GhostForecast | None = None
     ghost_context: GhostContext | None = None
     if ghost_prompt is not None and state.explicit_conclude:
@@ -736,7 +738,23 @@ async def _run_loop_body(
         )
 
     _log_completion(state, log_prefix)
-    return _freeze_result(state, findings_markdown, ghost, ghost_context if ghost is not None else None)
+    result = _freeze_result(state, findings_markdown, ghost, ghost_context if ghost is not None else None)
+    result.continuation_context = continuation_context
+    return result
+
+
+def _continuation_context(
+    state: _LoopState, tools: list[dict[str, Any]], llm_call: LlmCall, config: LoopConfig
+) -> ContinuationContext | None:
+    if not state.telemetry.steps:
+        return None
+    messages = copy.deepcopy(state.messages)
+    answered = {message.get("tool_call_id") for message in messages if message.get("role") == "tool"}
+    for message in list(messages):
+        for call in message.get("tool_calls", []):
+            if call["id"] not in answered:
+                messages.append({"role": "tool", "tool_call_id": call["id"], "content": "Tool call cancelled."})
+    return ContinuationContext(messages, tools, llm_call, config.model)
 
 
 # Jitter allowance for the deadline-versus-inner-timeout test below; see docs/agentic_gap_fill.md.
@@ -810,12 +828,18 @@ async def run_agentic_loop(
             logger.exception("%sAgentic loop hit a non-deadline TimeoutError; soft-failing", log_prefix)
             # Newline-sanitize: the marker regex captures error= to end-of-line.
             state.telemetry.error = repr(exc).replace("\n", " ")
-        return _finalize_loop_exit(state, now_fn, log_prefix)
+        result = _finalize_loop_exit(state, now_fn, log_prefix)
+        if state.telemetry.steps:
+            result.continuation_context = _continuation_context(state, _tool_schemas(tools), call, config)
+        return result
     except Exception as exc:  # HARNESS-SCAN-EXEMPT-broad-except  # sanctioned package boundary: mirror v1 soft-fail contract and never raise past the harness except on cancellation
         logger.exception("%sAgentic loop failed; soft-failing to banked findings if any", log_prefix)
         # error= is the only field separating a crash from an idle run; sanitize for the marker regex.
         state.telemetry.error = repr(exc).replace("\n", " ")
-        return _finalize_loop_exit(state, now_fn, log_prefix)
+        result = _finalize_loop_exit(state, now_fn, log_prefix)
+        if state.telemetry.steps:
+            result.continuation_context = _continuation_context(state, _tool_schemas(tools), call, config)
+        return result
     finally:
         python_tool.workspace.reset(workspace_token)
         temporary_directory.cleanup()

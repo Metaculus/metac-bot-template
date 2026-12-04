@@ -232,6 +232,14 @@ class GhostContext:
 
 
 @dataclass(slots=True)
+class ContinuationContext:
+    messages: list[dict[str, Any]]
+    tools_json: list[dict[str, Any]]
+    llm_call: LlmCall
+    driver_model: str
+
+
+@dataclass(slots=True)
 class LoopResult:
     findings_markdown: str
     ghost: GhostForecast | None
@@ -239,6 +247,7 @@ class LoopResult:
     transcript: list[dict[str, Any]]
     # Present only when the plain ghost ran, so every v1 ghost has its pair.
     ghost_context: GhostContext | None = None
+    continuation_context: ContinuationContext | None = None
     # Unique pixel payloads plus all source/final URL aliases needed by the asset manifest.
     image_views: list[ImageView] = field(default_factory=list)
     image_sources: dict[str, list[str]] = field(default_factory=dict)
