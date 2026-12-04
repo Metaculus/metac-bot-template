@@ -44,6 +44,11 @@ ARCHIVE_DIR: Path = REPO_ROOT / "backtests" / "telemetry_archive"
 
 QUESTIONS_FROM_SUMMARY: str = "summary"
 QUESTIONS_FROM_SURVIVED: str = "survived"
+# Anthropic list prices per million tokens (catalog 2026-12-04), apart from the roster so retired models stay priced.
+MANTIC_DIRECT_ANTHROPIC_PRICES: dict[str, dict[str, float]] = {
+    "forecaster:anthropic": {"input_usd_per_m": 4.0, "cache_read_usd_per_m": 0.2, "output_usd_per_m": 20.0},
+    "forecaster:anthropic_fable": {"input_usd_per_m": 8.0, "cache_read_usd_per_m": 0.2, "output_usd_per_m": 40.0},
+}
 
 
 @dataclass(frozen=True)
@@ -131,6 +136,35 @@ class RoleCost:
         return self.cached_tokens / self.prompt_tokens
 
 
+def cost_report_charged_usd(record: dict) -> float | None:
+    """Return charged dollars, pricing uncosted Mantic direct Anthropic forecasters from usage."""
+    charged_usd = row_charged_usd(record)
+    if charged_usd is not None:
+        return charged_usd
+    if record.get("workflow") != "mantic" or record.get("key") != "direct":
+        return None
+
+    role = str(record["role"])
+    route = MANTIC_DIRECT_ANTHROPIC_PRICES.get(role)
+    if route is None:
+        if role.startswith("forecaster:anthropic"):
+            raise ValueError(f"unpriced direct Anthropic forecaster role: {role}")
+        return None
+    prompt_tokens = record.get("prompt_tokens")
+    completion_tokens = record.get("completion_tokens")
+    cached_tokens = record.get("cached_tokens")
+    if prompt_tokens is None or completion_tokens is None or cached_tokens is None:
+        return None
+    input_tokens = int(prompt_tokens) - int(cached_tokens)
+    cached_input_tokens = int(cached_tokens)
+    output_tokens = int(completion_tokens)
+    return (
+        input_tokens * route["input_usd_per_m"]
+        + cached_input_tokens * route["cache_read_usd_per_m"]
+        + output_tokens * route["output_usd_per_m"]
+    ) / 1_000_000
+
+
 def question_counts(summaries: list[dict], survived: list[dict]) -> dict[str, QuestionCount]:
     """Per run: the ``CREDIT_RUN_SUMMARY`` count when the run has one, else its ``FORECASTERS_SURVIVED`` lines."""
     survived_by_run: dict[str, set] = defaultdict(set)
@@ -155,7 +189,7 @@ def run_costs(role_rows: list[dict], counts: dict[str, QuestionCount]) -> list[R
         by_run[record["run_id"]].append(record)
     runs = []
     for run_id, rows in by_run.items():
-        charged = [charged for charged in map(row_charged_usd, rows) if charged is not None]
+        charged = [charged for charged in map(cost_report_charged_usd, rows) if charged is not None]
         runs.append(
             RunCost(
                 run_id=run_id,
@@ -178,7 +212,7 @@ def role_costs(role_rows: list[dict], counts: dict[str, QuestionCount]) -> list[
             continue
         acc = accumulators[record["role"]]
         acc.calls += int(record.get("calls") or 0)
-        charged = row_charged_usd(record)
+        charged = cost_report_charged_usd(record)
         if charged is not None:
             acc.costed_rows += 1
             acc.charged_usd += charged

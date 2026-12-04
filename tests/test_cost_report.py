@@ -117,6 +117,53 @@ class TestRunCosts:
         assert run.charged_usd == pytest.approx(1.60)
         assert run.usd_per_question is None
 
+    def test_mantic_direct_anthropic_calls_are_priced_from_usage_tokens(self) -> None:
+        rows = [
+            {
+                **_role_row("M", "2026-09-10T02:00:00Z", "forecaster:anthropic", key="direct"),
+                "workflow": "mantic",
+                "prompt_tokens": 100_000,
+                "completion_tokens": 10_000,
+                "cached_tokens": 20_000,
+                "charged_usd": None,
+            }
+        ]
+
+        (run,) = run_costs(rows, {"M": QuestionCount(1, QUESTIONS_FROM_SUMMARY)})
+        # Opus 5.5: 80k input at $4/M, 20k cache read at $0.20/M, 10k output at $20/M.
+        assert run.charged_usd == pytest.approx(0.32 + 0.004 + 0.20)
+
+        (role,) = role_costs(rows, {"M": QuestionCount(1, QUESTIONS_FROM_SUMMARY)})
+        assert role.charged_usd == pytest.approx(run.charged_usd)
+
+    def test_mantic_direct_fable_calls_use_the_fable_list_price(self) -> None:
+        rows = [
+            {
+                **_role_row("M", "2026-09-10T02:00:00Z", "forecaster:anthropic_fable", key="direct"),
+                "workflow": "mantic",
+                "prompt_tokens": 1_000_000,
+                "completion_tokens": 1_000_000,
+                "cached_tokens": 0,
+            }
+        ]
+
+        (run,) = run_costs(rows, {"M": QuestionCount(1, QUESTIONS_FROM_SUMMARY)})
+        assert run.charged_usd == pytest.approx(48.0)
+
+    def test_unknown_mantic_direct_anthropic_forecaster_role_fails(self) -> None:
+        rows = [
+            {
+                **_role_row("M", "2026-09-10T02:00:00Z", "forecaster:anthropic_unknown", key="direct"),
+                "workflow": "mantic",
+                "prompt_tokens": 1,
+                "completion_tokens": 1,
+                "cached_tokens": 0,
+            }
+        ]
+
+        with pytest.raises(ValueError, match="unpriced direct Anthropic forecaster role"):
+            run_costs(rows, {"M": QuestionCount(1, QUESTIONS_FROM_SUMMARY)})
+
 
 class TestRoleCosts:
     def test_dollars_divide_by_every_counted_run_and_tokens_by_the_token_runs_only(self) -> None:
