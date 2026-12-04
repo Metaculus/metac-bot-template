@@ -200,3 +200,22 @@ class TestAnalysisCommand:
         assert result["members"][0]["statuses"]["scored"] == 1
         assert result["all_members"]["questions"] == 1
         assert "Spot-peer" in capsys.readouterr().out
+
+
+class TestMissingMember:
+    def test_member_without_scored_rows_does_not_break_ensemble_search(self) -> None:
+        path = Path(__file__).parents[1] / "fixtures" / "backtest_legacy" / "cross_pollination_main" / "manifest.json"
+        manifest = load_manifest(path)
+        entry = next(item for item in manifest.questions if item.qtype == "binary")
+        question = rebuild_question(entry)
+        observed = row(entry.question_id, "a", 1, 0.2)
+        observed.score = score_forecast(question, manifest_resolution(entry, question), 0.2)
+        observed.cost_usd = 0.1
+        failed = row(entry.question_id, "b", 1, 0.5)
+        failed.status = "api_error"
+        failed.cost_usd = 0.0
+        meta = {"arms": {"production_prompt": {"draws": 1, "models": {"a": {}, "b": {}}}}}
+        result = analyze([AnalysisRun(path.parent, replace(manifest, questions=[entry]), [observed, failed], meta)])
+        assert len(result["members"]) == 2
+        assert result["all_members"]["questions"] == 0
+        assert next(item for item in result["members"] if item["model"] == "b")["statuses"]["api_error"] == 1

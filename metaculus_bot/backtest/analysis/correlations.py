@@ -36,7 +36,9 @@ def _correlation(left: list[float], right: list[float], *, rank: bool = False) -
     return float(np.clip(np.dot(x, y) / denominator, -1, 1)) if denominator else None
 
 
-def correlations(rows: list[CallRow]) -> dict[tuple[Member, Member], dict[str, float | int | None]]:
+def correlations(
+    rows: list[CallRow], members: list[Member] | None = None
+) -> dict[tuple[Member, Member], dict[str, float | int | None]]:
     """Return scalar and component correlations with their question counts."""
     draws: dict[tuple[int, Member], list[float | list[float]]] = defaultdict(list)
     for row in rows:
@@ -48,7 +50,7 @@ def correlations(rows: list[CallRow]) -> dict[tuple[Member, Member], dict[str, f
         if len({len(vector) for vector in vectors}) != 1:
             raise ValueError(f"inconsistent forecast dimensions for {key}")
         forecasts[key] = [fmean(component) for component in zip(*vectors, strict=True)]
-    members = sorted({member for _, member in forecasts})
+    members = sorted(members if members is not None else {member for _, member in forecasts})
     question_ids = sorted({qid for qid, _ in forecasts})
     return {
         (left, right): _pair_correlations(left, right, question_ids, forecasts)

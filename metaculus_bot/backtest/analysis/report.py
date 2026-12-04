@@ -47,7 +47,7 @@ def analyze(
     }
     rows = [row for run in runs for row in run.rows if row.question_id in entries and (row.arm, row.model) in members]
     summaries = [member_summary(runs, member, qtypes) for member in members]
-    matrices = correlations(rows)
+    matrices = correlations(rows, members)
     candidates = []
     for size in range(min_size, min(max_size or len(members), len(members)) + 1):
         for subset in combinations(members, size):
