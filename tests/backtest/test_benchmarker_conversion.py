@@ -7,6 +7,8 @@ from unittest.mock import patch
 import pytest
 from forecasting_tools import MultipleChoiceQuestion
 
+from metaculus_bot.backtest.analysis.data import load_runs
+from metaculus_bot.backtest.analysis.report import analyze
 from metaculus_bot.backtest.ensemble import score_forecast
 from metaculus_bot.backtest.legacy import (
     benchmarker_forecast,
@@ -159,3 +161,44 @@ class TestBenchmarkerConversion:
             summary = convert_benchmarker(source, tmp_path / "out")
         assert summary["files"]["benchmark.jsonl"]["unscored"][0]["reason"] == "missing resolution"
         assert load_rows(tmp_path / "out" / "benchmark" / "calls.jsonl") == []
+
+    def test_unanchored_scores_are_reported_without_a_peer_score(self, tmp_path: Path) -> None:
+        fixture = (
+            Path(__file__).parents[1] / "fixtures" / "backtest_legacy" / "cross_pollination_main" / "manifest.json"
+        )
+        entry = next(item for item in load_manifest(fixture).questions if item.qtype == "binary")
+        question = rebuild_question(entry)
+        question.resolution_string = "yes"
+        source = tmp_path / "benchmark.jsonl"
+        source.write_text(
+            json.dumps(
+                {
+                    "explicit_name": "test-model",
+                    "forecast_bot_config": {},
+                    "forecast_reports": [
+                        {
+                            "question": {"id_of_post": entry.post_id, "id_of_question": entry.question_id},
+                            "prediction": 0.7,
+                        }
+                    ],
+                }
+            )
+            + "\n"
+        )
+        with patch("metaculus_bot.backtest.legacy.fetch_question", return_value=question):
+            convert_benchmarker(source, tmp_path / "out")
+        result = analyze(load_runs([tmp_path / "out" / "benchmark"]))
+        member = result["members"][0]
+        assert member["mean"] is None
+        assert member["unanchored_resolution_log_score"]["binary"]["mean"] == pytest.approx(
+            score_forecast(question, True, 0.7)
+        )
+
+    def test_invalid_file_is_listed_and_does_not_hide_other_files(self, tmp_path: Path) -> None:
+        source = tmp_path / "source"
+        source.mkdir()
+        (source / "broken.jsonl").write_text(json.dumps({"forecast_reports": []}) + "\n")
+        (source / "empty.jsonl").write_text("")
+        result = convert_benchmarker(source, tmp_path / "out")
+        assert result["files"]["broken.jsonl"]["error"]
+        assert result["files"]["empty.jsonl"]["scored_rows"] == 0

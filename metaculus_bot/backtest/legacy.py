@@ -321,7 +321,10 @@ def convert_benchmarker(source: Path, out_dir: Path) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     summary: dict[str, Any] = {"files": {}, "score": "resolution log score; no spot-peer anchor"}
     for path in paths:
-        summary["files"][path.name] = _convert_benchmarker_file(path, out_dir)
+        try:
+            summary["files"][path.name] = _convert_benchmarker_file(path, out_dir)
+        except (KeyError, ValueError) as exc:
+            summary["files"][path.name] = {"error": f"{type(exc).__name__}: {exc}"}
     (out_dir / "conversion_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     return summary
 
