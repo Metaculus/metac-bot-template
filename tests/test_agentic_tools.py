@@ -44,7 +44,7 @@ from metaculus_bot.research import providers as research_providers
 from metaculus_bot.research.agentic import fetch_outcomes, local_document, provenance, tool_backends
 from metaculus_bot.research.agentic import tools as agentic_tools
 from metaculus_bot.research.agentic.loop import _harvest_verification_tiers, _method_to_tier, _tool_schemas
-from metaculus_bot.research.agentic.tool_descriptions import FETCH_DESCRIPTION
+from metaculus_bot.research.agentic.tool_descriptions import FETCH_DESCRIPTION, RUN_PYTHON_DESCRIPTION
 from metaculus_bot.research.agentic.types import ToolOutcome
 from metaculus_bot.research.document_text import extract_pdf_text
 from metaculus_bot.research.fetch_ladder import classify, context, direct_fetch, run_cache, rungs, throttle, verdict
@@ -896,6 +896,28 @@ def test_fetch_description_names_available_api_tools() -> None:
         assert tool_name in FETCH_DESCRIPTION
     assert "date window" in FETCH_DESCRIPTION
     assert "current prices" in FETCH_DESCRIPTION
+
+
+def test_run_python_description_names_installed_imports() -> None:
+    for package in (
+        "numpy",
+        "pandas",
+        "scipy",
+        "statsmodels",
+        "scikit-learn",
+        "sklearn",
+        "pdfplumber",
+        "beautifulsoup4",
+        "bs4",
+        "html5lib",
+        "pyarrow",
+        "polars",
+        "matplotlib",
+        "tabulate",
+        "duckdb",
+        "standard library",
+    ):
+        assert package in RUN_PYTHON_DESCRIPTION
 
 
 @pytest.mark.asyncio

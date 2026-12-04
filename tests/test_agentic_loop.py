@@ -163,6 +163,44 @@ async def test_happy_path_records_findings_and_emits_telemetry(caplog: pytest.Lo
 
 
 @pytest.mark.asyncio
+async def test_completion_marker_records_python_and_cache_counts(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, logger="metaculus_bot.research.agentic.loop")
+
+    async def run_python(**_: Any) -> ToolOutcome:
+        return ToolOutcome(content_markdown="computed", status="ok")
+
+    fake_llm = FakeLlm(
+        [
+            _response(
+                tool_calls=[_plan_call()], usage={"cache_read_input_tokens": 11, "cache_creation_input_tokens": 13}
+            ),
+            _response(
+                tool_calls=[_tool_call("py1", "run_python")],
+                usage={"prompt_tokens_details": {"cached_tokens": 17, "cache_write_tokens": 19}},
+            ),
+            _response(tool_calls=[_tool_call("done1", "conclude")], usage={"cache_read_input_tokens": 23}),
+        ]
+    )
+
+    result = await run_agentic_loop(
+        "system",
+        "user",
+        [_tool_spec("run_python", run_python)],
+        _config(max_conclude_gate_rejections=0),
+        llm_call=fake_llm,
+        fallback_config=True,
+    )
+
+    assert result.telemetry.cache_read_tokens == 51
+    assert result.telemetry.cache_write_tokens == 32
+    marker = next(record.getMessage() for record in caplog.records if "GAP_FILL_V2:" in record.getMessage())
+    assert "python_calls=1" in marker
+    assert "cache_read_tokens=51" in marker
+    assert "cache_write_tokens=32" in marker
+    assert "fallback_config=True" in marker
+
+
+@pytest.mark.asyncio
 async def test_duplicate_tool_calls_counted_and_warned(caplog: pytest.LogCaptureFixture) -> None:
     """Exact-duplicate (tool, normalized-args) repeats bump dup_tool_calls and
     append a gentle warning to the duplicate's tool result — no enforcement."""

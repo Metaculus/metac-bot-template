@@ -72,6 +72,7 @@ class _LoopState:
     # Per-run log prefix (question ref), so internal-tool handlers can emit
     # markers keyed the same way as the ghost phase (GHOST_PRE at plan-set time).
     log_prefix: str = ""
+    fallback_config: bool = False
     # Turn-one research plan (W1). None until set_research_plan runs; external
     # tool calls are rejected with _PLAN_REQUIRED_NUDGE until it exists (unless
     # the plan-nudge cap forces a soft-continue). W2 reads research_plan.gaps.

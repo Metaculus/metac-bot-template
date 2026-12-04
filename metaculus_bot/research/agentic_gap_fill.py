@@ -102,7 +102,12 @@ async def _run_with_fallback(
             question_ref=question_ref,
         )
         result = await run_agentic_loop(
-            system_prompt, user_brief, tools, config, log_prefix=f"question={question_ref} "
+            system_prompt,
+            user_brief,
+            tools,
+            config,
+            log_prefix=f"question={question_ref} ",
+            fallback_config=driver == GAP_FILL_V2_FALLBACK_CONFIG,
         )
         return result, config
 

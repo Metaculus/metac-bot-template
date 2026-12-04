@@ -225,6 +225,12 @@ quotes from delivered evidence references, so this counter is zero for them. It 
 whether the claim follows from the cited passage. `qid_kind` is `post_id` because
 `agentic_gap_fill.py` emits `question.page_url`.
 
+The optional `python_calls`, `cache_read_tokens`, `cache_write_tokens`, and `fallback_config` tail is
+additive and absent from historical lines. `python_calls` counts `run_python` tool calls;
+`cache_read_tokens` and `cache_write_tokens` total cache usage over all loop turns, including the
+concluding turn, which the current telemetry does not separate. `fallback_config=True` means this
+loop used the fallback driver selected by the revert switch or by `RESEARCH_LOOP_FALLBACK`.
+
 ### GHOST_PRE
 
 Pre-research counterpart to the `GHOST_FORECAST` pair, emitted by
@@ -904,6 +910,9 @@ cut can then split the two regimes without a join. `raw` and `clamped` are `%.4f
 
 Per-value record of every forecast that leaves a runner (`member_forecast.py:format_member_forecast_marker`):
 `forecast_method` is `continuation`, `single_call`, or `fallback` on member forecasts; older records omit it.
+Continuation member records also carry `cache_read_tokens` and `cache_write_tokens` from that
+continuation response. Both fields are optional and absent from historical records and non-continuation
+forecasts.
 `raw` is what the extraction ladder read off the rationale, `published` what the runner returned
 after its clamp (binary), clamp-and-renormalise (MC), or sanitise (numeric). `role` is `member`
 for an ensemble forecaster and `stacker` for the meta-forecaster, whose numeric line is emitted by

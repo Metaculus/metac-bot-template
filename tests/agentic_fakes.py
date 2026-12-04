@@ -88,6 +88,7 @@ class FakeChoice:
 @dataclass
 class FakeResponse:
     choices: list[FakeChoice]
+    usage: dict[str, Any] | None = None
 
 
 def tool_call(tool_id: str, name: str, arguments: dict[str, Any] | None = None) -> FakeToolCall:
@@ -116,8 +117,10 @@ def plan_call(
     return tool_call(tool_id, "set_research_plan", arguments)
 
 
-def response(content: str = "", tool_calls: list[FakeToolCall] | None = None) -> FakeResponse:
-    return FakeResponse(choices=[FakeChoice(message=FakeMessage(content=content, tool_calls=tool_calls))])
+def response(
+    content: str = "", tool_calls: list[FakeToolCall] | None = None, usage: dict[str, Any] | None = None
+) -> FakeResponse:
+    return FakeResponse(choices=[FakeChoice(message=FakeMessage(content=content, tool_calls=tool_calls))], usage=usage)
 
 
 class FakeLlm:

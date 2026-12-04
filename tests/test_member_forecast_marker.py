@@ -48,6 +48,7 @@ from metaculus_bot.member_forecast import (
     ELICITATION_PMF,
     MEMBER_FORECAST_ROLE_MEMBER,
     MEMBER_FORECAST_ROLE_STACKER,
+    continuation_cache_usage,
     forecast_method,
     format_member_forecast_marker,
     format_numeric_aggregate_marker,
@@ -148,6 +149,26 @@ class TestFormatter:
             line
             == f"MEMBER_FORECAST: question={QID} model={MODEL} role=member qtype=binary raw=0.005 published=0.02 forecast_method=single_call"
         )
+
+    def test_continuation_line_carries_cache_token_counts(self):
+        usage_token = continuation_cache_usage.set({"cache_read_tokens": 31, "cache_write_tokens": 47})
+        method_token = forecast_method.set("continuation")
+        try:
+            line = format_member_forecast_marker(
+                question_id=QID,
+                model=MODEL,
+                role=MEMBER_FORECAST_ROLE_MEMBER,
+                qtype="binary",
+                raw=0.42,
+                published=0.42,
+            )
+        finally:
+            forecast_method.reset(method_token)
+            continuation_cache_usage.reset(usage_token)
+        assert line.endswith("forecast_method=continuation cache_read_tokens=31 cache_write_tokens=47")
+        record = _harvest(line)
+        assert record["cache_read_tokens"] == 31
+        assert record["cache_write_tokens"] == 47
 
     def test_mc_vectors_are_compact_json_with_no_whitespace(self):
         line = format_member_forecast_marker(

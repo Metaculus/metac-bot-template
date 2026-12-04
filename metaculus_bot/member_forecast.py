@@ -105,6 +105,7 @@ from metaculus_bot.question_types import QuestionType
 MEMBER_FORECAST_ROLE_MEMBER = "member"
 MEMBER_FORECAST_ROLE_STACKER = "stacker"
 forecast_method: ContextVar[str] = ContextVar("forecast_method", default="single_call")
+continuation_cache_usage: ContextVar[dict[str, int] | None] = ContextVar("continuation_cache_usage", default=None)
 
 # The one ``elicitation`` token: a per-bin member. Percentile members carry no field at all.
 ELICITATION_PMF = "pmf"
@@ -176,6 +177,10 @@ def format_member_forecast_marker(
         line += f" elicitation={elicitation}"
     if role == MEMBER_FORECAST_ROLE_MEMBER:
         line += f" forecast_method={forecast_method.get()}"
+        cache_usage = continuation_cache_usage.get()
+        if cache_usage is not None:
+            line += f" cache_read_tokens={cache_usage['cache_read_tokens']}"
+            line += f" cache_write_tokens={cache_usage['cache_write_tokens']}"
     return line
 
 

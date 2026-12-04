@@ -158,6 +158,8 @@ MARKER_SPECS: list[MarkerSpec] = [
             r"\s+quote_mismatch_warnings=(?P<quote_mismatch_warnings>\S+)"
             r"\s+plan_gaps=(?P<plan_gaps>\S+)\s+plan_skipped=(?P<plan_skipped>\S+)"
             r"\s+conclude_gate_rejections=(?P<conclude_gate_rejections>\S+)"
+            r"(?:\s+python_calls=(?P<python_calls>\S+)\s+cache_read_tokens=(?P<cache_read_tokens>\S+)"
+            r"\s+cache_write_tokens=(?P<cache_write_tokens>\S+)\s+fallback_config=(?P<fallback_config>\S+))?"
             r"(?:\s+error=(?P<error>.*))?)?"
         ),
         qid_kind=QID_KIND_POST_ID,  # agentic_gap_fill.py emits question.page_url (post id)
@@ -480,6 +482,8 @@ MARKER_SPECS: list[MarkerSpec] = [
             r"(?:\s+oor_low=(?P<oor_low>\S+)\s+oor_high=(?P<oor_high>\S+))?"
             r"(?:\s+elicitation=(?P<elicitation>\S+))?"
             r"(?:\s+forecast_method=(?P<forecast_method>\S+))?"
+            r"(?:\s+cache_read_tokens=(?P<cache_read_tokens>\S+)"
+            r"\s+cache_write_tokens=(?P<cache_write_tokens>\S+))?"
         ),
         qid_kind=QID_KIND_QUESTION_ID,  # every emitter passes question.id_of_question
         raw_fields=frozenset({"raw", "published"}),

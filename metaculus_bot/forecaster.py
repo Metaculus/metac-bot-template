@@ -72,6 +72,7 @@ from metaculus_bot.llm_configs import MANTIC_FALLBACK_FORECASTER, OPUS_FORECASTE
 from metaculus_bot.llm_setup import prepare_llm_config
 from metaculus_bot.member_forecast import (
     NUMERIC_COMBINE_METHOD_UNRECORDED,
+    continuation_cache_usage,
     forecast_method,
     format_numeric_aggregate_marker,
 )
@@ -132,7 +133,28 @@ class ContinuationForecaster:
         message = _parse_response_message(response)
         if message.get("tool_calls"):
             raise ValueError("Forecast continuation returned tool calls")
+        usage = _get_response_field(response, "usage")
+        details = _get_response_field(usage, "prompt_tokens_details")
+        cache_usage = continuation_cache_usage.get()
+        if cache_usage is not None:
+            cache_usage["cache_read_tokens"] = (
+                _get_response_field(details, "cached_tokens")
+                or _get_response_field(usage, "cache_read_input_tokens")
+                or 0
+            )
+            cache_usage["cache_write_tokens"] = (
+                _get_response_field(details, "cache_write_tokens")
+                or _get_response_field(details, "cache_creation_tokens")
+                or _get_response_field(usage, "cache_creation_input_tokens")
+                or 0
+            )
         return cast(str, message["content"])
+
+
+def _get_response_field(value: Any, field: str) -> Any:
+    if isinstance(value, dict):
+        return value.get(field)
+    return getattr(value, field, None)
 
 
 class ContinuationFallbackError(Exception):
@@ -1007,9 +1029,13 @@ class TemplateForecaster(CompactLoggingForecastBot):
 
         continuation = cast(GeneralLlm, ContinuationForecaster(llm.model, context))
         pointer = "Research is in the preceding conversation."
-        prediction, error = await attempt(
-            continuation, pointer, "continuation", min(FORECASTER_SOFT_DEADLINE / 2, time_budget.remaining_s())
-        )
+        cache_usage_token = continuation_cache_usage.set({"cache_read_tokens": 0, "cache_write_tokens": 0})
+        try:
+            prediction, error = await attempt(
+                continuation, pointer, "continuation", min(FORECASTER_SOFT_DEADLINE / 2, time_budget.remaining_s())
+            )
+        finally:
+            continuation_cache_usage.reset(cache_usage_token)
         if error is None:
             return cast(ReasonedPrediction[PredictionTypes], prediction)
         logger.warning("Continuation forecast failed for %s: %s; trying a single call", llm.model, error)

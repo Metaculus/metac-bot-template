@@ -477,7 +477,8 @@ def _log_completion(state: _LoopState, log_prefix: str) -> None:
         "%sGAP_FILL_V2: model=%s steps=%s tool_calls=%s searches=%s fetches=%s rendered=%s reads=%s "
         "dup_tool_calls=%s deadline_hit=%s concluded_early=%s wall_s=%.2f findings=%s "
         "pending_leads=%s lint_rejections=%s provenance_rejections=%s quote_mismatch_warnings=%s "
-        "plan_gaps=%s plan_skipped=%s conclude_gate_rejections=%s error=%s",
+        "plan_gaps=%s plan_skipped=%s conclude_gate_rejections=%s python_calls=%s cache_read_tokens=%s "
+        "cache_write_tokens=%s fallback_config=%s error=%s",
         log_prefix,
         state.telemetry.model,
         state.telemetry.steps,
@@ -498,6 +499,10 @@ def _log_completion(state: _LoopState, log_prefix: str) -> None:
         state.telemetry.plan_gaps,
         state.telemetry.plan_skipped,
         state.telemetry.conclude_gate_rejections,
+        per_tool.get("run_python", 0),
+        state.telemetry.cache_read_tokens,
+        state.telemetry.cache_write_tokens,
+        state.fallback_config,
         state.telemetry.error,
     )
 
@@ -681,6 +686,7 @@ async def run_agentic_loop(
     *,
     llm_call: LlmCall | None = None,
     log_prefix: str = "",
+    fallback_config: bool = False,
     now: Callable[[], float] | None = None,
 ) -> LoopResult:
     now_fn = now or time.monotonic
@@ -693,6 +699,7 @@ async def run_agentic_loop(
         started_at_s=now_fn(),
         deadline_at_s=now_fn() + config.wall_deadline_s,
         log_prefix=log_prefix,
+        fallback_config=fallback_config,
     )
     state.telemetry.model = config.model
     call = bind_image_materialization(base_call, state.image_views_by_id, state.image_sources_by_id)
