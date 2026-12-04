@@ -44,7 +44,19 @@ def _():
     split_inference = ability.fit_or_load(split_data, fit_dir / "split_by_era.nc")
     ability.fit_diagnostics(split_inference)
     latest = table.loc[table["last_submitted"] == table["last_submitted"].max(), "model"].tolist()
-    return data, diagnostics, inference, latest, manifest, member_rows, split_data, split_inference, table
+    pooled_gemini_gap = ability.pairwise_table(data, inference, [(BRIDGE_MODEL, GEMINI_PRO)]).iloc[0]
+    return (
+        data,
+        diagnostics,
+        inference,
+        latest,
+        manifest,
+        member_rows,
+        pooled_gemini_gap,
+        split_data,
+        split_inference,
+        table,
+    )
 
 
 @app.cell
@@ -83,15 +95,18 @@ def _(latest, table):
 
 
 @app.cell
-def _(latest, table):
+def _(data, latest, table):
     _current = table[table["model"].isin(latest)]
     _width = (_current["ability_high_90"] - _current["ability_low_90"]).median()
+    _shared = pd.DataFrame(ability.shared_question_counts(data), index=data.models, columns=data.models)
+    _bridge = int(_shared.loc[latest, [model for model in data.models if model not in latest]].to_numpy().max())
     mo.md(
         f"""
     - Latest members: {", ".join(f"{row.model} {row.ability:+.1f}" for row in _current.itertuples())}; their 90%
-      intervals are a median {_width:.0f} points wide, because each has under 100 rows.
+      intervals are a median {_width:.0f} points wide, wider than some models with fewer rows, because none
+      of them shares more than {_bridge} questions with any older model.
     - Positions across eras rest on chains of shared questions and on bridge models staying stable, which
-      Figure 3 shows they did not.
+      Figure 3 calls into question.
     """
     )
     return
@@ -116,15 +131,19 @@ def _(data, inference, latest, table):
 
 
 @app.cell
-def _(direct, latest):
+def _(data, direct, inference, latest):
     _firm = direct[direct["difference_low_90"] > 0]
+    _every = ability.pairwise_table(data, inference, ability.all_pairs(data.models))
+    _every_direct = _every[_every["shared_questions"] >= MIN_DIRECT_SHARED]
+    _every_firm = (_every_direct["difference_low_90"] > 0) | (_every_direct["difference_high_90"] < 0)
     _latest_pairs = direct[direct["model_a"].isin(latest) & direct["model_b"].isin(latest)]
     assert (_latest_pairs["difference_low_90"] < 0).all()
     mo.md(
         f"""
-    Pairs since the flip that shared at least {MIN_DIRECT_SHARED} questions (count in brackets), plus the latest
-    members. {len(_firm)} of {len(direct)} have a 90% interval above zero:
+    Pairs of models that served after the flip and shared at least {MIN_DIRECT_SHARED} questions in any era
+    (count in brackets), plus the latest members. {len(_firm)} of {len(direct)} have a 90% interval above zero:
     {"; ".join(_firm["model_a"] + " over " + _firm["model_b"])}. None of the latest members' pairs is settled.
+    Over all eras, {_every_firm.sum()} of {len(_every_direct)} such pairs are settled, most of them pre-flip.
     """
     )
     return
@@ -158,16 +177,17 @@ def _(direct, same_model):
     assert _largest["difference"] > _typical
     mo.md(
         f"""
-    The largest same-model gap is {_largest.difference:.1f} points ({_largest.label}), against a median gap of
-    {_typical:.1f} between different models in Figure 2. The intervals assume one fixed ability per model and leave
-    this drift out, so cross-era ranks are weaker than they look.
+    The largest same-model gap is {_largest.difference:.1f} points (90% {_largest.difference_low_90:+.1f} to
+    {_largest.difference_high_90:+.1f}; {_largest.label}), against a median gap of {_typical:.1f} between
+    different models in Figure 2. Every same-model interval reaches zero, so drift is likely but not settled. The
+    intervals assume one fixed ability per model and leave drift out, so cross-era ranks are weaker than they look.
     """
     )
     return
 
 
 @app.cell
-def _(member_rows, table):
+def _(data, member_rows):
     _forecasts = pd.read_parquet(
         INDEX_DIR / "forecasts.parquet", columns=["forecast_key", "tournament", "member_models"]
     )
@@ -182,7 +202,10 @@ def _(member_rows, table):
     )
     _rosters["first"] = _rosters["first"].dt.strftime("%Y-%m-%d")
     _rosters["last"] = _rosters["last"].dt.strftime("%Y-%m-%d")
-    _fitted = int(table.loc[table["model"] == GEMINI_FLASH, "rows"].iloc[0])
+    _sizes = sorted({len(models) for models in _flash["member_models"]})
+    _fitted_keys = data.rows.loc[data.rows["model"] == GEMINI_FLASH, "forecast_key"]
+    _dropped = _flash[~_flash["forecast_key"].isin(_fitted_keys)]
+    assert _dropped["question_id"].astype(str).isin(ability.EXCLUDED_QIDS).all()
     mo.vstack(
         [
             mo.md(
@@ -190,8 +213,8 @@ def _(member_rows, table):
     ## Was {GEMINI_FLASH} ever a forecaster?
 
     Yes. Commit 56f88bd3 (2026-01-07) added it to `FORECASTER_LLMS` and 096b388a (2026-02-14) removed it. All
-    {len(_flash)} rows are parsed from published tournament comments with it in a five-member roster
-    ({_fitted} survive the exclusion cohorts). No data-loading change is needed; `docs/roster_history.md`
+    {len(_flash)} rows are parsed from published tournament comments, in rosters of
+    {" or ".join(map(str, _sizes))} members; {len(_dropped)} falls in an exclusion cohort. No data-loading change is needed; `docs/roster_history.md`
     starts in September 2026, which is why it looked unfamiliar.
     """
             ),
@@ -202,7 +225,7 @@ def _(member_rows, table):
 
 
 @app.cell
-def _(halves, split_data, split_inference, table):
+def _(halves, pooled_gemini_gap, split_data, split_inference):
     _shared = pd.DataFrame(
         ability.shared_question_counts(split_data), index=split_data.models, columns=split_data.models
     )
@@ -239,19 +262,19 @@ def _(halves, split_data, split_inference, table):
         .rename_axis(index="Gemini entrant minus", columns=None)
     )
     _split_gap = ability.pairwise_table(split_data, split_inference, [(_pre_half, GEMINI_PRO)]).iloc[0]
-    _ability = table.set_index("model")["ability"]
-    _pooled_gap = _ability[BRIDGE_MODEL] - _ability[GEMINI_PRO]
-    assert _split_gap["difference"] > _pooled_gap
+    assert _split_gap["difference"] > pooled_gemini_gap["difference"]
+    assert _split_gap["difference_low_90"] < 0 < pooled_gemini_gap["difference_high_90"]
     mo.vstack(
         [
             mo.md(
                 f"""
     ## Is {BRIDGE_MODEL} really worse than {GEMINI_PRO}?
 
-    Probably not. The two never forecast the same question. Pooled over its eras, {BRIDGE_MODEL} sits
-    {_pooled_gap:+.1f} points from {GEMINI_PRO}; its pre-flip rows alone sit {_split_gap.difference:+.1f}
-    (90% {_split_gap.difference_low_90:+.1f} to {_split_gap.difference_high_90:+.1f}). The pooled deficit comes from
-    its later eras, a mix of era effects and drift. Table: raw mean score of each Gemini entrant minus a shared
+    Not shown by these data, in either direction. The two never forecast the same question. Pooled over its eras,
+    {BRIDGE_MODEL} sits {pooled_gemini_gap.difference:+.1f} points from {GEMINI_PRO} (90%
+    {pooled_gemini_gap.difference_low_90:+.1f} to {pooled_gemini_gap.difference_high_90:+.1f}); its pre-flip rows
+    alone sit {_split_gap.difference:+.1f} ({_split_gap.difference_low_90:+.1f} to
+    {_split_gap.difference_high_90:+.1f}). The pooled deficit comes from its later eras. Table: raw mean score of each Gemini entrant minus a shared
     co-member on their common questions, with 90% bootstrap intervals.
     """
             ),
@@ -286,11 +309,12 @@ def _(data, inference, table):
     mo.vstack(
         [
             mo.md(
-                """
+                f"""
     ## Specification and priors
 
-    Only the question offset is flat. The ability prior is proper but wide: it is about three times the spread of
-    the fitted abilities, so it barely shrinks thin models.
+    Only the question offset is flat. The ability prior is proper but wide: its sd is
+    {ability.ABILITY_PRIOR_SD / table["ability"].std():.1f} times the spread of the fitted abilities, so it barely
+    shrinks thin models.
     """
             ),
             priors.set_index("parameter"),
@@ -308,11 +332,12 @@ def _():
     | # | Change | Why |
     |---|---|---|
     | 1 | Model-by-era deviation, normal with a learned sd (half-normal, sd 5) | Figure 3's drift becomes part of the intervals; removes bridge bias |
-    | 2 | Hierarchical ability: normal(0, tau), tau half-normal sd 10 | Shrinks thin, current models toward the field; largest variance cut for them |
-    | 3 | Replay current members on archived questions older models forecast, after their training cutoff (paid backtest) | Direct links replace chains |
+    | 2 | Replay current members on archived questions older models forecast, after their training cutoff (paid backtest) | Direct links replace the thin chains behind the latest members' wide intervals |
+    | 3 | Hierarchical ability: normal(0, tau), tau half-normal sd 10 | Pulls thin models toward the field |
     | 4 | Small model-by-type deviation | Multiple choice carries most of the weight; separates type skill from ability |
     | 5 | Student-t noise, as a sensitivity fit only | Fits the peaked, heavy-tailed residuals, but discounts confident misses (the estimand) |
     | 6 | Informative noise priors | Thousands of rows already pin the scales |
+    | 7 | Keep the question offset flat | A proper prior would let which questions a model saw leak into its ability |
 
     Explicit paired differences add nothing: the integrated offset already compares models within each question.
 
