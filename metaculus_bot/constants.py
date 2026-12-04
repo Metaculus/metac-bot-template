@@ -749,3 +749,5 @@ BACKTEST_REPORT_MAX_INLINE_LIST: int = 12
 BACKTEST_REPORT_ENSEMBLE_MISSING_STATUS: str = "missing_or_unscored"
 BACKTEST_REPORT_PROMPT_TRIM_SEED: int = 20261201
 BACKTEST_REPORT_CROSS_POLLINATION_SEED: int = 20261125
+# Sync-mode calls in flight at once; the invocation budget reserves spend for each one before it is sent.
+BACKTEST_SYNC_CONCURRENCY: int = 16

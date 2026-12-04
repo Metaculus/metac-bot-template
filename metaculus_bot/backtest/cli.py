@@ -22,7 +22,11 @@ from metaculus_bot.backtest.models import model_by_label
 from metaculus_bot.backtest.report import ReportInputs, RunData
 from metaculus_bot.backtest.run_dir import load_rows, read_run_meta, row_key
 from metaculus_bot.backtest.runner import RunOptions, run_experiment
-from metaculus_bot.constants import BACKTEST_REPORT_CROSS_POLLINATION_SEED, BACKTEST_REPORT_PROMPT_TRIM_SEED
+from metaculus_bot.constants import (
+    BACKTEST_REPORT_CROSS_POLLINATION_SEED,
+    BACKTEST_REPORT_PROMPT_TRIM_SEED,
+    BACKTEST_SYNC_CONCURRENCY,
+)
 from metaculus_bot.performance_analysis.posterior_summary import DEFAULT_CHAINS, DEFAULT_DRAWS, DEFAULT_TUNE
 
 
@@ -82,7 +86,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         if command == "run":
             sub.add_argument("--budget-usd", type=positive_finite_float, required=True)
             sub.add_argument("--i-accept-spend", action="store_true", required=True)
-            sub.add_argument("--question-concurrency", type=positive_int, default=1)
+            sub.add_argument("--question-concurrency", type=positive_int, default=BACKTEST_SYNC_CONCURRENCY)
         if command == "report":
             sub.add_argument("--compare")
             sub.add_argument("--questions-file", type=Path)

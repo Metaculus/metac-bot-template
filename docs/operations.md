@@ -2257,8 +2257,8 @@ hash of the research text. A run raises if the archived research for a question 
 `plan` and `run` share their selection options. `--arms` runs only the named arms, `--models` the named models,
 `--questions` the listed question ids, and `--max-draw N` only the first N draws of each arm, which is useful for a
 smoke run. `--output-tokens` (default 4000) is the expected completion size per call that the estimate uses. It is not a
-limit: every request asks for the model's own maximum tokens. In sync mode `--question-concurrency` (default 1) sets how
-many calls run at once.
+limit: every request asks for the model's own maximum tokens. In sync mode `--question-concurrency` (default `BACKTEST_SYNC_CONCURRENCY`, 16) sets
+how many calls run at once; the budget reserves each call's expected spend before sending it.
 
 ### The budget
 
