@@ -7,21 +7,9 @@ from typing import Any, cast
 from metaculus_bot.backtest.analysis.correlations import Member
 from metaculus_bot.backtest.ensemble import mean_forecast, median_forecast, production_forecast, score_forecast
 from metaculus_bot.backtest.manifest import ManifestQuestion, manifest_resolution, rebuild_question
-from metaculus_bot.backtest.reply_scoring import score_published
+from metaculus_bot.backtest.report import anchored_peer_points
 from metaculus_bot.backtest.run_dir import CallRow
 from metaculus_bot.llm_configs import PARSER_LLM
-from metaculus_bot.scoring_common import baseline_to_peer_factor
-
-
-def peer_score(entry: ManifestQuestion, score: float) -> float | None:
-    """Convert a resolved score to spot-peer points using the published forecast anchor."""
-    if entry.production_spot_peer_score is None:
-        return None
-    question = rebuild_question(entry)
-    published = score_published(entry.production_forecast, question, manifest_resolution(entry, question))
-    return entry.production_spot_peer_score + baseline_to_peer_factor(entry.qtype, n_options=entry.n_options) * (
-        score - published
-    )
 
 
 def evaluate(entries: dict[int, ManifestQuestion], rows: list[CallRow], members: list[Member]) -> dict[str, Any]:
@@ -58,9 +46,9 @@ def evaluate(entries: dict[int, ManifestQuestion], rows: list[CallRow], members:
                 ),
             }
             for method, forecast in aggregates.items():
-                score = peer_score(entry, score_forecast(question, resolution, forecast))
-                assert score is not None
-                scores[method].append(score)
+                scores[method].append(
+                    anchored_peer_points(entry, question, resolution, score_forecast(question, resolution, forecast))
+                )
         results.append(
             {
                 "question_id": qid,

@@ -264,8 +264,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.json_output:
             args.json_output.write_text(rendered + "\n", encoding="utf-8")
         print(
-            "Spot-peer scores against resolutions; unanchored resolution log scores are listed separately. "
-            "Expected community-baseline scores are unavailable."
+            "Spot-peer scores against resolutions; questions without a published spot-peer anchor are listed "
+            "under unanchored_questions and left out of the scores."
         )
         print(rendered)
         return 0

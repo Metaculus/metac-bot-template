@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Literal, cast
 
 import numpy as np
-from forecasting_tools import MultipleChoiceQuestion, NumericQuestion
+from forecasting_tools import MetaculusQuestion, MultipleChoiceQuestion, NumericQuestion
 from forecasting_tools.data_models.questions import OutOfBoundsResolution
 
 from metaculus_bot.backtest.ensemble import mean_forecast, median_forecast, production_forecast, score_forecast
@@ -24,7 +24,13 @@ from metaculus_bot.backtest.manifest import (
     rebuild_question,
 )
 from metaculus_bot.backtest.model_call import EMPTY_REPLY_ERROR
-from metaculus_bot.backtest.reply_scoring import STATUS_API_ERROR, STATUS_SCORED, resolution_label, score_published
+from metaculus_bot.backtest.reply_scoring import (
+    STATUS_API_ERROR,
+    STATUS_SCORED,
+    Resolution,
+    resolution_label,
+    score_published,
+)
 from metaculus_bot.backtest.run_dir import CallRow
 from metaculus_bot.constants import (
     BACKTEST_REPORT_BOOTSTRAP_RESAMPLES,
@@ -138,6 +144,17 @@ def _arm_status(rows: Sequence[CallRow]) -> dict[str, Any]:
         "scored_rungs": dict(Counter(row.rung or "missing" for row in scored)),
         "failed_question_ids": sorted({row.question_id for row in rows if row.status != STATUS_SCORED}),
     }
+
+
+def anchored_peer_points(
+    entry: ManifestQuestion, question: MetaculusQuestion, resolution: Resolution, score: float
+) -> float:
+    """Spot-peer points for a replayed score: the published spot peer plus the peer-scaled score difference."""
+    if entry.production_spot_peer_score is None:
+        raise ValueError(f"question {entry.question_id} has no published spot-peer anchor")
+    published = score_published(entry.production_forecast, question, resolution)
+    factor = baseline_to_peer_factor(entry.qtype, n_options=entry.n_options)
+    return entry.production_spot_peer_score + factor * (score - published)
 
 
 def _peer_value(row: CallRow, entry: ManifestQuestion) -> float:
@@ -1465,11 +1482,8 @@ def _level_results(inputs: ReportInputs, runs: list[RunData]) -> dict[str, Any]:
                 excluded.append(question_id)
                 continue
             question = rebuild_question(entry)
-            published = score_published(entry.production_forecast, question, manifest_resolution(entry, question))
             score = statistics.fmean(cast(list[float], scores))
-            level = entry.production_spot_peer_score + baseline_to_peer_factor(
-                entry.qtype, n_options=entry.n_options
-            ) * (score - published)
+            level = anchored_peer_points(entry, question, manifest_resolution(entry, question), score)
             levels.append(
                 {
                     "question_id": question_id,
@@ -1513,11 +1527,7 @@ def _level_results(inputs: ReportInputs, runs: list[RunData]) -> dict[str, Any]:
             [row.discrete_vote for row in members],
             parser_llm=PARSER_LLM,
         )
-        published = score_published(entry.production_forecast, question, resolution)
-        score = score_forecast(question, resolution, forecast)
-        level = entry.production_spot_peer_score + baseline_to_peer_factor(entry.qtype, n_options=entry.n_options) * (
-            score - published
-        )
+        level = anchored_peer_points(entry, question, resolution, score_forecast(question, resolution, forecast))
         ensemble_levels.append(
             {
                 "question_id": question_id,

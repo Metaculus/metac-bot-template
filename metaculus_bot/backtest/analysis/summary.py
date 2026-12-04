@@ -6,7 +6,8 @@ from typing import Any
 
 from metaculus_bot.backtest.analysis.correlations import Member
 from metaculus_bot.backtest.analysis.data import AnalysisRun
-from metaculus_bot.backtest.analysis.ensembles import peer_score
+from metaculus_bot.backtest.manifest import manifest_resolution, rebuild_question
+from metaculus_bot.backtest.report import anchored_peer_points
 
 
 def member_summary(runs: list[AnalysisRun], member: Member, qtypes: set[str] | None = None) -> dict[str, Any]:
@@ -15,7 +16,6 @@ def member_summary(runs: list[AnalysisRun], member: Member, qtypes: set[str] | N
     scores: dict[int, list[float]] = defaultdict(list)
     types: dict[int, str] = {}
     costs: dict[int, float] = defaultdict(float)
-    unanchored: dict[int, list[float]] = defaultdict(list)
     planned = 0
     unknown_costs = 0
     for run in runs:
@@ -36,16 +36,14 @@ def member_summary(runs: list[AnalysisRun], member: Member, qtypes: set[str] | N
             if row.status == "scored":
                 if row.score is None or row.forecast is None:
                     raise ValueError(f"scored row for question {row.question_id} needs score and forecast")
-                value = peer_score(entries[row.question_id], row.score)
-                if value is not None:
-                    scores[row.question_id].append(value)
-                else:
-                    unanchored[row.question_id].append(row.score)
-    result = _summarize(
+                entry = entries[row.question_id]
+                if entry.production_spot_peer_score is not None:
+                    question = rebuild_question(entry)
+                    resolution = manifest_resolution(entry, question)
+                    scores[row.question_id].append(anchored_peer_points(entry, question, resolution, row.score))
+    return _summarize(
         member, planned=planned, statuses=statuses, scores=scores, types=types, costs=costs, unknown_costs=unknown_costs
     )
-    result["unanchored_resolution_log_score"] = _unanchored_scores(unanchored, types)
-    return result
 
 
 def _summarize(
@@ -84,12 +82,3 @@ def _summarize(
         "mean_cost_per_question": sum(costs.values()) / len(costs) if costs and not unknown_costs else None,
         "unknown_costs": unknown_costs,
     }
-
-
-def _unanchored_scores(scores: dict[int, list[float]], types: dict[int, str]) -> dict[str, dict[str, float | int]]:
-    question_scores = {qid: fmean(values) for qid, values in scores.items()}
-    result = {}
-    for qtype in sorted({types[qid] for qid in question_scores}):
-        values = [value for qid, value in question_scores.items() if types[qid] == qtype]
-        result[qtype] = {"questions": len(values), "mean": fmean(values), "median": median(values)}
-    return result
