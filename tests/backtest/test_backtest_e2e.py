@@ -7,8 +7,9 @@ from pathlib import Path
 import httpx
 import pytest
 
-from metaculus_bot.backtest import cli, runner
+from metaculus_bot.backtest import cli, report, runner
 from metaculus_bot.backtest.batch_call import BatchCoordinator
+from metaculus_bot.backtest.experiments import cross_pollination_analysis
 from metaculus_bot.backtest.legacy import convert_legacy_run
 from metaculus_bot.backtest.manifest import build_manifest, load_manifest, rebuild_question, write_manifest
 from metaculus_bot.backtest.model_call import BacktestKeys, CallReply, ModelReply
@@ -17,8 +18,51 @@ from metaculus_bot.credit_telemetry import TokenCounts
 from tests.backtest.backtest_fakes import FakeBatchServer, first_reply, write_fake_round
 
 
-@pytest.mark.parametrize("experiment", ["prompt_trim", "cross_pollination"])
-def test_experiment_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, experiment: str) -> None:
+@pytest.mark.parametrize(
+    ("experiment", "real_fit"),
+    [
+        ("prompt_trim", False),
+        ("cross_pollination", False),
+        pytest.param("prompt_trim", True, marks=pytest.mark.backtest_parity),
+    ],
+)
+def test_experiment_end_to_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, experiment: str, real_fit: bool
+) -> None:
+    if not real_fit:
+
+        def fake_fit(rows, **kwargs):
+            effect = {
+                "mean": 0.0,
+                "interval_90": [0.0, 0.0],
+                "p_above_zero": 0.5,
+                "p_gain_above": {"2.0": 0.0},
+                "p_loss_above": {"2.0": 0.0},
+            }
+            fit = {
+                "effect": effect,
+                "members": {},
+                "groups": {},
+                "tau_cluster_squared": 0.0,
+                "tau_unit_squared": 0.0,
+                "variance_within": 0.0,
+                "diagnostics": {"divergences": 0, "max_r_hat": 1.0, "min_ess_bulk": 100.0},
+            }
+            return {
+                "normal": fit,
+                "student_t": fit,
+                "bootstrap": fit,
+                "n_units": len(rows),
+                "n_clusters": len(rows),
+                "group_weights": {},
+                "leave_one_cluster_out": [],
+                "sample_size": {"required_units": 0, "mean_units_per_cluster": 1.0},
+                "fits_disagree": False,
+                "influential_units": [],
+            }
+
+        monkeypatch.setattr(report, "compare_paired", fake_fit)
+        monkeypatch.setattr(cross_pollination_analysis, "compare_paired", fake_fit)
     fake = write_fake_round(tmp_path)
     fixture = Path("tests/fixtures/backtest_legacy")
     fixture_manifest = load_manifest(fixture / "cross_pollination_main" / "manifest.json")
