@@ -21,7 +21,6 @@ run, surface the exact command and rough cost, then stop.
 | `make run_mantic`, `make run_mantic_one POST=<id>` (`--mode mantic`, `--only-posts`) | ~$3/question, publishes to Mantic Crucible, PERSONAL keys only: needs `DONATED_OPENROUTER_KEY_ENABLED=false`, fails shut without it |
 | `make backtest_smoke_test` / `_small` / `_medium` / `_large` | every forecaster and research call plus the leakage screen; no publish |
 | `make backtest_with_cache` | research replayed from `--research-dir`, forecaster spend still real |
-| `make ablation_qa_research` / `_smoke` / `_small` / `_medium` | real research and forecaster spend (`ablation_score` is the free exception) |
 | `make benchmark_run_*` | deprecated, still fans the real ensemble over real questions |
 | `make test_live` | the only suite leaving the network; a `:free` slug, so cents, but real calls needing a key |
 | `make probe_resolver QUESTION=<id>` | resolver grid, personal key; refuses without `ARGS="--i-accept-spend"` |
@@ -46,7 +45,7 @@ expected and not worth raising, and the Metaculus Cup workflow is enabled for fa
 `audit`, `deps`, `lint_imports`, `precommit*`. The suite is self-contained: `e2e` means full pipeline with MOCKED LLMs,
 and the autouse `_block_network_egress` fixture in `tests/conftest.py` raises on any non-loopback connect. Read-only
 pulls and views: `make sync_all` and its parts, the `performance_analysis` package, `aggregation_replay`,
-`score_ghosts`, `close_margin_watch`, `ablation_score`, `supply_probe`, `supply_probe_mantic`, `benchmark_display`, `dispatch_watch`, a
+`score_ghosts`, `close_margin_watch`, `supply_probe`, `supply_probe_mantic`, `benchmark_display`, `dispatch_watch`, a
 bare `cronjob_dispatch_setup`, `cost_report`, `check_credits`, and `scripts/probes/fetch_diagnostic.py`, which forces
 the paid rung off before probing.
 
