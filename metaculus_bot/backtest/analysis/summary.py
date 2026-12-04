@@ -33,8 +33,8 @@ def member_summary(runs: list[AnalysisRun], member: Member, qtypes: set[str] | N
             else:
                 unknown_costs += 1
             if row.status == "scored":
-                if row.score is None:
-                    raise ValueError(f"scored row for question {row.question_id} has no score")
+                if row.score is None or row.forecast is None:
+                    raise ValueError(f"scored row for question {row.question_id} needs score and forecast")
                 value = peer_score(entries[row.question_id], row.score)
                 if value is not None:
                     scores[row.question_id].append(value)

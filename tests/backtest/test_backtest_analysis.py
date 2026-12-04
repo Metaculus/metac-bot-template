@@ -246,3 +246,17 @@ class TestLeaveOneOutDraws:
         expected = evaluate({entry.question_id: entry}, [rows[0]], [("production_prompt", "a")])
         assert dropped["change"] == pytest.approx(expected["production"] - result["all_members"]["production"])
         assert dropped["paired_draws"] == 1
+
+
+class TestScoredRowValidation:
+    def test_scored_row_without_forecast_fails_analysis(self) -> None:
+        path = Path(__file__).parents[1] / "fixtures" / "backtest_legacy" / "cross_pollination_main" / "manifest.json"
+        manifest = load_manifest(path)
+        entry = next(item for item in manifest.questions if item.qtype == "binary")
+        invalid = row(entry.question_id, "a", 1, 0.2)
+        invalid.forecast = None
+        invalid.score = 0.1
+        invalid.cost_usd = 0.1
+        meta = {"arms": {"production_prompt": {"draws": 1, "models": {"a": {}}}}}
+        with pytest.raises(ValueError, match="score and forecast"):
+            analyze([AnalysisRun(path.parent, replace(manifest, questions=[entry]), [invalid], meta)])
