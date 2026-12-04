@@ -6,17 +6,25 @@ import hashlib
 import json
 import shutil
 from collections import defaultdict
+from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
 from typing import Any
 
 from forecasting_tools import BinaryQuestion, MultipleChoiceQuestion, NumericQuestion
 from forecasting_tools.data_models.numeric_report import NumericDistribution
-from forecasting_tools.data_models.questions import MetaculusQuestion
+from forecasting_tools.data_models.questions import MetaculusQuestion, OutOfBoundsResolution
 
-from metaculus_bot.backtest.manifest import _question_type, fetch_question
+from metaculus_bot.backtest.manifest import (
+    ManifestQuestion,
+    _question_type,
+    default_event_key,
+    fetch_question,
+    prepare_question_for_backtest,
+)
 from metaculus_bot.backtest.model_call import CallKey, custom_id
 from metaculus_bot.backtest.models import model_by_label
+from metaculus_bot.backtest.reply_scoring import Resolution, resolve_mc_option
 from metaculus_bot.backtest.run_dir import CallRow, append_row, write_run_meta
 from metaculus_bot.backtest.runner import _model_metadata
 
@@ -239,3 +247,54 @@ def _benchmarker_ensemble_name(forecasters: list, config: dict[str, Any]) -> str
     if isinstance(strategy, Enum):
         strategy = strategy.value
     return f"{base}_{strategy}" if isinstance(strategy, str) else base
+
+
+def benchmarker_resolution(question: MetaculusQuestion) -> tuple[Resolution | None, str | None]:
+    """Identify supported resolutions, leaving missing or ambiguous outcomes unscored."""
+    raw = question.resolution_string
+    if raw is None:
+        return None, "missing resolution"
+    if isinstance(question, MultipleChoiceQuestion):
+        option = resolve_mc_option(raw, question.options)
+        return (option, None) if option is not None else (None, f"ambiguous resolution: {raw}")
+    resolved = question.typed_resolution
+    if isinstance(question, BinaryQuestion) and isinstance(resolved, bool):
+        return resolved, None
+    if isinstance(question, NumericQuestion) and not isinstance(resolved, bool):
+        if isinstance(resolved, (int, float)):
+            return float(resolved), None
+        if isinstance(resolved, OutOfBoundsResolution):
+            return resolved, None
+    return None, f"ambiguous resolution: {raw}"
+
+
+def benchmarker_manifest_entry(question: MetaculusQuestion) -> ManifestQuestion | None:
+    """Build a manifest entry only when the API supplied a usable resolution."""
+    outcome, reason = benchmarker_resolution(question)
+    if reason is not None:
+        return None
+    assert outcome is not None
+    assert question.id_of_question is not None
+    assert question.id_of_post is not None
+    parsed = outcome.value if isinstance(outcome, OutOfBoundsResolution) else outcome
+    prepared = prepare_question_for_backtest(question)
+    return ManifestQuestion(
+        question_id=question.id_of_question,
+        post_id=question.id_of_post,
+        qtype=_question_type(question),
+        title=question.question_text,
+        event_key=default_event_key(question.question_text),
+        archive_timestamp=datetime.now(UTC).isoformat(),
+        after_release=False,
+        n_options=len(question.options) if isinstance(question, MultipleChoiceQuestion) else None,
+        resolution_raw=str(question.resolution_string),
+        resolution_parsed=parsed,
+        api_resolution_string=question.resolution_string,
+        resolution_criteria=question.resolution_criteria or "",
+        fine_print=question.fine_print or "",
+        question_json=prepared.to_json(),
+        research_sha256="",
+        research_chars=0,
+        production_forecast={},
+        production_spot_peer_score=None,
+    )

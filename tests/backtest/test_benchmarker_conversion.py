@@ -8,8 +8,10 @@ from forecasting_tools import MultipleChoiceQuestion
 
 from metaculus_bot.backtest.legacy import (
     benchmarker_forecast,
+    benchmarker_manifest_entry,
     benchmarker_model_name,
     benchmarker_question_ids,
+    benchmarker_resolution,
     cache_benchmarker_question,
 )
 from metaculus_bot.backtest.manifest import load_manifest, rebuild_question
@@ -66,3 +68,33 @@ class TestBenchmarkerIdentity:
             "aggregation_strategy": "mean",
         }
         assert benchmarker_model_name("TemplateForecaster | 1 x 2 | unknown", ensemble) == "glm_qwen3_mean"
+
+
+class TestBenchmarkerResolution:
+    def test_binary_resolution_and_missing_outcome(self) -> None:
+        fixture = (
+            Path(__file__).parents[1] / "fixtures" / "backtest_legacy" / "cross_pollination_main" / "manifest.json"
+        )
+        entry = next(item for item in load_manifest(fixture).questions if item.qtype == "binary")
+        question = rebuild_question(entry)
+        question.resolution_string = "yes"
+        assert benchmarker_resolution(question) == (True, None)
+        question.resolution_string = None
+        assert benchmarker_resolution(question) == (None, "missing resolution")
+        question.resolution_string = "annulled"
+        assert benchmarker_resolution(question)[0] is None
+
+
+class TestBenchmarkerManifest:
+    def test_resolved_binary_produces_typed_manifest_entry(self) -> None:
+        fixture = (
+            Path(__file__).parents[1] / "fixtures" / "backtest_legacy" / "cross_pollination_main" / "manifest.json"
+        )
+        entry = next(item for item in load_manifest(fixture).questions if item.qtype == "binary")
+        question = rebuild_question(entry)
+        question.resolution_string = "no"
+        result = benchmarker_manifest_entry(question)
+        assert result is not None
+        assert result.question_id == entry.question_id
+        assert result.resolution_parsed is False
+        assert result.production_spot_peer_score is None
