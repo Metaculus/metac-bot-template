@@ -92,6 +92,7 @@ def _format_tool_content(tool_name: str, outcome: ToolOutcome, max_chars: int) -
 
 def _with_budget_line(content: str, budget_line: str, max_chars: int) -> str:
     """Put the bounded budget status in the header, leaving continuation markers last."""
+    content, _ = _truncate_content(content, max_chars)
     budget_capacity = max(0, max_chars - len(content))
     bounded_budget_line = budget_line[: min(GAP_FILL_V2_TOOL_BUDGET_LINE_RESERVE_CHARS, budget_capacity)]
     header, separator, body = content.partition("\n\n")

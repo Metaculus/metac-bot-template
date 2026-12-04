@@ -140,7 +140,7 @@ def _internal_tool_schemas() -> list[dict[str, Any]]:
                 "description": (
                     "Your private dry-run forecast as the panel's STRUCTURED FORECAST block "
                     "(same shape as the template: question_type + posterior_prob / option_probs / "
-                    "declared_percentiles). Telemetry only — never shown to the panel."
+                    "declared_percentiles). The dry-run forecast is logged and removed before other forecasters read the transcript."
                 ),
                 "additionalProperties": True,
             },
