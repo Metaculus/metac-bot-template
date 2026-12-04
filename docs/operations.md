@@ -1679,7 +1679,7 @@ The paid run is the operator's last step.
   largest single prompt) and the week-over-week median. The question denominator is
   `CREDIT_RUN_SUMMARY` where a run has one, else its `FORECASTERS_SURVIVED` lines.
   `ARGS="--days 7"` narrows the default 30-day window.
-- `make backtest` with `plan`, `report` or `convert-legacy`: reads and writes local run directories only.
+- `make backtest` with `plan`, `report`, `analyze` or `convert-legacy`, and `make backtest_view`: reads and writes local run directories only.
   `manifest` reads the Metaculus API for each selected question and calls no model.
 - `make check_credits`: reads the `/auth/key` balance for both OpenRouter keys.
 
@@ -2381,6 +2381,19 @@ resolved questions without leakage; the agent is evaluated live only.
 
 Rows record the arm name, so never rename an arm or change its prompt after it has replies; add a new arm instead.
 
+### Inspecting saved backtests
+
+`make backtest ARGS="analyze --run-dir <dir>"` reports member scores, forecast correlations and simulated
+ensembles. Repeat `--run-dir` to pool runs with disjoint question IDs. Use `--arm` or `--arms` to select arms,
+`--include` and `--exclude` for model-name filters, and `--question-type` for question types. Set `--min-size`,
+`--max-size`, `--max-cost` and `--top` to limit the ensemble search; `--json-output <file>` saves the tables.
+Scores use resolved outcomes and the saved published forecast's spot-peer score; questions without that anchor
+are listed and excluded from score summaries. Unknown call costs are listed and cannot satisfy a finite cost limit.
+Draws are averaged within questions, and simulated ensembles use draw indices shared by all members.
+
+`make backtest_view` starts a local Streamlit app. Enter one or more comma-separated run directories to compare
+members and inspect forecasts, replies, errors, costs and saved prompts. The viewer does not call models.
+
 ### Run directories from the deleted bench scripts
 
 Run directories written by the old cross-pollination and prompt-trim bench scripts are converted once with
@@ -2390,7 +2403,8 @@ prompt-trim directory's rows become `trimmed_prompt`), and keeps the old journal
 changes the source, and it refuses a source with an unresolved intent, an unfinished batch, or a completed batch whose
 replies are not all saved.
 
-`ensemble_analysis/ensemble_simulator.py` reads benchmark files written by forecasting-tools' `Benchmarker`, which
+The historical Benchmarker converter is not available: the archived reports contain no resolutions. The old
+`ensemble_analysis/ensemble_simulator.py` remains available for those benchmark files and reads files written by forecasting-tools' `Benchmarker`, which
 nothing in the repo produces any more (backlog task-56.15 "Decide the fate of the Benchmarker-only analysis tools"). For
 its binary baseline it reads `question.community_prediction_at_access_time`. Metaculus stopped filling that field when
 it removed `aggregations` from the list API, so on files written after the removal the simulator finds nothing and skips

@@ -4,7 +4,8 @@ from pathlib import Path
 
 from streamlit.testing.v1 import AppTest
 
-from metaculus_bot.backtest.manifest import load_manifest
+from metaculus_bot.backtest.ensemble import score_forecast
+from metaculus_bot.backtest.manifest import load_manifest, manifest_resolution, rebuild_question
 from metaculus_bot.backtest.run_dir import CallRow, append_row
 
 
@@ -48,3 +49,32 @@ class TestBacktestViewer:
         assert not app.exception
         assert any(item.value == "example reply" for item in app.text)
         assert app.text_area[0].value == "example prompt"
+
+    def test_score_chart_contains_member(self, tmp_path: Path) -> None:
+        fixture = (
+            Path(__file__).parents[1] / "fixtures" / "backtest_legacy" / "cross_pollination_main" / "manifest.json"
+        )
+        (tmp_path / "manifest.json").write_text(fixture.read_text())
+        (tmp_path / "run.json").write_text('{"arms":{"production_prompt":{"draws":1,"models":{"member":{}}}}}')
+        entry = next(item for item in load_manifest(tmp_path / "manifest.json").questions if item.qtype == "binary")
+        question = rebuild_question(entry)
+        score = score_forecast(question, manifest_resolution(entry, question), 0.5)
+        append_row(
+            tmp_path / "calls.jsonl",
+            CallRow(
+                entry.question_id,
+                "binary",
+                "production_prompt",
+                "member",
+                1,
+                "scored",
+                "",
+                score=score,
+                forecast=0.5,
+                cost_usd=0.2,
+            ),
+        )
+        app = AppTest.from_file(Path(__file__).parents[2] / "metaculus_bot/backtest/analysis/viewer.py").run()
+        app.text_input[0].set_value(str(tmp_path)).run()
+        assert not app.exception
+        assert len(app.get("vega_lite_chart")) == 1
