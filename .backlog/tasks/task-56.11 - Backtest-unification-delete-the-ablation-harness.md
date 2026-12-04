@@ -4,7 +4,7 @@ title: 'Backtest unification: delete the ablation harness'
 status: Done
 assignee: []
 created_date: '2026-12-03 06:55'
-updated_date: '2026-12-04 00:53'
+updated_date: '2026-12-04 00:55'
 labels:
   - backtest
   - code-quality
@@ -36,4 +36,6 @@ Plan: scratch_docs_and_planning/backtest_unification_plan_2026-12-03.md, "Task 1
 2026-12-03: metaculus_bot/performance_analysis/aggregation_replay.py (make aggregation_replay, decision-40) now replays member aggregation rules (median, mean, median-mean blend) on resolved round records through the shared member_replay and paired_comparison code. ablation/offline_replay.py's aggregation configs (median and mean baselines, vincentize, log pool) overlap it: when the ablation harness goes, fold any still-wanted rule into aggregation_replay as an arm rather than keeping a second aggregation replay.
 
 Deleted 33,607 diff lines overall; 699 test functions were removed (623 from tests/ablation and 76 from the two standalone replay files). Both standalone files tested only ablation package behavior, so no surviving-code tests moved. Preserved the n=88 stacking result and removed obsolete runner instructions. Verification: focused tests 113 passed; make lint, make typecheck (0 errors), make lint_imports (6 contracts kept), and make test (10,853 passed, 31 skipped, 5 deselected). The roughly 184 test-function estimate in the plan was low; all measured tests were harness-specific.
+
+Correction after commit: the committed diff contains 33,628 deleted lines (git show --numstat 2be29658), not the pre-commit working estimate of 33,612. The removed test-function count remains 699.
 <!-- SECTION:NOTES:END -->
