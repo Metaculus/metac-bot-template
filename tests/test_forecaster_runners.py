@@ -582,7 +582,7 @@ class TestRunNumericForecast:
         """A stray spelling costs ONE parser call and keeps the percentiles on rung 1.
 
         The schema reads an unrecognised outcome_type as absent (2026-09-02), so the block
-        still validates and ``_resolve_discrete_vote`` takes exactly the OutcomeTypeResult
+        still validates and ``resolve_discrete_vote`` takes exactly the OutcomeTypeResult
         fallback it already has for a block that declares nothing. Under the bare Literal
         this same rationale failed the whole numeric block, which sent the FORECAST to the
         LLM salvage rung and fired the parser call anyway.
@@ -676,7 +676,7 @@ def _percentile_path_never_runs() -> Iterator[None]:
     """Patches that fail the test if the per-bin branch touches the percentile machinery."""
     never = AsyncMock(side_effect=AssertionError("the per-bin branch must not take the percentile path"))
     with (
-        patch("metaculus_bot.forecaster_runners._resolve_discrete_vote", new=never),
+        patch("metaculus_bot.forecaster_runners.resolve_discrete_vote", new=never),
         patch("metaculus_bot.forecaster_runners.extract_numeric", new=never),
         patch("metaculus_bot.forecaster_runners.extract_date", new=never),
         patch("metaculus_bot.forecaster_runners.parse_structured", new=never),

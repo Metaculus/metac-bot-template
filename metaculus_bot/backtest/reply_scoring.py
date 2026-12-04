@@ -9,7 +9,6 @@ CDF build, fail-shut unit-mismatch guard) before its CDF is scored.
 from __future__ import annotations
 
 import json
-import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,17 +19,12 @@ from forecasting_tools.data_models.questions import MetaculusQuestion, OutOfBoun
 
 from metaculus_bot.constants import BINARY_PROB_MAX, BINARY_PROB_MIN
 from metaculus_bot.forecaster_runners import (
-    BINARY_PARSE_NOTES,
-    build_guarded_numeric_distribution,
-    build_mc_parse_notes,
-    build_parse_notes,
+    binary_prediction_from_reply,
+    mc_prediction_from_reply,
+    numeric_prediction_from_reply,
 )
 from metaculus_bot.member_forecast import option_vector
-from metaculus_bot.numeric.utils import clamp_and_renormalize_mc
 from metaculus_bot.scoring_common import binary_log_score, mc_log_score, numeric_log_score
-from metaculus_bot.value_extraction import extract_binary, extract_mc, extract_numeric
-
-logger = logging.getLogger(__name__)
 
 Resolution = bool | float | OutOfBoundsResolution | str
 
@@ -133,34 +127,16 @@ class Scored:
 async def _score_binary_reply(
     question: BinaryQuestion, outcome: bool, text: str, parser_llm: GeneralLlm, *, model_name: str
 ) -> Scored:
-    extracted = await extract_binary(
-        text, parser_llm, prompt_notes=BINARY_PARSE_NOTES, question_id=question.id_of_question, model_name=model_name
-    )
-    published = publish_binary(extracted.value)
-    return Scored(binary_log_score(published, outcome), published, extracted.rung, extracted.block_present)
+    result = await binary_prediction_from_reply(question, text, parser_llm, model_name=model_name)
+    return Scored(binary_log_score(result.prediction, outcome), result.prediction, result.rung, result.block_present)
 
 
 async def _score_mc_reply(
     question: MultipleChoiceQuestion, correct: str, text: str, parser_llm: GeneralLlm, *, model_name: str
 ) -> Scored:
-    options = list(question.options)
-    extracted = await extract_mc(
-        text,
-        options,
-        parser_llm,
-        prompt_notes=build_mc_parse_notes(options),
-        question_id=question.id_of_question,
-        model_name=model_name,
-    )
-    option_list = extracted.value.option_list
-    try:
-        option_list = clamp_and_renormalize_mc(option_list)
-    except ValueError as exc:
-        logger.warning(
-            "MC clamp/renormalize failed for question %s, scoring the raw ballot: %s", question.id_of_question, exc
-        )
-    vector = option_vector(option_list)
-    return Scored(score_mc(vector, options, correct), vector, extracted.rung, extracted.block_present)
+    result = await mc_prediction_from_reply(question, text, parser_llm, model_name=model_name)
+    vector = option_vector(result.prediction)
+    return Scored(score_mc(vector, question.options, correct), vector, result.rung, result.block_present)
 
 
 async def _score_numeric_reply(
@@ -173,26 +149,15 @@ async def _score_numeric_reply(
 ) -> Scored:
     """The ``forecast`` recorded is the distribution's own declaration: the sanitized percentiles on the
     201-point grid, the value-axis CDF on a coarser one (``numeric.pipeline._build_discrete_distribution``)."""
-    extracted = await extract_numeric(
-        text,
-        parser_llm,
-        prompt_notes=build_parse_notes(question),
-        question_id=question.id_of_question,
-        model_name=model_name,
-        open_lower_bound=question.open_lower_bound,
-        open_upper_bound=question.open_upper_bound,
-    )
-    prediction = build_guarded_numeric_distribution(
-        extracted.value, question, model_name=model_name, tail_probabilities=extracted.tail_probabilities
-    )
-    cdf = [float(point.percentile) for point in prediction.get_cdf()]
-    declared = [[float(p.percentile), float(p.value)] for p in prediction.declared_percentiles]
-    stated_percentiles = [[float(point.percentile), float(point.value)] for point in extracted.value]
+    result = await numeric_prediction_from_reply(question, text, parser_llm, model_name=model_name)
+    cdf = [float(point.percentile) for point in result.prediction.get_cdf()]
+    declared = [[float(p.percentile), float(p.value)] for p in result.prediction.declared_percentiles]
+    stated_percentiles = [[float(point.percentile), float(point.value)] for point in result.stated_percentiles]
     return Scored(
         score_numeric(cdf, question, resolution),
         declared,
-        extracted.rung,
-        extracted.block_present,
+        result.rung,
+        result.block_present,
         cdf,
         stated_percentiles,
     )

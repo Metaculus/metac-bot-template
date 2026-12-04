@@ -209,7 +209,7 @@ class TestNumericStructuredHappyPath:
         numeric block has no strip-and-retry the PERCENTILES went down with it: the
         forecast dropped to the LLM salvage rung and the OutcomeTypeResult parser call
         fired anyway for the type. Reading a stray as None leaves
-        ``_resolve_discrete_vote`` on exactly the parser fallback it already has.
+        ``resolve_discrete_vote`` on exactly the parser fallback it already has.
         """
         with caplog.at_level(logging.WARNING, logger="metaculus_bot.structured_output_schema"):
             n = NumericStructured(
