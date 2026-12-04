@@ -144,8 +144,7 @@ was compared against naive UTC data; that was harmless only when the host itself
 does. The rendered dates are unchanged for the naive-UTC inputs the pipeline used to see.
 
 The block ends with `EVENT_WINDOW_RULE` and has carried it since 2026-10-06; `forecasting_window_at`
-is the same block with an explicit "today", which the ablation harness's mid-window replay calls
-instead of keeping its own copy of the text.
+is the same block with an explicit "today" for callers that need a fixed replay date.
 
 ### `EVENT_WINDOW_RULE`
 

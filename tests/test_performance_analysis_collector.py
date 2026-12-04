@@ -459,7 +459,7 @@ class TestCollectorCommentCreatedAt:
 class TestCollectorExcludesDateQuestions:
     """The live bot forecasts date questions (on the epoch-seconds axis), so a resolved one
     reaches the collector; the residual dataset stays date-free by decision, the same exclusion
-    ``backtest/question_prep.py`` and ``ablation/run_pdf.py`` carry at their seams. The skip has
+    ``backtest/question_prep.py`` carries at its seam. The skip has
     to be explicit and named in the log: ``parse_resolution``'s unknown-type fallthrough would
     file the same question as a parser bug."""
 

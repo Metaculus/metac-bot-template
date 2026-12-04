@@ -785,7 +785,7 @@ class TestForecastersUsedDisclosure:
 
         Note the denominator stays the ROSTER size, so a multi-report run publishes
         used > configured (5/3 here). No entrypoint configures more than one report
-        (cli.py, benchmark/bot_factory.py and ablation/forecasters.py all pin 1), so
+        (cli.py and benchmark/bot_factory.py both pin 1), so
         production never emits that shape.
         """
         bot = _make_bot(AggregationStrategy.CONDITIONAL_STACKING, n_forecasters=3, research_reports=2)

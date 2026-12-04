@@ -464,7 +464,7 @@ class TestRoleSpendTracker:
 
     async def test_missing_metadata_files_under_untagged_and_unknown_key(self) -> None:
         """Any litellm completion the bot did not build (forecasting-tools' own helpers, an
-        ablation harness) still counts, visibly, under the two sentinel labels."""
+        standalone harness) still counts, visibly, under the two sentinel labels."""
         tracker = RoleSpendTracker()
         await tracker.async_log_success_event(_success_kwargs(None), _response_with_usage(cost=0.5), None, None)
 

@@ -146,7 +146,7 @@ def _forecasting_window_str(question: MetaculusQuestion) -> str:
 
 
 def forecasting_window_at(question: MetaculusQuestion, today: datetime) -> str:
-    """``_forecasting_window_str`` with an explicit "today", for the ablation harness's mid-window replay."""
+    """Render the forecasting window using an explicit current date."""
     # Typed as optional but always populated on a real API question, so a missing one is broken data.
     assert question.open_time is not None, "question.open_time is required"
     assert question.scheduled_resolution_time is not None, "question.scheduled_resolution_time is required"

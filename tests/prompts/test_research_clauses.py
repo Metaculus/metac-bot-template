@@ -1026,7 +1026,7 @@ class TestGapFillAnalyzerGradeFields:
         assert "code reads them and drops a failing gap before its search is paid for" in flat
 
     def test_answerable_now_needs_no_reference_date(self) -> None:
-        """The prompt carries no run date (only the bare year in gap type 8, which the ablation harness
+        """The prompt carries no run date (only the bare year in gap type 8, which offline replay
         rewrites), so the grade is defined by whether the observation exists yet, not by a date."""
         flat = _flat(self._analyzer())
         assert (

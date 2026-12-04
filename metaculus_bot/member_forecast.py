@@ -21,7 +21,7 @@ by::
 the combine rule that ran, whatever the run's configured strategy or the comment's
 ``STACKER_OUTCOME`` says. ``mean`` is the pointwise mean of the members' CDFs: per-bin members
 always get it (it is the linear opinion pool), and so does any run whose strategy is MEAN, the
-ablation and benchmark harnesses and plain STACKING's base combine among them. ``median`` is
+benchmark harnesses and plain STACKING's base combine among them. ``median`` is
 the pointwise median of the members' CDFs, ``stacked`` a stacker-adopted distribution and
 ``single`` the lone raw member the min-forecasters=1 short-circuit hands through.
 ``unrecorded`` means a combine path forgot to record itself: a bug signal, never an expected

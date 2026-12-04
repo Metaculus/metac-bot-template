@@ -63,8 +63,8 @@ def sanitize_percentiles(
 
     ``model_name`` only labels the ``NUMERIC_DEGENERATE_DECLARATION`` marker (the
     forecaster whose declaration collapsed). All three production callers pass it —
-    ``forecaster_runners`` the forecaster, ``aggregation_pipeline`` and
-    ``ablation.run_stacker`` the stacker — so a ``model=unknown`` in the archive means a
+    ``forecaster_runners`` the forecaster and ``aggregation_pipeline`` the stacker — so a
+    ``model=unknown`` in the archive means a
     NEW caller forgot to, not that the field is unavailable.
     """
 

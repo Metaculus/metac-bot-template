@@ -256,7 +256,7 @@ STACKER_LLM: GeneralLlm = build_llm_with_openrouter_fallback(
     # 2026-07-20: fable-5 → opus-4.8 (fable-5 pulled from BOTH roles after
     # content=None failures in the 2026-07-19 test_bot run — see the forecaster-slot
     # comment above + backlog task-34 "claude-fable-5 for the Anthropic forecaster slots"). Stacking is prod-disabled, so this is
-    # backtest/ablation-only exposure today. 2026-09-22: opus-4.8 -> opus-5.5
+    # backtest-only exposure today. 2026-09-22: opus-4.8 -> opus-5.5
     # (Anthropic release); verbosity removed, since it overrode reasoning.effort (see the
     # forecaster slot above). Anthropic uses
     # effort-based adaptive thinking, not a max_tokens budget. Live-verified

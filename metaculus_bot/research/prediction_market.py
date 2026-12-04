@@ -225,7 +225,7 @@ async def _invoke_market_llm(
     # only a bare `APIError` and let every realistic provider blip escape — past `_rank_pool`'s
     # `except RankingUnusable` to the snapshot-level net, discarding the WHOLE snapshot where the
     # documented fail-open would have rendered the pool-order slate. Same idiom as
-    # `research/orchestrator.py` and `ablation/leakage_screen.py`. Deliberately NOT `Exception`:
+    # `research/orchestrator.py`. Deliberately NOT `Exception`:
     # the TypeError/AttributeError family must still crash (§2 fail-fast), and `CancelledError`
     # subclasses neither root so the `wait_for` boundary stays intact.
     except (TimeoutError, openai.APIError, RuntimeError):

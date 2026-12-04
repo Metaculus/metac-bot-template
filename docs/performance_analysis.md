@@ -1598,8 +1598,8 @@ now reaches the collector. It does not enter the dataset:
 the post (`Skipping Q<id> (post <id>): date question, excluded from residual analysis by
 decision`), ahead of `parse_resolution`, which would otherwise have filed it under "Unknown
 question type" and made the exclusion look like a parser bug. The backtest
-(`backtest/question_prep.py`) and the ablation harness (`ablation/run_pdf.py`) carry the same
-exclusion at their own seams, and `scripts/score_ghosts.py` counts date ghosts by type and says
+(`backtest/question_prep.py`) carries the same exclusion at its seam, and
+`scripts/score_ghosts.py` counts date ghosts by type and says
 in its report that none can be scored. The decision is recorded in backlog task-26 "Mantic, awaiting live data" and holds until a date question has resolved under the live date path. A round pull
 over a tournament with date questions logs one such WARNING per resolved date question; their
 count is the number of resolved questions the round is not reading.

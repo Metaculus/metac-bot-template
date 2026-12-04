@@ -5,7 +5,6 @@ so bots see clean OPEN-state questions with no resolution info.
 """
 
 import asyncio
-import copy
 import logging
 import random
 import re
@@ -21,9 +20,9 @@ from forecasting_tools.data_models.questions import (
     MetaculusQuestion,
     MultipleChoiceQuestion,
     NumericQuestion,
-    QuestionState,
 )
 
+from metaculus_bot.backtest.manifest import prepare_question_for_backtest as _prepare_question_for_backtest
 from metaculus_bot.backtest.scoring import GroundTruth
 from metaculus_bot.constants import (
     BACKTEST_DEFAULT_MIN_FORECASTERS,
@@ -536,7 +535,7 @@ def _extract_ground_truth(question: MetaculusQuestion) -> GroundTruth | None:
     # Date questions resolve to a datetime, but they hit the unsupported-type branch above
     # and return None; binary/numeric/MC resolutions never carry a datetime here. That
     # exclusion is a decision, not an oversight: the live bot forecasts date questions on an
-    # epoch-seconds axis, but the backtest, ablation and residual analysis stay date-free
+    # epoch-seconds axis, but the backtest and residual analysis stay date-free
     # until a Mantic date question has resolved under this code.
     assert not isinstance(typed_res, datetime)
 
@@ -636,17 +635,3 @@ def _extract_mc_community_probs(question: MetaculusQuestion) -> list[float] | No
             return probs
 
     return None
-
-
-def _prepare_question_for_backtest(question: MetaculusQuestion) -> MetaculusQuestion:
-    """Deep copy a resolved question and sanitize it to look like an open question.
-
-    Sets state=OPEN, clears the resolution fields, and blanks background_info to an empty string: the
-    prompt templates interpolate it, so None would reach every forecaster as the word "None".
-    """
-    clean = copy.deepcopy(question)
-    clean.state = QuestionState.OPEN
-    clean.resolution_string = None
-    clean.actual_resolution_time = None
-    clean.background_info = ""
-    return clean

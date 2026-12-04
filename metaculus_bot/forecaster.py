@@ -532,7 +532,7 @@ class TemplateForecaster(CompactLoggingForecastBot):
     def _build_time_budget(self, question: MetaculusQuestion) -> QuestionTimeBudget:
         """Grant this question its wall-clock budget (see time_budget.py).
 
-        Close-derived only when we intend to publish: backtests and ablations
+        Close-derived only when we intend to publish: backtests
         forecast RESOLVED questions whose close time is in the past, and deriving a
         budget from that would hand every one a negative budget and skip the run.
         ``PER_QUESTION_WALL_CLOCK_DEADLINE`` is read here, from this module's

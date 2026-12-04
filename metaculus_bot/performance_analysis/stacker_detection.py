@@ -3,7 +3,7 @@
 Combines explicit flags, comment-body markers, spread thresholds, and
 production-vs-median deltas to classify whether an LLM stacker fired on a
 given resolved-question record. Designed to be importable from notebooks,
-scripts, and ablation analyses.
+scripts and model-removal analyses.
 
 Signal hierarchy (strongest first):
 1. Explicit ``was_stacked`` field (authoritative log).

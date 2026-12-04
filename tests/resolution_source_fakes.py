@@ -12,7 +12,7 @@ prediction-market template:
 
 Holds no pytest fixtures on purpose: the fixtures that wrap these builders live in
 ``tests/resolution_source/conftest.py``, so the autouse DNS stub covers every module in
-that package. Same division as ``tests/ablation/``.
+that package. Each test directory keeps its own support fakes.
 """
 
 from __future__ import annotations

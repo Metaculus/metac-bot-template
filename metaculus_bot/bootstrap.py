@@ -1,17 +1,15 @@
 """Bootstrap resampling primitives shared by the offline analysis surfaces.
 
 One home for "resample a sample with replacement, B times, under a fixed seed", so the
-ablation harness (``ablation/scoring.py``) and the clip-threshold sweep
-(``performance_analysis/clip_threshold_sweep.py``) draw identical index matrices for the same
+clip-threshold sweep (``performance_analysis/clip_threshold_sweep.py``) draws identical index matrices for the same
 ``(n, n_bootstrap, seed)`` and cannot drift on the statistic they share. Each caller keeps
 its own return shape and small-sample rule on top; this module owns only the resampling.
 
 The index matrices can be cached (``cache=True``) because the clip sweep calls this for every
 ``(window, c)`` cell over the same handful of sample sizes, and generating ``4000 x 451``
-integers a few hundred times is the sweep's dominant cost. Caching is OFF by default: the
-ablation harness derives a distinct seed per scoring group, so for it every call is a miss
-that would be retained for the process lifetime (megabytes per group, zero reuse). The cache
-is a SPEED measure only: reproducibility comes from re-seeding on every miss, and the key
+integers a few hundred times is the sweep's dominant cost. Caching is OFF by default; callers
+that reuse the same parameters can enable it. The cache is a SPEED measure only:
+reproducibility comes from re-seeding on every miss, and the key
 carries every parameter the draw depends on, so changing the draw count or the seed can never
 serve a stale matrix. Indices are stored
 as ``int32`` (a sample is indexed by position, and no offline cohort approaches 2**31 rows),

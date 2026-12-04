@@ -1,7 +1,7 @@
 """Tests for Vincentization / tail-floor / log-pool numeric-CDF aggregation primitives.
 
 These offline functions are an alternative to the production VERTICAL CDF-averaging
-(`metaculus_bot/ablation/run_pdf.py::_aggregate_numeric_predictions`, which averages F(x)
+(`metaculus_bot/numeric/utils.py`, which averages F(x)
 at each grid value and over-disperses bimodal ensembles). A later harness compares them
 against median on the tournament log-score metric. Nothing here runs live.
 """

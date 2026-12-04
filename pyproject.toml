@@ -220,9 +220,6 @@ max-nested-blocks = 4
 "backtest.py" = ["T201"]
 "community_benchmark.py" = ["T201"]
 "main.py" = ["T201"]
-"metaculus_bot/ablation/cli.py" = ["T201"]
-# The ablation CLI's end-of-run spend/results block, split out of cli.py.
-"metaculus_bot/ablation/reporting.py" = ["T201"]
 "metaculus_bot/check_openrouter_credits.py" = ["T201"]
 "metaculus_bot/performance_analysis/cli.py" = ["T201"]
 # Monkey-patch modules: module-global state IS the design (patch flags, counters
@@ -231,7 +228,6 @@ max-nested-blocks = 4
 # scoring_diagnostics dataclass singleton, so it has no `global` statement left.
 "metaculus_bot/publish_hardening.py" = ["PLW0603"]
 "metaculus_bot/publish_gate.py" = ["PLW0603"]
-"metaculus_bot/ablation/window_patch.py" = ["PLW0603"]
 
 [tool.pytest.ini_options]
 # pythonpath=["."] replaces the legacy PYTHONPATH=. env hack so tests can import
@@ -419,8 +415,7 @@ forbidden_modules = [
     "metaculus_bot.post_processing",
 ]
 
-# The offline side — the correlation/residual analysis package and the backtest, ablation
-# and benchmark harnesses — imports the live pipeline; an edge back would put their
+# The offline analysis and benchmark harnesses import the live pipeline; an edge back would put their
 # statsmodels/matplotlib-adjacent import cost inside a bot run and invite cycles.
 # Deliberately NOT extended to performance_analysis: forecaster.py and
 # comment/formatting.py both import performance_analysis.parsing today (the comment-marker
@@ -445,7 +440,6 @@ source_modules = [
 forbidden_modules = [
     "metaculus_bot.ensemble_analysis",
     "metaculus_bot.backtest",
-    "metaculus_bot.ablation",
     "metaculus_bot.benchmark",
     "metaculus_bot.trace_review",
 ]
@@ -487,7 +481,6 @@ forbidden_modules = [
     "metaculus_bot.performance_analysis",
     "metaculus_bot.ensemble_analysis",
     "metaculus_bot.backtest",
-    "metaculus_bot.ablation",
     "metaculus_bot.benchmark",
 ]
 

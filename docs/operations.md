@@ -883,8 +883,8 @@ worth reading; `docs/agentic_gap_fill.md` has the full env-var table.
 
 The aggregation strategy is `CONDITIONAL_STACKING` (set in `cli.py`'s `main`), but
 all three stacking flags are `false` in every workflow, so prod publishes the MEDIAN of the members for binary and
-multiple choice and the pointwise MEAN of their CDFs for numeric, discrete and date questions. The stacker chain stays live for backtests and ablation. The
-disable is evidence-backed: an n=88 ablation found the stacker hurts numeric
+multiple choice and the pointwise MEAN of their CDFs for numeric, discrete and date questions. The
+disable is evidence-backed: an n=88 stacking evaluation found the stacker hurts numeric
 CRPS and is no better than median on binary.
 
 ### Other flags
@@ -1255,7 +1255,7 @@ noon UTC of that day, so its mass lands inside that day's bin under the platform
 right-closed bucketing. The design and its receipts are in
 `scratch_docs_and_planning/mantic_phase2_plan_2026-09-08.md`; the pipeline map is in
 `docs/architecture.md`. The analysis side stays date-free by decision until a date question
-has resolved under this code: the backtest, the ablation harness and the residual dataset each
+has resolved under this code: the backtest and the residual dataset each
 skip date questions at an explicit seam, and the ghost scorer counts them as unscoreable
 (`docs/performance_analysis.md` "Date questions are excluded from the dataset").
 
@@ -1656,8 +1656,6 @@ The paid run is the operator's last step.
   away. The live ensemble still forecasts every question, so forecaster spend is
   real. A question with no archived record falls back to live research and the
   run logs a warning saying so.
-- `make ablation_qa_research` / `ablation_smoke` / `ablation_small` /
-  `ablation_medium`: real research plus forecaster spend.
 - `make benchmark_run_*`: deprecated, since `community_benchmark.py` baseline
   scoring broke when Metaculus dropped `aggregations` from the list API, but the
   `run` and `custom` modes still fan the real ensemble over real questions.
@@ -1735,8 +1733,6 @@ The paid run is the operator's last step.
   monitor, `make score_ghosts`, `make close_margin_watch`, `make supply_probe` and
   `make supply_probe_mantic` (public Mantic reads; `MANTIC_TOKEN` is optional there,
   see "Scheduling reliability" above).
-- `make ablation_score`: `--stages score` hydrates every artifact off disk
-  (`_hydrate_working_set_from_cache`) and makes no provider call.
 - `make dispatch_watch`: one `gh run list`, tabulated per bot workflow and UTC day into
   scheduled versus dispatched runs. The bare `make cronjob_dispatch_setup` is a dry run:
   one read-only GET of the cron-job.org account when both secrets are set, no request at
@@ -1941,7 +1937,7 @@ How the number is produced, because it decides how to read it:
   per role is `cached_tokens / prompt_tokens`; the gap-fill v2 driver should sit
   near 0.8 once the ghost call reuses the cache (`docs/agentic_gap_fill.md` "The
   ghost forecast"), and a forecaster slot near 0.
-- `role=untagged` means a completion nobody stamped: an ablation or benchmark
+- `role=untagged` means a completion nobody stamped: an external or benchmark
   harness, or a builder call site that forgot its `role=`. It is visible on purpose rather than folded
   into another row. `key=unknown` is the same thing for the key.
 - The two `metadata=` field names (`role`, `key_alias`) and the four key-alias

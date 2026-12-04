@@ -220,8 +220,8 @@ narrow. The predicate is
 parses as) or any non-201 grid, the same predicate on which Step 7's discrete snap skips. On
 those shapes the spread is the final word; on the 201-point continuous grid of a
 `NumericQuestion` the unit spread is pre-processing the vote-gated snap can re-concentrate,
-so that grid is byte-identical. The ablation harness rehydrates questions as
-`NumericQuestion`, which diverges from prod only on Mantic 200-bin discrete questions, absent
+so that grid is byte-identical. Offline replay rehydrates questions as `NumericQuestion`, which diverges from prod only on
+Mantic 200-bin discrete questions, absent
 from the Metaculus archives it replays.
 
 It also resolves the `zero_point` every CDF for the question is built with
@@ -735,8 +735,7 @@ The largest of the three normalized spreads is the reported value. If it exceeds
 `CONDITIONAL_STACKING_NUMERIC_NORMALIZED_THRESHOLD` (`constants.py`), the
 aggregator extracts the disagreement crux, runs a targeted search, and invokes the
 stacker LLM; otherwise it returns the MEDIAN. (Stacking is disabled in all six bot
-workflows, so in prod this metric is computed but the stacker branch does not fire; the
-chain stays live in backtests and ablation.)
+workflows, so in prod this metric is computed but the stacker branch does not fire.)
 
 For discrete questions, the per-model `declared_percentiles` have already been
 overwritten with a resampled CDF grid whose labels are cumulative probabilities, so
@@ -794,8 +793,8 @@ Operator-approved 2026-09-08.
 **The platform gate.** Metaculus gets its own, lower floor, `METACULUS_OUT_OF_RANGE_TAIL_FLOOR`
 (2%, since 2026-11-24; reasoning and receipts in docs/constants.md), through the same code; an aggregate
 that needs no lift comes back as the very same object. Per-member forecasts are never touched (their `MEMBER_FORECAST` tails keep measuring what the
-models declared); the backtest, ablation and benchmark harnesses replay Metaculus questions, so
-the same 2% floor applies there too. Backtest and ablation results from before 2026-11-24
+models declared); the backtest and benchmark harnesses replay Metaculus questions, so
+the same 2% floor applies there too. Offline results from before 2026-11-24
 are not directly comparable with later results because the floor now applies there.
 
 **Telemetry.** `NUMERIC_AGGREGATE` keeps `oor_low` / `oor_high` as the PUBLISHED tails and adds

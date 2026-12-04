@@ -1630,10 +1630,10 @@ Each question type has an independent enable and disable flag. All three default
 `main.py`, which reads them via `env_flag_enabled(..., default=False)`. A deploy opts a type back into stacking by
 setting `<TYPE>_STACKING_ENABLED=true` in its env.
 
-Background: ablation showed the stacker hurts numeric CRPS (median beats stack, p=0.042), so the numeric disable
+Background: an n=88 stacking evaluation found the stacker hurts numeric CRPS (median beats stack, p=0.042), so the numeric disable
 is evidence-backed. Binary was a tie (p=0.496), so binary and MC are off as a low-risk default, being a
-tie-at-best plus compute, and unmeasured on the current stack. Revisit after a prod-ish ablation or marker-era
-resolutions; see `scratch_docs_and_planning/prod_ish_ablation_plan.md`.
+tie-at-best plus compute, and unmeasured on the current stack. Revisit after a production-like evaluation or
+marker-era resolutions.
 
 ## Prediction-market provider (Workstream G)
 

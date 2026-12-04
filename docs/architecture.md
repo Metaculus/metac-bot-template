@@ -230,7 +230,7 @@ marker, because an unharvestable forfeit is gone at the 90-day log expiry.
 
 ### 0. Close-derived time budget
 
-The budget is granted at intake by `metaculus_bot/time_budget.py`, before any spend: `total_s = min(PER_QUESTION_WALL_CLOCK_DEADLINE, close_time − now − PUBLISH_RESERVE_SECONDS)`, so the static 3510 s deadline is now only the UPPER bound on a question's budget (non-publishing runs, the backtests and ablations, keep exactly the static budget; `close_aware` gates on `publish_reports_to_metaculus`). Three consequences: (a) **intake skip**: a question whose budget is non-positive, or close-limited below `TIME_BUDGET_MIN_VIABLE_S`, is skipped before any research or forecaster spend (counted under `publish_skipped_closed`: latency cost us the question, however early we noticed); (b) **fast path**: below `TIME_BUDGET_FAST_PATH_THRESHOLD` (= the full pipeline's configured worst case) the slow optional search providers and BOTH gap-fill passes are dropped, and the resolution-source fetcher's two expensive escalation rungs (the Chromium render, the paid `url_context` read) decline with a `fast_path` skip while its direct fetch and cheap rungs still run, counted by the alertable `time_budget_fast_path`; (c) **research-phase deadline**: the provider phase and each gap-fill pass are bounded by `RESEARCH_PHASE_BUDGET_SHARE` of the remaining budget, cancelling stragglers (`RESEARCH_PHASE_DEADLINE` WARN; off the fast path such cuts count under the alertable `research_budget_cuts`). Every question logs a `TIME_BUDGET` marker; the loud markers (`TIME_BUDGET_FAST_PATH`, `GAP_FILL_SKIPPED_FOR_BUDGET`, `GAP_FILL_V1/V2_CUT_FOR_BUDGET`) all have telemetry-archive specs.
+The budget is granted at intake by `metaculus_bot/time_budget.py`, before any spend: `total_s = min(PER_QUESTION_WALL_CLOCK_DEADLINE, close_time − now − PUBLISH_RESERVE_SECONDS)`, so the static 3510 s deadline is now only the UPPER bound on a question's budget (non-publishing runs, backtests keep exactly the static budget; `close_aware` gates on `publish_reports_to_metaculus`). Three consequences: (a) **intake skip**: a question whose budget is non-positive, or close-limited below `TIME_BUDGET_MIN_VIABLE_S`, is skipped before any research or forecaster spend (counted under `publish_skipped_closed`: latency cost us the question, however early we noticed); (b) **fast path**: below `TIME_BUDGET_FAST_PATH_THRESHOLD` (= the full pipeline's configured worst case) the slow optional search providers and BOTH gap-fill passes are dropped, and the resolution-source fetcher's two expensive escalation rungs (the Chromium render, the paid `url_context` read) decline with a `fast_path` skip while its direct fetch and cheap rungs still run, counted by the alertable `time_budget_fast_path`; (c) **research-phase deadline**: the provider phase and each gap-fill pass are bounded by `RESEARCH_PHASE_BUDGET_SHARE` of the remaining budget, cancelling stragglers (`RESEARCH_PHASE_DEADLINE` WARN; off the fast path such cuts count under the alertable `research_budget_cuts`). Every question logs a `TIME_BUDGET` marker; the loud markers (`TIME_BUDGET_FAST_PATH`, `GAP_FILL_SKIPPED_FOR_BUDGET`, `GAP_FILL_V1/V2_CUT_FOR_BUDGET`) all have telemetry-archive specs.
 
 The budget is granted at the top of `_research_and_make_predictions`, before research starts,
 because research, fan-out, aggregation and publish all draw from the one budget and research
@@ -340,7 +340,7 @@ build, CDF-space aggregation (`numeric_view` at every routing site) and publish 
 with `is_date` set so the comment renders dates through the framework formatter. Nominal bounds
 are read from the API's `scaling` block and never derived for a date question. The analysis
 side stays date-free by decision, each at an explicit seam: the backtest
-(`backtest/question_prep.py`), the ablation harness (`ablation/run_pdf.py`), the residual
+(`backtest/question_prep.py`), the residual
 dataset (`performance_analysis/collector.py`), reusable ghost parsing and CDF helpers
 (`performance_analysis/ghosts.py`), and the report scorer (`scripts/score_ghosts.py`);
 see `docs/performance_analysis.md` "Date questions are excluded from the dataset". Detail:
@@ -505,7 +505,7 @@ base-combine path. In effect, **prod publishes the MEDIAN of the raw forecasts f
 pointwise MEAN of the members' CDFs for numeric, discrete and date questions**
 (`AggregationPipeline._conditional_stacking_base_strategy`). The stacker chain
 stays fully wired and is exercised in
-backtests and ablation runs. `AggregationPipeline` owns the aggregation configuration,
+production tests. `AggregationPipeline` owns the aggregation configuration,
 per-question metadata, and counters. Its explicit operations are `base_combine`,
 `stack_predictions`, and `simple_combine`. The framework-required
 `TemplateForecaster._aggregate_predictions` hook selects the appropriate operation;
@@ -555,7 +555,7 @@ markers".
 
 #### An unmeasurable spread is its own case
 
-An UNMEASURABLE spread (non-positive normalizing denominator) reports `inf` and logs `SPREAD_UNDEFINED`, and `route_after_forecasts` treats it as its own case: MEDIAN with skip reason `spread_undefined`, spending no crux extraction / targeted search / stacker call on a question where nothing was measured. It used to report `0.0`, which read as an affirmative "the models agree" and published the marker `spread_below_threshold`: a measurement failure disguised as agreement. Latent in prod (the per-type gates are off) but live in backtests and ablation.
+An UNMEASURABLE spread (non-positive normalizing denominator) reports `inf` and logs `SPREAD_UNDEFINED`, and `route_after_forecasts` treats it as its own case: MEDIAN with skip reason `spread_undefined`, spending no crux extraction / targeted search / stacker call on a question where nothing was measured. It used to report `0.0`, which read as an affirmative "the models agree" and published the marker `spread_below_threshold`: a measurement failure disguised as agreement. Latent in prod (the per-type gates are off) but covered by aggregation tests.
 
 
 ### 6. Published comment
@@ -1260,14 +1260,11 @@ function-scoped import needs one of exactly three real justifications, and its
 2. **Late binding for a patch surface**: a test patches the name on its SOURCE module
    and the consumer must resolve it at call time. Hoisting a `from x import y` here binds
    the unpatched object at import time and silently defeats the test; this repo has
-   shipped that bug. Live cases: `numeric.pipeline.sanitize_percentiles` from
-   `ablation/run_stacker.py`; `numeric.pchip_cdf.*` from `numeric/pchip_processing.py` and
+   shipped that bug. Live cases: `numeric.pchip_cdf.*` from `numeric/pchip_processing.py` and
    `scripts/score_ghosts.py`; `asknews_sdk.AsyncAskNewsSDK` and
    `constants.NATIVE_SEARCH_WALL_TIMEOUT` from `research/providers.py`;
    `constants.FETCH_GET_RETRIES` from `fetch_hardening.py`;
    `fallback_openrouter.build_llm_with_openrouter_fallback` from `research/targeted.py`;
-   and `ablation/forecasters.py`'s deliberate self-import (tests rebind
-   `run_forecasters_for_question` on the module).
 3. **A real circular import**: verify it by hoisting and importing, do not assume.
    Prefer fixing the module layout over keeping the lazy import.
 

@@ -8,8 +8,8 @@ Metaculus id space its `question=` reference lives in (`post_id` or `question_id
 markers with no question ref). `parse_log_text` walks every line of a run log and matches it
 against every spec's regex with `re.search`, so a spec does not care what prefix the logging
 formatter puts before the message: the production format is
-`%(asctime)s - %(name)s - %(levelname)s - %(message)s` and the ablation harness's is
-`%(asctime)s %(levelname)s %(name)s | %(message)s`, and both parse against the same regexes.
+`%(asctime)s - %(name)s - %(levelname)s - %(message)s`; historical run logs with other prefixes
+also parse against the same regexes.
 Marker tokens are mutually exclusive on one line: the parser breaks on the first spec that
 matches, so no line is double-counted.
 
@@ -115,8 +115,8 @@ marker.
 ## Parsing notes
 
 The parser matches on the marker token via `re.search`, so it is agnostic to the log-line prefix
-(the prod `%(asctime)s - %(name)s - %(levelname)s - %(message)s` format and the ablation
-`%(asctime)s %(levelname)s %(name)s | %(message)s` format both work).
+(the production `%(asctime)s - %(name)s - %(levelname)s - %(message)s` format and historical
+alternate prefixes both work).
 
 `question=` on `GAP_FILL_V2` / `GHOST_PRE` / `GHOST_PRE_JSON` / `GHOST_FORECAST` /
 `GHOST_FORECAST_JSON` comes from `log_prefix` (see `agentic_gap_fill.py`'s
@@ -480,7 +480,7 @@ scattered spike.
 
 `model` is the forecaster whose declaration was clipped, or an `ensemble_*` label
 (`ensemble_median` / `ensemble_mean` / `ensemble_discrete_snap`) for the aggregation stages; the
-ablation/pooling callers pass none and read "unknown". `qid_kind` is `question_id`
+pooling callers pass none and read "unknown". `qid_kind` is `question_id`
 (`numeric/pchip_cdf.py` is handed `question.id_of_question`).
 
 ### NUMERIC_PCHIP_FALLBACK
@@ -502,8 +502,8 @@ before 2026-08-25 it returned `0.0`, which `route_after_forecasts` reads as "the
 the comment marker then claimed `spread_below_threshold`, a measurement failure read as an
 affirmative agreement signal.
 
-Latent in prod while the three per-type stacking gates are off, but it fires in backtests and
-ablation, where it marks a question whose routing decision was made on no measurement at all.
+Latent in prod while the three per-type stacking gates are off, but aggregation tests cover
+questions whose routing decision was made on no measurement at all.
 `qtype` is a field rather than a literal so a future binary/MC variant of the same shape harvests
 with no spec change. `qid_kind` is `question_id` (`spread_metrics.py` emits `question.id_of_question`).
 

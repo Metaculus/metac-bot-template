@@ -435,7 +435,7 @@ async def invoke_gemini_grounded(
 ) -> str:
     """Invoke Gemini with Google Search grounding and return formatted text.
 
-    Used by the first-pass Gemini search provider (and the ablation harness);
+    Used by the first-pass Gemini search provider;
     gap-fill uses OpenAI native search, not this google-genai grounded path.
     Enables the URL context tool alongside Google Search by default so the model
     can directly read specific URLs (e.g., resolution sources named in question
