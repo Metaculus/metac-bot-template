@@ -5,11 +5,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from forecasting_tools import MultipleChoiceQuestion
+from forecasting_tools import MultipleChoiceQuestion, NumericQuestion
 
 from metaculus_bot.backtest.analysis.data import load_runs
 from metaculus_bot.backtest.analysis.report import analyze
-from metaculus_bot.backtest.ensemble import score_forecast
+from metaculus_bot.backtest.ensemble import distribution_from_cdf, score_forecast
 from metaculus_bot.backtest.legacy import (
     benchmarker_forecast,
     benchmarker_manifest_entry,
@@ -202,3 +202,21 @@ class TestBenchmarkerConversion:
         result = convert_benchmarker(source, tmp_path / "out")
         assert result["files"]["broken.jsonl"]["error"]
         assert result["files"]["empty.jsonl"]["scored_rows"] == 0
+
+    def test_numeric_and_discrete_forecasts_produce_ordered_cdfs(self) -> None:
+        fixture = (
+            Path(__file__).parents[1] / "fixtures" / "backtest_legacy" / "cross_pollination_main" / "manifest.json"
+        )
+        entries = load_manifest(fixture).questions
+        for kind in ("numeric", "discrete"):
+            question = rebuild_question(next(entry for entry in entries if entry.qtype == kind))
+            assert isinstance(question, NumericQuestion)
+            points = question.cdf_size or 201
+            cdf = [i / (points - 1) for i in range(points)]
+            saved = distribution_from_cdf(cdf, question).model_dump()
+            converted = benchmarker_forecast(question, saved)
+            assert isinstance(converted, list)
+            assert len(converted) == points
+            assert converted == sorted(converted)
+            assert converted[0] == pytest.approx(0.0, abs=0.01)
+            assert converted[-1] == pytest.approx(1.0, abs=0.01)
