@@ -38,6 +38,16 @@ dependencies = [
     "python-docx>=1.2.0",
     "pillow>=12.3.0",
     "lxml>=6.1.2",
+    "statsmodels>=0.15.0",
+    "scikit-learn>=1.9.0",
+    "pdfplumber>=0.11.11",
+    "beautifulsoup4>=4.15.0",
+    "html5lib>=1.1",
+    "pyarrow>=25.0.1",
+    "polars>=2.2.0",
+    "matplotlib>=3.11.2",
+    "tabulate>=0.10.0",
+    "duckdb>=2.0.1",
 ]
 # Package freshness is enforced by tool.uv.exclude-newer below.
 
@@ -55,8 +65,6 @@ dev = [
     "scipy-stubs>=1.17.1.5",
     "types-requests>=2.33.0.20260518",
     "hypothesis>=6.156.1",
-    "statsmodels>=0.14.6",
-    "matplotlib>=3.11.0",
     "numpyro>=0.21.0",
     "arviz>=1.2.0",
     "h5netcdf>=1.8.1",
@@ -319,7 +327,21 @@ extend_exclude = [
 # the `python_full_version < '3.14'` marker because aiohttp reads zstd from the stdlib
 # `compression.zstd` from 3.14 on, and the backport itself declares `Requires-Python <3.14`.
 # Pinned by tests/test_http_fetch.py::TestUnadvertisedContentEncoding.
-DEP002 = ["brotli", "backports-zstd"]
+#   scikit-learn, pdfplumber, beautifulsoup4, html5lib, pyarrow, polars, tabulate and duckdb are
+#     imported only by model-written code that the research loop's run_python tool executes in
+#     a subprocess (research/agentic/python_tool.py); the driver prompt names them as importable.
+DEP002 = [
+    "brotli",
+    "backports-zstd",
+    "scikit-learn",
+    "pdfplumber",
+    "beautifulsoup4",
+    "html5lib",
+    "pyarrow",
+    "polars",
+    "tabulate",
+    "duckdb",
+]
 # DEP003 — imported but only a transitive dependency. Both are guaranteed present by a
 # declared direct dependency, and declaring either directly would add a second version
 # constraint on a package those dependencies already resolve, for no gain in availability:
@@ -334,19 +356,8 @@ DEP002 = ["brotli", "backports-zstd"]
 #     (metaculus_bot/trace_review/app.py and its pages); the live bot never loads them.
 #   jax <- numpyro. Imported only by the offline model-ability fit (performance_analysis/model_ability.py).
 DEP003 = ["urllib3", "httpx", "streamlit", "plotly", "jax"]
-# DEP004 — dev dependency imported by the shipped package. Neither import is reachable on a
+# DEP004 — dev dependency imported by the shipped package. None of these imports is reachable on a
 # live bot run, which installs with `uv sync --no-dev`:
-#   matplotlib. Plotting is optional at both call sites:
-#     calibration/fit_platt_cli.py imports it inside try/except ImportError and returns a
-#       skip note that lands in the report, so the CLI works without it.
-#     research/ts_chart.py imports it at module scope, but ts_chart itself is imported
-#       lazily inside an ImportError guard in _maybe_stash_single_chart, only after the
-#       TS_ANCHOR_CHART_ENABLED gate ('false' in all five bot workflows). Under
-#       `uv sync --no-dev` that guard logs one ERROR naming matplotlib and degrades to
-#       the text-only anchor (pinned by tests/test_ts_chart.py::TestProviderChartHook::
-#       test_missing_matplotlib_degrades_to_text_only_anchor). So matplotlib must move to
-#       [project].dependencies when the flag is flipped on in a workflow — not to keep the
-#       run alive, but because otherwise the flag renders no chart at all.
 #   curl_cffi. A runtime dependency since 2026-09-04: the resolution-source fetcher's
 #     impersonation rung (research/impersonated_fetch.py) presents a Chrome TLS/HTTP2 fingerprint
 #     through it, after the free egress diagnostic showed Akamai-fronted federal hosts answer the
@@ -357,9 +368,9 @@ DEP003 = ["urllib3", "httpx", "streamlit", "plotly", "jax"]
 #     uv.lock and cannot see the libcurl (8.15.0 in the 0.15.0 wheel) and BoringSSL binaries
 #     VENDORED inside the curl_cffi wheel, and curl upstream is well past that release, so a
 #     libcurl CVE would not be reported by that gate. A curl_cffi bump is how one gets picked up.
-#   arviz, pymc, numpyro and statsmodels. The type-pooling, paired-comparison, recalibration and
+#   arviz, pymc and numpyro. The type-pooling, paired-comparison, recalibration and
 #     model-ability modules are offline analysis tools, not part of live bot runs.
-DEP004 = ["matplotlib", "arviz", "pymc", "numpyro", "statsmodels"]
+DEP004 = ["arviz", "pymc", "numpyro"]
 
 # Import-direction contracts. Every contract below was derived from the real graph (grimp).
 # The first five passed as written, with no code change; the scoring one is the exception —
