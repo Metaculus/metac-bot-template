@@ -15,21 +15,17 @@ from typing import Any
 from forecasting_tools import BinaryQuestion, MultipleChoiceQuestion, NumericQuestion
 from forecasting_tools.cp_benchmarking.benchmark_for_bot import BenchmarkForBot
 from forecasting_tools.data_models.numeric_report import NumericDistribution
-from forecasting_tools.data_models.questions import DiscreteQuestion, MetaculusQuestion, OutOfBoundsResolution
+from forecasting_tools.data_models.questions import DiscreteQuestion, MetaculusQuestion
 
-from metaculus_bot.backtest.ensemble import score_forecast
 from metaculus_bot.backtest.manifest import (
     Manifest,
     ManifestQuestion,
     _question_type,
     default_event_key,
-    fetch_question,
-    prepare_question_for_backtest,
     write_manifest,
 )
 from metaculus_bot.backtest.model_call import CallKey, custom_id
 from metaculus_bot.backtest.models import model_by_label
-from metaculus_bot.backtest.reply_scoring import Resolution, resolve_mc_option
 from metaculus_bot.backtest.run_dir import CallRow, append_row, write_run_meta
 from metaculus_bot.backtest.runner import _model_metadata
 
@@ -160,36 +156,6 @@ def convert_legacy_run(cross_pollination_dir: Path, prompt_trim_dir: Path | None
     )
 
 
-def cache_benchmarker_question(out_dir: Path, post_id: int, question_id: int) -> dict[str, Any]:
-    """Fetch a historical question once and retain its API data for later conversions."""
-    path = out_dir / "question_cache" / f"{post_id}_{question_id}.json"
-    if path.exists():
-        return json.loads(path.read_text(encoding="utf-8"))
-    question = fetch_question(post_id, question_id)
-    result = {"qtype": _question_type(question), "question": question.to_json()}
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return result
-
-
-def benchmarker_question_ids(source: Path) -> set[tuple[int, int]]:
-    """Collect each distinct post and question pair from Benchmarker JSONL files."""
-    paths = sorted(source.glob("*.jsonl")) if source.is_dir() else [source]
-    pairs: set[tuple[int, int]] = set()
-    for path in paths:
-        for record in _records(path):
-            for report in record["forecast_reports"]:
-                question = report["question"]
-                pairs.add((int(question["id_of_post"]), int(question["id_of_question"])))
-    return pairs
-
-
-def cache_benchmarker_questions(source: Path, out_dir: Path) -> None:
-    """Cache the current API question for every historical question pair."""
-    for post_id, question_id in sorted(benchmarker_question_ids(source)):
-        cache_benchmarker_question(out_dir, post_id, question_id)
-
-
 def benchmarker_forecast(question: MetaculusQuestion, prediction: Any) -> float | list[float]:
     """Convert a saved prediction into a scalar, ordered ballot, or CDF."""
     if isinstance(question, BinaryQuestion):
@@ -254,35 +220,9 @@ def _benchmarker_ensemble_name(forecasters: list, config: dict[str, Any]) -> str
     return f"{base}_{strategy}" if isinstance(strategy, str) else base
 
 
-def benchmarker_resolution(question: MetaculusQuestion) -> tuple[Resolution | None, str | None]:
-    """Identify supported resolutions, leaving missing or ambiguous outcomes unscored."""
-    raw = question.resolution_string
-    if raw is None:
-        return None, "missing resolution"
-    if isinstance(question, MultipleChoiceQuestion):
-        option = resolve_mc_option(raw, question.options)
-        return (option, None) if option is not None else (None, f"ambiguous resolution: {raw}")
-    resolved = question.typed_resolution
-    if isinstance(question, BinaryQuestion) and isinstance(resolved, bool):
-        return resolved, None
-    if isinstance(question, NumericQuestion) and not isinstance(resolved, bool):
-        if isinstance(resolved, (int, float)):
-            return float(resolved), None
-        if isinstance(resolved, OutOfBoundsResolution):
-            return resolved, None
-    return None, f"ambiguous resolution: {raw}"
-
-
-def benchmarker_manifest_entry(question: MetaculusQuestion) -> ManifestQuestion | None:
-    """Build a manifest entry only when the API supplied a usable resolution."""
-    outcome, reason = benchmarker_resolution(question)
-    if reason is not None:
-        return None
-    assert outcome is not None
+def benchmarker_manifest_entry(question: MetaculusQuestion) -> ManifestQuestion:
     assert question.id_of_question is not None
     assert question.id_of_post is not None
-    parsed = outcome.value if isinstance(outcome, OutOfBoundsResolution) else outcome
-    prepared = prepare_question_for_backtest(question)
     return ManifestQuestion(
         question_id=question.id_of_question,
         post_id=question.id_of_post,
@@ -292,12 +232,12 @@ def benchmarker_manifest_entry(question: MetaculusQuestion) -> ManifestQuestion 
         archive_timestamp=datetime.now(UTC).isoformat(),
         after_release=False,
         n_options=len(question.options) if isinstance(question, MultipleChoiceQuestion) else None,
-        resolution_raw=str(question.resolution_string),
-        resolution_parsed=parsed,
-        api_resolution_string=question.resolution_string,
+        resolution_raw="",
+        resolution_parsed=None,
+        api_resolution_string=None,
         resolution_criteria=question.resolution_criteria or "",
         fine_print=question.fine_print or "",
-        question_json=prepared.to_json(),
+        question_json=question.to_json(),
         research_sha256="",
         research_chars=0,
         production_forecast={},
@@ -305,21 +245,11 @@ def benchmarker_manifest_entry(question: MetaculusQuestion) -> ManifestQuestion 
     )
 
 
-def _cached_question(cache: dict[str, Any]) -> MetaculusQuestion:
-    classes = {
-        "binary": BinaryQuestion,
-        "multiple_choice": MultipleChoiceQuestion,
-        "numeric": NumericQuestion,
-        "discrete": DiscreteQuestion,
-    }
-    return classes[cache["qtype"]].from_json(cache["question"])
-
-
 def convert_benchmarker(source: Path, out_dir: Path) -> dict[str, Any]:
     """Convert historical Benchmarker JSONL files to separate format-2 directories."""
     paths = sorted(source.glob("*.jsonl")) if source.is_dir() else [source]
     out_dir.mkdir(parents=True, exist_ok=True)
-    summary: dict[str, Any] = {"files": {}, "score": "resolution log score; no spot-peer anchor"}
+    summary: dict[str, Any] = {"files": {}, "score": "unavailable: historical forecasts have no resolution"}
     for path in paths:
         try:
             summary["files"][path.name] = _convert_benchmarker_file(path, out_dir)
@@ -379,25 +309,24 @@ def _convert_benchmarker_report(
     report: dict[str, Any], out_dir: Path, model: str
 ) -> tuple[ManifestQuestion | None, CallRow | None, dict[str, Any]]:
     source = report["question"]
-    post_id, question_id = int(source["id_of_post"]), int(source["id_of_question"])
-    question = _cached_question(cache_benchmarker_question(out_dir, post_id, question_id))
+    classes = {
+        "binary": BinaryQuestion,
+        "multiple_choice": MultipleChoiceQuestion,
+        "numeric": NumericQuestion,
+        "discrete": DiscreteQuestion,
+    }
+    question = classes[source["question_type"]].from_json(source)
     entry = benchmarker_manifest_entry(question)
-    if entry is None:
-        _, reason = benchmarker_resolution(question)
-        return None, None, {"post_id": post_id, "question_id": question_id, "reason": reason}
     forecast = benchmarker_forecast(question, report["prediction"])
-    resolution, _ = benchmarker_resolution(question)
-    assert resolution is not None
     row = CallRow(
-        question_id,
+        entry.question_id,
         entry.qtype,
         "benchmarker",
         model,
         0,
-        "scored",
+        "forecast_only",
         "",
         forecast=forecast,
-        score=score_forecast(question, resolution, forecast),
         cost_usd=report.get("price_estimate"),
         reply_text=report.get("explanation"),
     )

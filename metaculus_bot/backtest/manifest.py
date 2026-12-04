@@ -40,7 +40,7 @@ class ManifestQuestion:
     after_release: bool
     n_options: int | None
     resolution_raw: str
-    resolution_parsed: bool | float | str
+    resolution_parsed: bool | float | str | None
     api_resolution_string: str | None
     resolution_criteria: str
     fine_print: str

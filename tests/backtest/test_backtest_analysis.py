@@ -155,14 +155,6 @@ class TestMissingData:
         assert pair["component_pearson"] is None
 
 
-class TestMixedCorrelation:
-    def test_mixed_correlation_averages_questions_including_binary(self) -> None:
-        rows = [row(1, "a", 1, 0.3), row(1, "b", 1, 0.3), row(2, "a", 1, [0.1, 0.9]), row(2, "b", 1, [0.9, 0.1])]
-        pair = correlations(rows)[(("production_prompt", "a"), ("production_prompt", "b"))]
-        assert pair["mixed_questions"] == 2
-        assert pair["mixed_pearson"] == pytest.approx(0.0)
-
-
 class TestCostCoverage:
     def test_cost_is_averaged_over_questions_with_calls(self) -> None:
         path = Path(__file__).parents[1] / "fixtures" / "backtest_legacy" / "cross_pollination_main" / "manifest.json"
@@ -260,3 +252,14 @@ class TestScoredRowValidation:
         meta = {"arms": {"production_prompt": {"draws": 1, "models": {"a": {}}}}}
         with pytest.raises(ValueError, match="score and forecast"):
             analyze([AnalysisRun(path.parent, replace(manifest, questions=[entry]), [invalid], meta)])
+
+
+class TestForecastOnlyCorrelation:
+    def test_forecasts_without_scores_contribute_to_correlations(self) -> None:
+        rows = [row(1, "a", 1, 0.1), row(2, "a", 1, 0.8), row(1, "b", 1, 0.2), row(2, "b", 1, 0.7)]
+        for item in rows:
+            item.status = "forecast_only"
+        pair = correlations(rows)[(("production_prompt", "a"), ("production_prompt", "b"))]
+        assert pair["binary_questions"] == 2
+        assert pair["pearson"] == pytest.approx(1)
+        assert "mixed_pearson" not in pair
