@@ -6,7 +6,12 @@ from unittest.mock import patch
 
 from forecasting_tools import MultipleChoiceQuestion
 
-from metaculus_bot.backtest.legacy import benchmarker_forecast, benchmarker_question_ids, cache_benchmarker_question
+from metaculus_bot.backtest.legacy import (
+    benchmarker_forecast,
+    benchmarker_model_name,
+    benchmarker_question_ids,
+    cache_benchmarker_question,
+)
 from metaculus_bot.backtest.manifest import load_manifest, rebuild_question
 
 
@@ -50,3 +55,14 @@ class TestBenchmarkerForecast:
         ]
         result = benchmarker_forecast(mc, {"predicted_options": list(reversed(options))})
         assert result == [item["probability"] for item in options]
+
+
+class TestBenchmarkerIdentity:
+    def test_default_model_and_ensemble_names(self) -> None:
+        single = {"llms": {"default": {"model": "openrouter/vendor/model-one:free"}}}
+        assert benchmarker_model_name("TemplateForecaster | 1 x 2 | model-one", single) == "model-one"
+        ensemble = {
+            "llms": {"forecasters": [{"model": "vendor/glm-4"}, {"model": "vendor/qwen3-235b"}]},
+            "aggregation_strategy": "mean",
+        }
+        assert benchmarker_model_name("TemplateForecaster | 1 x 2 | unknown", ensemble) == "glm_qwen3_mean"

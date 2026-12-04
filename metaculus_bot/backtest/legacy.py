@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 from collections import defaultdict
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
@@ -186,3 +188,54 @@ def benchmarker_forecast(question: MetaculusQuestion, prediction: Any) -> float 
         distribution = NumericDistribution.model_validate(prediction)
         return [float(point.percentile) for point in distribution.get_cdf()]
     raise TypeError(f"unsupported question class {type(question).__name__}")
+
+
+def benchmarker_model_name(name: str, config: dict[str, Any]) -> str:
+    """Derive the same model label used by the historical benchmark analyzer."""
+    simple_name = name.strip()
+    if simple_name and "|" not in simple_name and " " not in simple_name and len(simple_name.split("-")) <= 3:
+        return simple_name
+    llms = config.get("llms", {})
+    default = llms.get("default") if isinstance(llms, dict) else None
+    if isinstance(default, dict) and "model" in default:
+        return default["model"].split("/")[-1].split(":")[0]
+    forecasters = llms.get("forecasters") if isinstance(llms, dict) else None
+    derived = _benchmarker_forecaster_name(forecasters, config)
+    if derived is not None:
+        return derived
+    parts = name.split(" | ")
+    if len(parts) >= 3:
+        return parts[2]
+    return f"model_{hashlib.sha256(name.encode()).hexdigest()[:12]}"
+
+
+def _benchmarker_forecaster_name(forecasters: Any, config: dict[str, Any]) -> str | None:
+    if not forecasters:
+        return None
+    if len(forecasters) == 1:
+        first = forecasters[0]
+        if isinstance(first, dict):
+            for key in ("original_model", "model"):
+                if key in first:
+                    return first[key].split("/")[-1].split(":")[0]
+        return None
+    return _benchmarker_ensemble_name(forecasters, config)
+
+
+def _benchmarker_ensemble_name(forecasters: list, config: dict[str, Any]) -> str | None:
+    families = (("qwen3", "qwen3"), ("glm", "glm"), ("gpt", "gpt5"), ("claude", "claude"), ("deepseek", "deepseek"))
+    tokens = []
+    for forecaster in forecasters:
+        if not isinstance(forecaster, dict):
+            continue
+        model = forecaster.get("original_model", forecaster.get("model"))
+        if model is not None:
+            short = model.split("/")[-1]
+            tokens.append(next((token for needle, token in families if needle in short), short.split("-")[0]))
+    if not tokens:
+        return None
+    base = "_".join(sorted(set(tokens)))
+    strategy = config.get("aggregation_strategy")
+    if isinstance(strategy, Enum):
+        strategy = strategy.value
+    return f"{base}_{strategy}" if isinstance(strategy, str) else base
