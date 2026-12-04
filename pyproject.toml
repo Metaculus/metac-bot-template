@@ -305,6 +305,7 @@ extend_exclude = [
     "backtests",
     "report",
     "\\.claude",
+    "notebooks",  # marimo results notebooks, run with `uv run --with marimo`
 ]
 
 [tool.deptry.per_rule_ignores]
@@ -331,7 +332,8 @@ DEP002 = ["brotli", "backports-zstd"]
 #     research/agentic/tools.py.
 #   streamlit, plotly <- forecasting-tools. Imported only by the offline trace-review app
 #     (metaculus_bot/trace_review/app.py and its pages); the live bot never loads them.
-DEP003 = ["urllib3", "httpx", "streamlit", "plotly"]
+#   jax <- numpyro. Imported only by the offline model-ability fit (performance_analysis/model_ability.py).
+DEP003 = ["urllib3", "httpx", "streamlit", "plotly", "jax"]
 # DEP004 — dev dependency imported by the shipped package. Neither import is reachable on a
 # live bot run, which installs with `uv sync --no-dev`:
 #   matplotlib. Plotting is optional at both call sites:
@@ -355,9 +357,9 @@ DEP003 = ["urllib3", "httpx", "streamlit", "plotly"]
 #     uv.lock and cannot see the libcurl (8.15.0 in the 0.15.0 wheel) and BoringSSL binaries
 #     VENDORED inside the curl_cffi wheel, and curl upstream is well past that release, so a
 #     libcurl CVE would not be reported by that gate. A curl_cffi bump is how one gets picked up.
-#   arviz, pymc and statsmodels. The type-pooling, paired-comparison and recalibration modules are
-#     offline analysis tools, not part of live bot runs.
-DEP004 = ["matplotlib", "arviz", "pymc", "statsmodels"]
+#   arviz, pymc, numpyro and statsmodels. The type-pooling, paired-comparison, recalibration and
+#     model-ability modules are offline analysis tools, not part of live bot runs.
+DEP004 = ["matplotlib", "arviz", "pymc", "numpyro", "statsmodels"]
 
 # Import-direction contracts. Every contract below was derived from the real graph (grimp).
 # The first five passed as written, with no code change; the scoring one is the exception —

@@ -1,0 +1,347 @@
+"""The model-ability fit: data preparation, the linking graph, summaries, and simulation recovery."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+
+import numpy as np
+import pandas as pd
+import pytest
+from matplotlib import pyplot as plt
+
+from metaculus_bot.performance_analysis import model_ability_plots as plots
+from metaculus_bot.performance_analysis.cohorts import KNOWN_BUG_QIDS
+from metaculus_bot.performance_analysis.model_ability import (
+    COMMON_BINARY_CLAMP,
+    AbilityData,
+    ability_table,
+    all_pairs,
+    binary_score_on_outcome,
+    canonical_model_name,
+    fit_ability,
+    fit_diagnostics,
+    fit_or_load,
+    lineage_pairs,
+    linking_table,
+    pairwise_table,
+    prepare_ability_data,
+    probability_matrix,
+    relabel_with_scores,
+    split_model_by_era,
+    table_or_load,
+    vendor_of,
+    write_outputs,
+)
+from metaculus_bot.performance_analysis.model_ability_checks import (
+    calibration_truth,
+    model_recovery_replications,
+    paired_mean_differences,
+    posterior_predictive_table,
+    prior_predictive_table,
+    recovery_table,
+    simulate_calibration_scores,
+    simulate_model_scores,
+    worst_rows,
+)
+from metaculus_bot.scoring_common import binary_log_score
+
+CHAIN_MODELS = ("gpt-a", "claude-b", "gemini-c", "grok-d", "gpt-e", "claude-f", "gemini-g", "grok-h")
+QUESTIONS_PER_WINDOW = 100
+MEMBERS_PER_WINDOW = 3
+START = datetime(2026, 1, 1, tzinfo=UTC)
+FIT_SETTINGS = {"draws": 2000, "tune": 1000, "chains": 4}
+# Checks that read only plumbing, not the sampler gate, refit with fewer draws to keep the suite quick.
+QUICK_FIT_SETTINGS = {"draws": 500, "tune": 500, "chains": 2}
+
+
+def member_row(key: int, model: str, *, score: float = 10.0, question_type: str = "numeric", **overrides) -> dict:
+    row = {
+        "forecast_key": f"metaculus:{key}",
+        "platform": "metaculus",
+        "question_type": question_type,
+        "model": model,
+        "own_score": score,
+        "prob_on_outcome": None,
+        "question_id": key,
+        "title": f"question {key}",
+        "submitted_at": START + timedelta(days=key),
+        "config_era": "early" if key < 200 else "late",
+    }
+    return row | overrides
+
+
+def chain_rows(models: tuple[str, ...] = CHAIN_MODELS) -> pd.DataFrame:
+    """Overlapping windows of three models each: models at the two ends never meet and link only through chains."""
+    rows = []
+    key = 1
+    for window in range(len(models) - MEMBERS_PER_WINDOW + 1):
+        for _ in range(QUESTIONS_PER_WINDOW):
+            question_type = ("numeric", "multiple_choice", "discrete")[key % 3]
+            rows.extend(member_row(key, model, question_type=question_type) for model in models[window : window + 3])
+            key += 1
+    return pd.DataFrame(rows)
+
+
+@pytest.fixture(scope="module")
+def chain_data() -> AbilityData:
+    return prepare_ability_data(chain_rows())
+
+
+@pytest.fixture(scope="module")
+def true_theta(chain_data: AbilityData) -> np.ndarray:
+    """Abilities in the fit's model order, spread so the chain's end-to-end gap is two dozen points."""
+    by_model: dict[str, float] = dict(zip(CHAIN_MODELS, np.linspace(-12.0, 12.0, len(CHAIN_MODELS)), strict=True))
+    values = np.array([by_model[model] for model in chain_data.models])
+    return values - values.mean()
+
+
+@pytest.fixture(scope="module")
+def recovered(chain_data: AbilityData, true_theta: np.ndarray):
+    rng = np.random.default_rng(7)
+    scores = simulate_model_scores(
+        chain_data,
+        theta=true_theta,
+        sigma_type=np.array([20.0, 25.0, 25.0]),
+        kappa=np.exp(np.linspace(-0.3, 0.3, len(CHAIN_MODELS))),
+        rng=rng,
+    )
+    data = relabel_with_scores(chain_data, scores)
+    return data, fit_ability(data, seed=3, **FIT_SETTINGS)
+
+
+class TestPrepareAbilityData:
+    def test_binary_scores_use_the_common_clamp(self) -> None:
+        rows = chain_rows()
+        binary = pd.DataFrame(
+            [
+                member_row(900, "gpt-a", question_type="binary", prob_on_outcome=0.01, score=-564.4),
+                member_row(900, "claude-b", question_type="binary", prob_on_outcome=0.6, score=26.3),
+            ]
+        )
+        data = prepare_ability_data(pd.concat([rows, binary], ignore_index=True))
+        scores = data.rows.set_index(["forecast_key", "model"])["score"]
+        assert scores[("metaculus:900", "gpt-a")] == pytest.approx(binary_log_score(COMMON_BINARY_CLAMP[0], True))
+        assert scores[("metaculus:900", "claude-b")] == pytest.approx(binary_log_score(0.6, True))
+
+    @pytest.mark.parametrize("probability", [0.02, 0.1, 0.5, 0.93, 0.98])
+    def test_vectorized_binary_score_matches_the_scoring_rule(self, probability: float) -> None:
+        assert binary_score_on_outcome(np.array([probability]))[0] == pytest.approx(binary_log_score(probability, True))
+
+    def test_aliases_merge_one_model_spelled_two_ways(self) -> None:
+        rows = chain_rows(("claude-4.6-opus", "gpt-a", "gemini-c", "grok-d", "claude-opus-4.6", "gpt-e"))
+        data = prepare_ability_data(rows)
+        assert "claude-4.6-opus" not in data.models
+        assert (data.rows["model"] == "claude-opus-4.6").sum() == 3 * QUESTIONS_PER_WINDOW
+
+    def test_alias_collision_on_one_question_raises(self) -> None:
+        rows = chain_rows(("gpt-a", "claude-4.6-opus", "claude-opus-4.6", "gemini-c"))
+        with pytest.raises(ValueError, match="twice on one question"):
+            prepare_ability_data(rows)
+
+    def test_spellings_stay_apart_when_merging_is_off(self) -> None:
+        rows = chain_rows(("claude-4.6-opus", "gpt-a", "gemini-c", "grok-d", "claude-opus-4.6", "gpt-e"))
+        data = prepare_ability_data(rows, merge_slug_spellings=False)
+        assert {"claude-4.6-opus", "claude-opus-4.6"} <= set(data.models)
+
+    @pytest.mark.parametrize(
+        ("raw", "canonical"),
+        [("claude-4.6-opus", "claude-opus-4.6"), ("claude-3.5-sonnet", "claude-sonnet-3.5"), ("gpt-5.1", "gpt-5.1")],
+    )
+    def test_canonical_names_put_the_family_first(self, raw: str, canonical: str) -> None:
+        assert canonical_model_name(raw) == canonical
+
+    def test_exclusion_cohort_questions_are_dropped_by_question_id(self) -> None:
+        bug_qid = int(sorted(KNOWN_BUG_QIDS)[0])
+        extra = pd.DataFrame([member_row(bug_qid, model) for model in ("gpt-a", "claude-b", "gemini-c")])
+        data = prepare_ability_data(pd.concat([chain_rows(), extra], ignore_index=True))
+        assert f"metaculus:{bug_qid}" not in data.question_keys
+        assert data.excluded["exclusion_cohort_rows"] == 3
+
+    def test_sparse_models_and_lone_members_are_dropped_until_stable(self) -> None:
+        sparse = pd.DataFrame([member_row(800 + i, "kimi-sparse") for i in range(3)] + [member_row(800, "gpt-a")])
+        data = prepare_ability_data(pd.concat([chain_rows(), sparse], ignore_index=True))
+        assert "kimi-sparse" not in data.models
+        assert data.sparse_models == {"kimi-sparse": 3}
+        assert data.excluded["single_member_question_rows"] == 1
+        assert data.rows.groupby("forecast_key").size().min() >= 2
+
+    def test_other_platforms_raise(self) -> None:
+        rows = chain_rows().assign(platform="mantic")
+        with pytest.raises(ValueError, match="Metaculus rows only"):
+            prepare_ability_data(rows)
+
+    def test_disconnected_models_raise(self) -> None:
+        island = pd.DataFrame([member_row(5000 + i, model) for i in range(30) for model in ("qwen-x", "kimi-y")])
+        with pytest.raises(ValueError, match="disconnected"):
+            prepare_ability_data(pd.concat([chain_rows(), island], ignore_index=True))
+
+
+class TestLinkingAndLabels:
+    def test_chain_ends_link_through_intermediaries(self, chain_data: AbilityData) -> None:
+        links = {frozenset((row.model_a, row.model_b)): row for row in linking_table(chain_data).itertuples()}
+        neighbours = links[frozenset(("claude-b", "gpt-a"))]
+        far = links[frozenset(("gpt-a", "grok-h"))]
+        assert neighbours.hops == 1
+        assert far.shared_questions == 0
+        assert far.hops == 4
+        assert far.weakest_link_questions == QUESTIONS_PER_WINDOW
+
+    def test_split_by_era_relabels_one_model(self) -> None:
+        split = split_model_by_era(chain_rows(), "gemini-c")
+        assert set(split.loc[split["model"].str.startswith("gemini-c"), "model"]) == {"gemini-c@early", "gemini-c@late"}
+        assert (split["model"] == "gpt-a").sum() == QUESTIONS_PER_WINDOW
+
+    def test_vendor_and_lineage(self) -> None:
+        assert vendor_of("o3") == "OpenAI"
+        assert vendor_of("gemini-3.1-pro-preview@pre_flip") == "Google"
+        assert vendor_of("o3") == "OpenAI"
+        with pytest.raises(ValueError, match="no vendor"):
+            vendor_of("mistral-large")
+        table = pd.DataFrame(
+            {
+                "model": ["gpt-5", "gpt-6", "claude-1", "gpt-5.5"],
+                "vendor": ["OpenAI", "OpenAI", "Anthropic", "OpenAI"],
+                "first_submitted": pd.to_datetime(["2025-01-01", "2026-06-01", "2025-03-01", "2026-01-01"]),
+            }
+        )
+        assert lineage_pairs(table) == [("gpt-5.5", "gpt-5"), ("gpt-6", "gpt-5.5")]
+
+
+class TestSimulationRecovery:
+    def test_sampler_passes_the_strict_gate(self, recovered) -> None:
+        _, inference = recovered
+        assert fit_diagnostics(inference)["passed"]
+
+    def test_abilities_are_recovered_on_a_chained_design(self, recovered, true_theta: np.ndarray) -> None:
+        data, inference = recovered
+        table = recovery_table(data.models, true_theta, inference)
+        assert table["covered"].sum() >= len(CHAIN_MODELS) - 1
+        assert np.corrcoef(table["true_ability"], table["estimate"])[0, 1] > 0.9
+
+    def test_comparisons_along_longer_chains_are_wider(self, recovered) -> None:
+        data, inference = recovered
+        table = pairwise_table(data, inference, [("gpt-a", "claude-b"), ("gpt-a", "grok-h")]).set_index("model_b")
+        hops, spread = table["hops"].to_dict(), table["difference_sd"].to_dict()
+        assert hops["grok-h"] > hops["claude-b"]
+        assert spread["grok-h"] > 1.5 * spread["claude-b"]
+
+    def test_posterior_predictive_is_calibrated_on_model_data(self, recovered) -> None:
+        data, inference = recovered
+        table = posterior_predictive_table(data, inference, np.random.default_rng(1), draws=200)
+        assert set(table["group"]) >= set(data.models) | set(data.types)
+        extreme = ((table["predictive_p"] < 0.01) | (table["predictive_p"] > 0.99)).sum()
+        assert extreme <= 2
+
+    def test_prior_predictive_covers_the_data_scale(self, recovered) -> None:
+        data, _ = recovered
+        table = prior_predictive_table(data, np.random.default_rng(2), draws=200)
+        spread = table[table["statistic"] == "sd of deviation"]
+        assert ((spread["predictive_p"] > 0.0) & (spread["predictive_p"] < 1.0)).all()
+
+    def test_outputs_are_written(self, recovered, tmp_path) -> None:
+        data, inference = recovered
+        summary = write_outputs(data, inference, tmp_path)
+        assert summary["rows"] == len(data.scores)
+        assert json.loads((tmp_path / "summary.json").read_text())["models"] == len(CHAIN_MODELS)
+        pairwise = pd.read_csv(tmp_path / "pairwise.csv")
+        assert len(pairwise) == len(all_pairs(data.models))
+
+
+class TestCalibrationGeneratorRecovery:
+    def test_expected_scores_are_recovered_from_scored_forecasts(self, chain_data: AbilityData) -> None:
+        rng = np.random.default_rng(11)
+        truth = calibration_truth(
+            sharpness=np.linspace(0.6, 1.8, len(CHAIN_MODELS)),
+            noise_sd=np.linspace(0.9, 0.2, len(CHAIN_MODELS)),
+            rng=rng,
+        )
+        data = relabel_with_scores(chain_data, simulate_calibration_scores(chain_data, truth, rng))
+        inference = fit_ability(data, seed=5, **FIT_SETTINGS)
+        table = recovery_table(data.models, truth.ability, inference)
+        assert table["covered"].sum() >= len(CHAIN_MODELS) - 1
+
+
+class TestRawComparisons:
+    def test_paired_means_use_shared_questions_only(self, recovered) -> None:
+        data, _ = recovered
+        table = paired_mean_differences(data, [("gpt-a", "claude-b")], np.random.default_rng(0)).iloc[0]
+        wide = data.rows.pivot(index="forecast_key", columns="model", values="score")
+        shared = (wide["gpt-a"] - wide["claude-b"]).dropna()
+        assert table["shared_questions"] == len(shared) == QUESTIONS_PER_WINDOW
+        assert table["raw_difference"] == pytest.approx(shared.mean())
+        assert table["raw_low_90"] < table["raw_difference"] < table["raw_high_90"]
+
+    def test_models_that_never_met_raise(self, recovered) -> None:
+        data, _ = recovered
+        with pytest.raises(ValueError, match="share no question"):
+            paired_mean_differences(data, [("gpt-a", "grok-h")], np.random.default_rng(0))
+
+    def test_worst_rows_are_the_most_negative_deviations(self, recovered) -> None:
+        data, _ = recovered
+        rows = worst_rows(data, "gpt-a", 3)
+        assert len(rows) == 3
+        assert rows["deviation"].is_monotonic_increasing
+        assert {"title", "prob_on_outcome", "score"} <= set(rows.columns)
+
+    def test_probability_matrix_is_complementary(self, recovered) -> None:
+        data, inference = recovered
+        matrix = probability_matrix(data, inference, ["gpt-a", "grok-h", "gemini-c"])
+        off_diagonal = matrix.to_numpy() + matrix.to_numpy().T
+        np.fill_diagonal(off_diagonal, 1.0)
+        assert np.allclose(off_diagonal, 1.0)
+        assert matrix.to_numpy()[1, 0] > 0.95
+
+    def test_recovery_replicates_refit_the_real_design(self, recovered) -> None:
+        data, inference = recovered
+        table = model_recovery_replications(data, inference, replications=1, seed=0, **QUICK_FIT_SETTINGS)
+        assert len(table) == len(data.models)
+        assert table["covered"].mean() >= 0.75
+        assert {"replicate", "sampler_passed", "max_r_hat"} <= set(table.columns)
+
+
+class TestCachedResults:
+    def test_a_saved_fit_is_loaded_not_refitted(self, recovered, tmp_path) -> None:
+        data, inference = recovered
+        path = tmp_path / "fit.nc"
+        inference.to_netcdf(path)
+        loaded = fit_or_load(data, path)
+        assert np.allclose(loaded.posterior["theta"].values, inference.posterior["theta"].values)
+
+    def test_a_table_is_computed_once(self, tmp_path) -> None:
+        calls = []
+
+        def compute() -> pd.DataFrame:
+            calls.append(1)
+            return pd.DataFrame({"value": [1.0, 2.0]})
+
+        first = table_or_load(tmp_path / "table.parquet", compute)
+        second = table_or_load(tmp_path / "table.parquet", compute)
+        assert len(calls) == 1
+        pd.testing.assert_frame_equal(first, second)
+
+
+class TestPlots:
+    def test_every_figure_renders_from_fit_outputs(self, recovered) -> None:
+        data, inference = recovered
+        table = ability_table(data, inference)
+        pairs = pairwise_table(data, inference, all_pairs(data.models)).assign(label=lambda f: f["model_a"])
+        rng = np.random.default_rng(0)
+        close = pairs[pairs["shared_questions"] > 0]
+        raw = paired_mean_differences(data, list(zip(close["model_a"], close["model_b"], strict=True)), rng)
+        recovery = recovery_table(data.models, np.zeros(len(data.models)), inference).assign(replicate=0)
+        figures = [
+            plots.ability_forest(table, title="ability"),
+            plots.difference_forest(pairs, title="differences"),
+            plots.probability_heatmap(probability_matrix(data, inference, list(data.models[:3])), title="heatmap"),
+            plots.linking_graph(table, linking_table(data), title="graph"),
+            plots.width_versus_link(pairs, title="width"),
+            plots.model_versus_raw(close.merge(raw, on=["model_a", "model_b", "shared_questions"]), title="raw"),
+            plots.recovery_scatter(recovery, title="recovery"),
+            plots.predictive_intervals(
+                posterior_predictive_table(data, inference, rng, draws=20), statistic="mean deviation", title="ppc"
+            ),
+        ]
+        assert all(len(figure.axes) >= 1 for figure in figures)
+        for figure in figures:
+            plt.close(figure)

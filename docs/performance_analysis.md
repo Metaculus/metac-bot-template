@@ -832,8 +832,8 @@ because the response here is a continuous score per model and question rather th
 `make model_ability` reads `backtests/trace_index/` (build it with `make trace_index`) and writes `ability.csv`,
 `pairwise.csv`, `linking.csv` and `summary.json` to `scratch/model_ability/`. It is free and offline. The results
 notebook is `notebooks/model_ability.py` (marimo, not a project dependency):
-`uv run --with marimo marimo edit notebooks/model_ability.py`. Its fits are cached on disk by marimo, so the first run
-takes about half an hour and later runs a few seconds.
+`uv run --with marimo marimo edit notebooks/model_ability.py`. It saves its fits under `scratch/model_ability/fits/`, one
+folder per index build, so the first run on a new build takes about 40 minutes and later runs about two.
 
 **The response is the member's own score, never a peer score.** `own_score` in `members.parquet` is the Metaculus
 baseline log score of the member's declared forecast scored alone (`member_replay.replay_solo_score`). It is
@@ -860,9 +860,9 @@ shows the comparison.
 
 **What is left out.** The exclusion cohorts in `cohorts.py` (known-bug and degraded-run questions), questions with
 fewer than two fitted members, and models with fewer than `MIN_ROWS_PER_MODEL` rows, which are listed as not
-estimable. `MODEL_ALIASES` merges `claude-4.6-opus` into `claude-opus-4.6`, one OpenRouter model under an old and new
-slug; the notebook refits without the merge as a check. The research record classes (artifact, comment backfill, log
-backfill) do not split member scores, which come from the published comment.
+estimable. `canonical_model_name` merges `claude-4.6-opus` into `claude-opus-4.6`, one OpenRouter model under an old
+(version-first) and a new slug; the notebook refits without the merge as a check. The research record classes
+(artifact, comment backfill, log backfill) do not split member scores, which come from the published comment.
 
 **Checks** (`model_ability_checks.py`, run by the notebook): recovery of known abilities simulated from the model on
 the real model-by-question pattern; recovery when binary forecasts with per-model sharpness and noise are simulated and
