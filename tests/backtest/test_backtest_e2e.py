@@ -108,6 +108,13 @@ def test_experiment_end_to_end(
     fixture_run = tmp_path / "fixture"
     convert_legacy_run(fixture / "cross_pollination_main", fixture / "prompt_trim_trimmed", fixture_run)
     fixture_rows = {row_key(row): row for row in load_rows(fixture_run / "calls.jsonl")}
+    fixture_rows.update(
+        {
+            replace(key, arm="trimmed_plus_incident_rules_prompt"): row
+            for key, row in fixture_rows.items()
+            if key.arm == "trimmed_prompt"
+        }
+    )
     models = ["haiku", "deepseek", "glm"] if experiment == "cross_pollination" else ["haiku"]
     run = tmp_path / "sync"
     write_manifest(manifest, run / "manifest.json")
