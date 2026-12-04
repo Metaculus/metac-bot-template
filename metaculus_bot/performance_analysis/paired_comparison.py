@@ -23,9 +23,9 @@ from metaculus_bot.performance_analysis.posterior_summary import (
 Likelihood = Literal["student_t", "normal"]
 EFFECT_PRIOR_SD = 5.0
 OFFSET_SCALE_PRIOR_SD = 5.0
+EVENT_SCALE_PRIOR_SD = 2.5
 NOISE_SCALE_PRIOR_SD = 15.0
-# Paired differences carry a point mass at exactly zero (both arms gave the same forecast). Below nu = 1 the Student-t
-# likelihood of those zeros grows without bound as sigma shrinks, and the sampler collapses onto sigma = 0.
+# Below nu = 1, exact zero differences can collapse the Student-t scale to zero.
 STUDENT_T_NU_FLOOR = 1.0
 FIT_DISAGREEMENT_POINTS = 1.0
 
@@ -143,10 +143,7 @@ def build_model(data: PairedData, *, likelihood: Likelihood, effect_prior_sd: fl
     }
     if data.member_index is not None:
         coords["member_level"] = data.members
-    # An offset enters only where the data replicate it: a question offset needs several rows per question, an
-    # event offset several questions per event, a type offset several types. Without replication the offset and
-    # the residual describe the same variation, and the posterior ridge between them is what produced divergences
-    # and low effective sample sizes in the one-row-per-question prompt-trim fits (2026-12-02).
+    # Unreplicated offsets are indistinguishable from residual variation.
     offset_indices = {
         "group": data.group_index if data.has_multiple_groups else None,
         "cluster": data.cluster_index if data.has_shared_clusters else None,
@@ -164,9 +161,7 @@ def build_model(data: PairedData, *, likelihood: Likelihood, effect_prior_sd: fl
                 continue
             tau = scales[name] if name in scales else pm.HalfNormal(f"tau_{name}", OFFSET_SCALE_PRIOR_SD)
             dimension = f"{name}_level"
-            # Member offsets sum to zero, so the effect is the equal-weight mean over the models actually run. With
-            # two or three members, unconstrained offsets trade off against the effect and the sampler diverged in
-            # the upper tail of tau_member (cross-pollination member fit, 2026-12-02).
+            # Center member offsets so the effect is the equal-weight mean across models.
             standardized = (
                 pm.ZeroSumNormal(f"z_{name}", sigma=1, dims=dimension)
                 if name == "member"
@@ -184,19 +179,24 @@ def build_model(data: PairedData, *, likelihood: Likelihood, effect_prior_sd: fl
 
 
 def _offset_scales(*, include_cluster: bool, include_unit: bool) -> dict[str, Any]:
-    """Event and question scales. With both present, sample their combined scale and the event share of its variance:
-    the two scales trade off against each other (posterior correlation near -0.4 on the 2026-11-26 cross-pollination
-    data), and that ridge kept R-hat above 1.005 on every seed. The combined scale is Rayleigh-like, matching two
-    independent half-normals' root sum of squares, so the implied prior on each scale barely changes."""
+    """Sample event and question scales jointly when both effects are present.
+
+    The combined scale and share describe standardized scales before applying their separate prior widths.
+    """
     if not (include_cluster and include_unit):
         names = [name for name, included in (("cluster", include_cluster), ("unit", include_unit)) if included]
-        return {name: pm.HalfNormal(f"tau_{name}", OFFSET_SCALE_PRIOR_SD) for name in names}
+        return {
+            name: pm.HalfNormal(f"tau_{name}", EVENT_SCALE_PRIOR_SD if name == "cluster" else OFFSET_SCALE_PRIOR_SD)
+            for name in names
+        }
     combined = pm.Deterministic(
         "tau_combined", OFFSET_SCALE_PRIOR_SD * pm.ChiSquared("combined_scale_chi_squared", 2) ** 0.5
     )
-    event_share = pm.Beta("event_variance_share", 1, 1)
+    event_share = pm.Beta("standardized_event_variance_share", 1, 1)
     return {
-        "cluster": pm.Deterministic("tau_cluster", combined * event_share**0.5),
+        "cluster": pm.Deterministic(
+            "tau_cluster", cast(Any, combined) * event_share**0.5 * (EVENT_SCALE_PRIOR_SD / OFFSET_SCALE_PRIOR_SD)
+        ),
         "unit": pm.Deterministic("tau_unit", combined * (1 - event_share) ** 0.5),
     }
 

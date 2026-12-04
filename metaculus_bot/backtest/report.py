@@ -206,13 +206,20 @@ def _bootstrap_ece(
     question_ids = sorted(qid for qid, observations in question_observations.items() if observations)
     if not question_ids:
         return {"interval_90": None, "resamples": resamples, "bootstrap_unit": "question"}
+    counts = np.zeros((len(question_ids), 5))
+    differences = np.zeros((len(question_ids), 5))
+    for index, question_id in enumerate(question_ids):
+        for probability, outcome in question_observations[question_id]:
+            if not 0 <= probability <= 1:
+                raise ValueError(f"calibration probability outside [0, 1]: {probability}")
+            bin_index = min(int(probability * 5), 4)
+            counts[index, bin_index] += 1
+            differences[index, bin_index] += probability - outcome
     generator = np.random.default_rng(seed)
-    estimates = np.empty(resamples, dtype=float)
-    for index in range(resamples):
-        sampled_ids = generator.choice(question_ids, size=len(question_ids), replace=True)
-        sampled = [observation for qid in sampled_ids for observation in question_observations[int(qid)]]
-        ece = _reliability(sampled)["ece"]
-        estimates[index] = float(cast(float, ece))
+    sampled = generator.choice(len(question_ids), size=(resamples, len(question_ids)), replace=True)
+    weights = np.zeros((resamples, len(question_ids)))
+    np.add.at(weights, (np.arange(resamples)[:, None], sampled), 1)
+    estimates = np.abs(weights @ differences).sum(axis=1) / (weights @ counts).sum(axis=1)
     lower, upper = np.quantile(estimates, [0.05, 0.95])
     return {
         "interval_90": [float(lower), float(upper)],

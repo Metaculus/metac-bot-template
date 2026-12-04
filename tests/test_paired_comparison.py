@@ -97,6 +97,25 @@ def test_prior_predictive_differences_are_believable() -> None:
     assert np.mean(np.abs(differences) > 100) < 0.02
 
 
+def test_event_effects_are_more_regularized_than_question_effects() -> None:
+    rows = [
+        PairedScoreRow(f"unit-{index // 2}", f"event-{index // 4}", "binary", index % 2, 0.0) for index in range(40)
+    ]
+    prior = sample_prior(prepare_paired_data(rows), likelihood="normal", draws=2_000, seed=24).prior
+    event_effects = prior["cluster"].values
+    question_effects = prior["unit"].values
+    assert np.mean(event_effects**2) < 0.5 * np.mean(question_effects**2)
+    one_row_per_question = [
+        PairedScoreRow(f"unit-{index}", f"event-{index // 2}", "binary", 0, 0.0) for index in range(20)
+    ]
+    event_only = (
+        sample_prior(prepare_paired_data(one_row_per_question), likelihood="normal", draws=2_000, seed=25)
+        .prior["cluster"]
+        .values
+    )
+    assert np.mean(event_only**2) == pytest.approx(np.mean(event_effects**2), rel=0.2)
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("likelihood", ["student_t", "normal"])
 def test_recovers_a_planted_effect(likelihood: Likelihood) -> None:
@@ -260,8 +279,7 @@ def test_student_t_degrees_of_freedom_never_fall_below_one() -> None:
 
 @pytest.mark.slow
 def test_student_t_fit_converges_when_many_differences_are_exactly_zero() -> None:
-    # Paired differences are exactly zero whenever both arms give the same forecast; in the 2026-11-26 cross-pollination
-    # run 36 of 116 were, and an unbounded nu let the Student-t scale collapse onto that point mass.
+    # Many identical forecasts previously collapsed the Student-t scale toward zero.
     generator = np.random.default_rng(11)
     values = [0.0 if generator.random() < 0.35 else float(generator.standard_t(1.5) * 6.0) for _ in range(116)]
     rows = [
