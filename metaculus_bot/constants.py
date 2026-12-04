@@ -195,7 +195,6 @@ load_environment()  # early, so ASKNEWS_* values are read correctly at import ti
 
 DEFAULT_MAX_CONCURRENT_RESEARCH: int = 6  # conservative for AskNews; adjust after observing rate limits
 
-BENCHMARK_BATCH_SIZE: int = 4  # modest, to balance concurrency against provider rate limits
 
 # Standalone section caps for explicit `trim_section` callers; published comments use COMMENT_CHAR_LIMIT once.
 FORECASTS_SECTION_CHAR_LIMIT: int = 89_999
@@ -684,23 +683,6 @@ CRUX_SOFT_DEADLINE: int = 180
 
 # Matches the summarizer's litellm per-request timeout. Receipt: docs/constants.md "SUMMARIZER_WALL_TIMEOUT".
 SUMMARIZER_WALL_TIMEOUT: int = 300
-
-# --- Benchmark driver tuning ---
-HEARTBEAT_INTERVAL: int = 60
-FETCH_RETRY_BACKOFFS: list[int] = [5, 15]
-TYPE_MIX: tuple[float, float, float] = (0.5, 0.25, 0.25)  # (binary, numeric, multiple_choice)
-FETCH_PACING_SECONDS: int = 2
-
-# =============================================================================
-# BACKTEST SETTINGS
-# =============================================================================
-BACKTEST_DEFAULT_RESOLVED_AFTER: str = "2025-12-01"
-BACKTEST_DEFAULT_TOURNAMENT: str = "fall-aib-2025"
-BACKTEST_DEFAULT_MIN_FORECASTERS: int = 40
-BACKTEST_OVERFETCH_RATIO: int = 3
-# Saturated backtest-only screen, cheapest capable tier. luna->GPT-6 luna 2026-09-22.
-# Receipt: docs/constants.md "LEAKAGE_DETECTOR_MODEL".
-LEAKAGE_DETECTOR_MODEL: str = "openrouter/openai/gpt-6-luna"
 
 # --- Per-type stacking gates ---
 

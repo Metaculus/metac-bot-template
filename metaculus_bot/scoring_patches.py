@@ -7,9 +7,8 @@ for numeric and multiple choice questions that currently have NotImplementedErro
 NOTE: Metaculus removed the ``aggregations`` field from their list API, so
 ``community_prediction_at_access_time`` and all community-prediction-based
 baseline scoring (``expected_baseline_score``) is broken for newly-fetched questions.
-This module is used by ``community_benchmark.py`` AND the active
-``backtest.py`` / ``analyze_correlations.py`` scoring paths.
-Prefer ``backtest.py`` + ``metaculus_bot/backtest/scoring.py`` which score against
+This module supports the retained ``analyze_correlations.py`` scoring path.
+The shared backtest scoring functions score against
 actual question resolutions.
 
 Scope: the monkey-patch installers and the baseline-score math. The parsing layer that
@@ -39,7 +38,7 @@ from metaculus_bot.scoring_extraction import (
 )
 
 # Re-exported for callers that have always imported them from this module path
-# (``community_benchmark``, ``analyze_correlations``, ``ensemble_simulator``, the test
+# (``analyze_correlations``, ``ensemble_simulator``, the test
 # suite). The parsing itself now lives in ``scoring_extraction`` and the three
 # ``*_scoring_path_stats`` accessors in ``scoring_diagnostics``.
 __all__ = [

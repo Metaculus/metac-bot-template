@@ -937,7 +937,7 @@ class TestStackingBenchmarkConfiguration:
         from main import TemplateForecaster as BenchmarkForecaster
         from metaculus_bot.aggregation_strategies import AggregationStrategy
 
-        # Test configuration similar to what's used in community_benchmark.py
+        # Exercise stacking with this representative configuration
         test_llm = GeneralLlm(model="test-model", temperature=0.0)
 
         # Simulate base models and stacking model configuration

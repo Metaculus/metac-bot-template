@@ -1,7 +1,7 @@
 """Shared datetime helpers.
 
 Kept minimal: the single UTC-normalization helper below is used by
-``close_margin``, ``prompts``, and ``backtest.question_prep`` — hoisted here so
+``close_margin`` and ``prompts`` — hoisted here so
 the naive-vs-aware handling lives in one place rather than being duplicated.
 """
 

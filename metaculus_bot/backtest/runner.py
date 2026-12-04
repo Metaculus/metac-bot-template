@@ -417,6 +417,7 @@ class _ExperimentRunner:
                 row.reply_text or "",
                 self.parsers[row.model],
                 model_name=self.models[row.model].slug,
+                resolve_discrete_vote=self.options.experiment.ensemble_method == "production",
             )
         except ValueExtractionError as exc:
             row.status, row.error = "extraction_failed", str(exc)
@@ -425,6 +426,7 @@ class _ExperimentRunner:
         except ValueError as exc:
             row.status, row.error = "build_failed", str(exc)
         else:
+            row.discrete_vote = scored.discrete_vote
             row.status, row.score = "scored", scored.score
             row.forecast = scored.cdf if scored.cdf is not None else scored.forecast
             row.stated_percentiles, row.rung, row.block_present = (

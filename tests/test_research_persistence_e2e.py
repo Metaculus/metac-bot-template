@@ -2,21 +2,18 @@
 
 Tests the full flow across all components:
   Write path: ResearchPersistenceWriter.record() → .flush() → JSONL on disk
-  Read path: _load_research_from_archive(dir, questions) → dict[int, str] cache
   Backfill: parse_research_blocks(log_text, run_id) → list[dict] records
   Download/merge: deduplicate_records() + build_archive() → archive structure
 """
 
 import json
 import subprocess
-import types
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
 import pytest
 
-from backtest import _load_research_from_archive
 from metaculus_bot.research.persistence import ResearchPersistenceWriter
 from scripts.backfill_research_from_logs import existing_records, parse_research_blocks
 from scripts.download_research import build_archive, deduplicate_records, download_research_artifacts
@@ -77,16 +74,6 @@ forecast_job\tRun forecasts\t2026-05-22T14:05:00.0000003Z ## Web Research (Googl
 forecast_job\tRun forecasts\t2026-05-22T14:05:00.0000004Z Expert surveys show wide disagreement on timelines.
 forecast_job\tRun forecasts\t2026-05-22T14:10:00.0000000Z 2026-05-22 14:10:00,000 - metaculus_bot.research.orchestrator - INFO - Starting forecaster fan-out
 """
-
-
-def _make_question(qid: int, post_id: int | None = None) -> types.SimpleNamespace:
-    """Create a minimal mock question with id_of_question (+ optional id_of_post).
-
-    ``post_id`` defaults to ``qid`` (the non-divergent single-question-post case); pass a
-    different value to simulate the post-id != question-id divergence (post 38880 wraps
-    question 38195), which the archive reader must tolerate.
-    """
-    return types.SimpleNamespace(id_of_question=qid, id_of_post=post_id if post_id is not None else qid)
 
 
 class TestWritePathE2E:
@@ -231,180 +218,6 @@ class TestWritePathE2E:
         assert qids == [43613, 50001, 38880]
         assert records[0]["gap_fill_used"] is True
         assert records[1]["gap_fill_used"] is False
-
-
-class TestReadPathE2E:
-    """Test _load_research_from_archive reads archive dir into a research_cache dict."""
-
-    def test_loads_multiple_questions_from_archive(self, tmp_path: Path) -> None:
-        latest_dir = tmp_path / "latest"
-        latest_dir.mkdir()
-
-        # Write archive JSON files
-        record_1 = {
-            "schema_version": 1,
-            "qid": 43613,
-            "research_text": "## News Articles (AskNews)\nClimate summit reached agreement.",
-            "providers_used": ["asknews", "native_search"],
-            "timestamp": "2026-05-22T14:00:00Z",
-        }
-        record_2 = {
-            "schema_version": 1,
-            "qid": 50001,
-            "research_text": "## Web Research (Native Search)\nAI progress report.",
-            "providers_used": ["native_search"],
-            "timestamp": "2026-05-22T15:00:00Z",
-        }
-
-        (latest_dir / "43613.json").write_text(json.dumps(record_1))
-        (latest_dir / "50001.json").write_text(json.dumps(record_2))
-
-        questions = [_make_question(43613), _make_question(50001)]
-        cache = _load_research_from_archive(str(latest_dir), questions)
-
-        assert cache == {
-            43613: "## News Articles (AskNews)\nClimate summit reached agreement.",
-            50001: "## Web Research (Native Search)\nAI progress report.",
-        }
-
-    def test_partial_coverage_missing_questions_excluded(self, tmp_path: Path) -> None:
-        latest_dir = tmp_path / "latest"
-        latest_dir.mkdir()
-
-        record = {"qid": 43613, "research_text": "Some research"}
-        (latest_dir / "43613.json").write_text(json.dumps(record))
-
-        questions = [_make_question(43613), _make_question(99999)]
-        cache = _load_research_from_archive(str(latest_dir), questions)
-
-        assert 43613 in cache
-        assert 99999 not in cache
-        assert cache[43613] == "Some research"
-
-    def test_missing_dir_returns_empty_dict(self, tmp_path: Path) -> None:
-        nonexistent = str(tmp_path / "does_not_exist")
-        questions = [_make_question(12345)]
-        cache = _load_research_from_archive(nonexistent, questions)
-        assert cache == {}
-
-    def test_divergent_question_found_via_question_id_file(self, tmp_path: Path) -> None:
-        # Live persistence + comment-backfill key the archive file on the QUESTION id.
-        # For the divergent 38880/38195 question, the reader must find latest/38195.json
-        # (question id) and cache it under the question id (the key the orchestrator reads back).
-        latest_dir = tmp_path / "latest"
-        latest_dir.mkdir()
-        (latest_dir / "38195.json").write_text(json.dumps({"qid": 38195, "research_text": "R for 38195"}))
-
-        cache = _load_research_from_archive(str(latest_dir), [_make_question(38195, post_id=38880)])
-        assert cache == {38195: "R for 38195"}
-
-    def test_divergent_question_found_via_post_id_file(self, tmp_path: Path) -> None:
-        # backfill_research_from_logs keys the archive file on the POST id (parsed from
-        # the page URL). For the same divergent question the reader must fall back to
-        # latest/38880.json (post id) and STILL cache under the question id (38195) so
-        # the orchestrator's id_of_question lookup hits. A question-id-only reader would
-        # miss this record entirely.
-        latest_dir = tmp_path / "latest"
-        latest_dir.mkdir()
-        (latest_dir / "38880.json").write_text(json.dumps({"qid": 38880, "research_text": "R via post id"}))
-
-        cache = _load_research_from_archive(str(latest_dir), [_make_question(38195, post_id=38880)])
-        assert cache == {38195: "R via post id"}
-
-    def test_question_id_file_wins_over_post_id_file(self, tmp_path: Path) -> None:
-        # When both files exist (question-id record from live capture + post-id record
-        # from log backfill), the question-id file is preferred (lookup_order tries it
-        # first), matching the dominant writer and keeping one cache entry per question.
-        latest_dir = tmp_path / "latest"
-        latest_dir.mkdir()
-        (latest_dir / "38195.json").write_text(json.dumps({"research_text": "question-id record"}))
-        (latest_dir / "38880.json").write_text(json.dumps({"research_text": "post-id record"}))
-
-        cache = _load_research_from_archive(str(latest_dir), [_make_question(38195, post_id=38880)])
-        assert cache == {38195: "question-id record"}
-
-    def test_foreign_record_behind_post_id_filename_rejected(self, tmp_path: Path) -> None:
-        # The filename keyspace mixes both id spaces: question A's post id (38880) can name
-        # a file that actually holds question B's record (B's question_id == 38880, written
-        # by live persistence). Trusting the filename would silently replay B's research as
-        # A's — the reader must check the record's self-declared identity and leave A uncached.
-        latest_dir = tmp_path / "latest"
-        latest_dir.mkdir()
-        foreign_record = {
-            "qid": 38880,
-            "page_url": "https://www.metaculus.com/questions/40123/question-b/",
-            "research_text": "question B's research",
-        }
-        (latest_dir / "38880.json").write_text(json.dumps(foreign_record))
-
-        cache = _load_research_from_archive(str(latest_dir), [_make_question(38195, post_id=38880)])
-        assert cache == {}
-
-    def test_genuine_log_backfill_record_behind_post_id_filename_accepted(self, tmp_path: Path) -> None:
-        # Regression guard for the fallback's purpose: a real log-backfill record for OUR
-        # divergent question (page_url embeds our post id) must still load.
-        latest_dir = tmp_path / "latest"
-        latest_dir.mkdir()
-        record = {
-            "qid": 38880,
-            "page_url": "https://www.metaculus.com/questions/38880/our-question/",
-            "research_text": "R via post id",
-        }
-        (latest_dir / "38880.json").write_text(json.dumps(record))
-
-        cache = _load_research_from_archive(str(latest_dir), [_make_question(38195, post_id=38880)])
-        assert cache == {38195: "R via post id"}
-
-    def test_schema_v2_record_with_mismatching_post_id_rejected(self, tmp_path: Path) -> None:
-        # Schema-v2 live records carry an explicit post_id field; a contradicting one is
-        # authoritative even when the page_url happens to embed our id.
-        latest_dir = tmp_path / "latest"
-        latest_dir.mkdir()
-        record = {
-            "schema_version": 2,
-            "qid": 38880,
-            "post_id": 40123,
-            "page_url": "https://www.metaculus.com/questions/38880/",
-            "research_text": "foreign v2 record",
-        }
-        (latest_dir / "38880.json").write_text(json.dumps(record))
-
-        cache = _load_research_from_archive(str(latest_dir), [_make_question(38195, post_id=38880)])
-        assert cache == {}
-
-    def test_rejected_first_rung_falls_through_to_next(self, tmp_path: Path) -> None:
-        # A foreign record behind the question-id filename must not shadow a genuine
-        # post-id record: rejection continues down lookup_order instead of breaking.
-        latest_dir = tmp_path / "latest"
-        latest_dir.mkdir()
-        foreign = {"page_url": "https://www.metaculus.com/questions/40123/", "research_text": "foreign"}
-        genuine = {"page_url": "https://www.metaculus.com/questions/38880/", "research_text": "genuine"}
-        (latest_dir / "38195.json").write_text(json.dumps(foreign))
-        (latest_dir / "38880.json").write_text(json.dumps(genuine))
-
-        cache = _load_research_from_archive(str(latest_dir), [_make_question(38195, post_id=38880)])
-        assert cache == {38195: "genuine"}
-
-    def test_legacy_record_without_identity_fields_accepted(self, tmp_path: Path) -> None:
-        # Records with no post_id and no parseable page_url can't be validated — they
-        # pass, preserving the pre-validator behavior for legacy archive data.
-        latest_dir = tmp_path / "latest"
-        latest_dir.mkdir()
-        (latest_dir / "38195.json").write_text(json.dumps({"research_text": "legacy record"}))
-
-        cache = _load_research_from_archive(str(latest_dir), [_make_question(38195, post_id=38880)])
-        assert cache == {38195: "legacy record"}
-
-    def test_empty_research_text_still_loaded(self, tmp_path: Path) -> None:
-        latest_dir = tmp_path / "latest"
-        latest_dir.mkdir()
-
-        record = {"qid": 77777, "research_text": ""}
-        (latest_dir / "77777.json").write_text(json.dumps(record))
-
-        questions = [_make_question(77777)]
-        cache = _load_research_from_archive(str(latest_dir), questions)
-        assert cache[77777] == ""
 
 
 class TestBackfillE2E:
@@ -968,14 +781,9 @@ class TestFullRoundTrip:
         assert (archive_dir / "latest" / "38880.json").exists()
         assert (archive_dir / "manifest.json").exists()
 
-        # --- Step 4: Load archive for backtest ---
-        questions = [_make_question(qid) for qid in [43613, 50001, 38880]]
-        cache = _load_research_from_archive(str(archive_dir / "latest"), questions)
-
-        assert len(cache) == 3
-        assert cache[43613] == "## News Articles (AskNews)\nClimate research for 43613."
-        assert cache[50001] == "## Web Research (Native Search)\nAI research for 50001."
-        assert cache[38880] == "## Web Research (Google Search via Gemini)\nDiffusion research for 38880."
+        for question in questions_data:
+            archive = json.loads((archive_dir / "latest" / f"{question['qid']}.json").read_text())
+            assert archive["research_text"] == question["research_text"]
 
     def test_round_trip_preserves_long_multiline_research(self, tmp_path: Path) -> None:
         """Verify that the full realistic research text survives the entire pipeline."""
@@ -1003,7 +811,5 @@ class TestFullRoundTrip:
         archive_dir = tmp_path / "archive"
         build_archive(records, archive_dir)
 
-        questions = [_make_question(43613)]
-        cache = _load_research_from_archive(str(archive_dir / "latest"), questions)
-
-        assert cache[43613] == REALISTIC_RESEARCH_TEXT
+        archive = json.loads((archive_dir / "latest" / "43613.json").read_text())
+        assert archive["research_text"] == REALISTIC_RESEARCH_TEXT

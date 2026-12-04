@@ -1,4 +1,4 @@
-"""Pinned model specifications for the cross-pollination experiment."""
+"""Backtest model specifications and the production roster adapter."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from metaculus_bot.constants import (
     CROSS_POLLINATION_BENCH_HAIKU_MODEL,
     CROSS_POLLINATION_BENCH_SONNET_MODEL,
 )
+from metaculus_bot.llm_configs import FORECASTER_BACKTEST_ROUTES, FORECASTER_LLMS, _forecaster_display_name
 
 KeyRoute = Literal["shared", "personal"]
 
@@ -111,11 +112,27 @@ ALL_BENCH_MODELS: tuple[BacktestModel, ...] = (*BENCH_MODELS, SONNET_BENCH_MODEL
 REASONING: dict[str, str] = {"effort": "medium"}
 
 
+def production_roster_models() -> tuple[BacktestModel, ...]:
+    models = []
+    for llm in FORECASTER_LLMS:
+        slug = llm.model.removeprefix("openrouter/")
+        models.append(
+            BacktestModel(
+                label=_forecaster_display_name(llm),
+                slug=slug,
+                reasoning=llm.litellm_kwargs["reasoning"],
+                max_tokens=llm.litellm_kwargs["max_tokens"],
+                **FORECASTER_BACKTEST_ROUTES[slug],
+            )
+        )
+    return tuple(models)
+
+
 def model_by_label(label: str) -> BacktestModel:
-    for model in ALL_BENCH_MODELS:
+    for model in (*ALL_BENCH_MODELS, *production_roster_models()):
         if model.label == label:
             return model
-    raise ValueError(f"unknown cross-pollination model label {label!r}")
+    raise ValueError(f"unknown backtest model label {label!r}")
 
 
 CHEAP_MODELS = BENCH_MODELS

@@ -164,6 +164,63 @@ FORECASTER_LLMS: list[GeneralLlm] = [
 ]
 
 
+# OpenRouter model catalog and endpoint listings read keylessly on 2026-12-03; prices are USD per million tokens.
+FORECASTER_BACKTEST_ROUTES = {
+    "openai/gpt-6.1-sol": {
+        "provider_only": "openai",
+        "upstream_provider": "OpenAI",
+        "key_route": "shared",
+        "input_usd_per_m": 2.0,
+        "output_usd_per_m": 10.0,
+        "cache_read_usd_per_m": 0.1,
+        "cache_write_usd_per_m": 2.5,
+        "batch_input_usd_per_m": 1.0,
+        "batch_output_usd_per_m": 5.0,
+        "batch_cache_read_usd_per_m": 0.05,
+        "batch_cache_write_usd_per_m": 1.25,
+    },
+    "anthropic/claude-opus-5.5": {
+        "provider_only": "anthropic",
+        "upstream_provider": "Anthropic",
+        "key_route": "shared",
+        "input_usd_per_m": 4.0,
+        "output_usd_per_m": 20.0,
+        "cache_read_usd_per_m": 0.2,
+        "cache_write_usd_per_m": 5.0,
+        "batch_input_usd_per_m": 2.0,
+        "batch_output_usd_per_m": 10.0,
+        "batch_cache_read_usd_per_m": 0.1,
+        "batch_cache_write_usd_per_m": 2.5,
+    },
+    "anthropic/claude-fable-5.2": {
+        "provider_only": "anthropic",
+        "upstream_provider": "Anthropic",
+        "key_route": "shared",
+        "input_usd_per_m": 8.0,
+        "output_usd_per_m": 40.0,
+        "cache_read_usd_per_m": 0.2,
+        "cache_write_usd_per_m": 10.0,
+        "batch_input_usd_per_m": 4.0,
+        "batch_output_usd_per_m": 20.0,
+        "batch_cache_read_usd_per_m": 0.1,
+        "batch_cache_write_usd_per_m": 5.0,
+    },
+    "google/gemini-4-argon": {
+        "provider_only": "google-ai-studio",
+        "upstream_provider": "Google AI Studio",
+        "key_route": "personal",
+        "input_usd_per_m": 4.0,
+        "output_usd_per_m": 20.0,
+        "cache_read_usd_per_m": 0.2,
+        "cache_write_usd_per_m": 0.375,
+        "batch_input_usd_per_m": 2.0,
+        "batch_output_usd_per_m": 10.0,
+        "batch_cache_read_usd_per_m": 0.1,
+        "batch_cache_write_usd_per_m": 0.375,
+    },
+}
+
+
 def _forecaster_display_name(llm: GeneralLlm) -> str:
     """Short label for a forecaster (e.g. 'claude-opus-5.5') — strips the 'openrouter/<provider>/' prefix.
 

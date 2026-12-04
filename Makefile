@@ -1,4 +1,4 @@
-.PHONY: install lock test test_verbose all lint lint_imports deps format typecheck typecheck_ty cov audit run benchmark precommit precommit_all precommit_install analyze_correlations analyze_correlations_latest backtest_smoke_test backtest_small backtest_medium backtest_large test_e2e test_live test_fast check_credits sync_research sync_telemetry sync_raw_research sync_all resync_from_store backfill_research download_research download_run_logs download_raw_research backfill_comments score_ghosts close_margin_watch supply_probe supply_probe_mantic probe_slugs verify_pull cost_report dispatch_watch cronjob_dispatch_setup backtest_with_cache run_mantic run_mantic_one backtest probe_resolver probe_forecaster_timing replay_ladder artifacts_link artifacts_check artifacts_migrate trace_index review aggregation_replay
+.PHONY: install lock test test_verbose all lint lint_imports deps format typecheck typecheck_ty cov audit run precommit precommit_all precommit_install analyze_correlations analyze_correlations_latest test_e2e test_live test_fast check_credits sync_research sync_telemetry sync_raw_research sync_all resync_from_store backfill_research download_research download_run_logs download_raw_research backfill_comments score_ghosts close_margin_watch supply_probe supply_probe_mantic probe_slugs verify_pull cost_report dispatch_watch cronjob_dispatch_setup run_mantic run_mantic_one backtest probe_resolver probe_forecaster_timing replay_ladder artifacts_link artifacts_check artifacts_migrate trace_index review aggregation_replay
 
 # Stream logs live from recipes; avoid per-target buffering
 MAKEFLAGS += --output-sync=none
@@ -113,36 +113,6 @@ run_mantic_one:
 	$(if $(POST),,$(error run_mantic_one needs POST=<post id>[,<post id>...], e.g. make run_mantic_one POST=650))
 	DONATED_OPENROUTER_KEY_ENABLED=false $(call RUN_UNBUFFERED,main.py --mode mantic --only-posts $(POST))
 
-# DEPRECATED: Community benchmark baseline scoring is broken because Metaculus removed
-# the aggregations field from their list API. Use backtest_* targets instead.
-# These targets still work for fetching/running questions, but expected_baseline_score is unreliable.
-benchmark_run_smoke_test_binary:
-	@echo "WARNING: community benchmark is deprecated — baseline scoring is broken. Prefer 'make backtest_smoke_test'."
-	$(call RUN_UNBUFFERED,community_benchmark.py --mode run --num-questions 1)
-
-benchmark_run_smoke_test:
-	@echo "WARNING: community benchmark is deprecated — baseline scoring is broken. Prefer 'make backtest_smoke_test'."
-	$(call RUN_UNBUFFERED,community_benchmark.py --mode custom --num-questions 4 --mixed)
-
-benchmark_run_binary_only:
-	@echo "WARNING: community benchmark is deprecated — baseline scoring is broken. Prefer 'make backtest_small'."
-	$(call RUN_UNBUFFERED,community_benchmark.py --mode run --num-questions 30)
-
-benchmark_run_small:
-	@echo "WARNING: community benchmark is deprecated — baseline scoring is broken. Prefer 'make backtest_small'."
-	$(call RUN_UNBUFFERED,community_benchmark.py --mode custom --num-questions 12 --mixed)
-
-benchmark_run_medium:
-	@echo "WARNING: community benchmark is deprecated — baseline scoring is broken. Prefer 'make backtest_medium'."
-	$(call RUN_UNBUFFERED,community_benchmark.py --mode custom --num-questions 32 --mixed)
-
-benchmark_run_large:
-	@echo "WARNING: community benchmark is deprecated — baseline scoring is broken. Prefer 'make backtest_large'."
-	$(call RUN_UNBUFFERED,community_benchmark.py --mode custom --num-questions 100 --mixed)
-
-benchmark_display:
-	$(call RUN_UNBUFFERED,community_benchmark.py --mode display)
-
 analyze_correlations:
 	$(call RUN_UNBUFFERED,analyze_correlations.py $(if $(FILE),$(FILE),benchmarks/))
 
@@ -151,18 +121,6 @@ analyze_correlations_latest:
 
 analyze_correlations_latest_excluding:
 	$(call RUN_UNBUFFERED,analyze_correlations.py $$(ls -t benchmarks/benchmarks_*.jsonl | head -1) --exclude-models grok-4 gemini-2.5-pro)
-
-backtest_smoke_test:
-	$(call RUN_UNBUFFERED,backtest.py --num-questions 4)
-
-backtest_small:
-	$(call RUN_UNBUFFERED,backtest.py --num-questions 12)
-
-backtest_medium:
-	$(call RUN_UNBUFFERED,backtest.py --num-questions 32)
-
-backtest_large:
-	$(call RUN_UNBUFFERED,backtest.py --num-questions 100)
 
 test_e2e:
 	$(call RUN_UNBUFFERED,-m pytest -m e2e -v --tb=short)
@@ -176,6 +134,11 @@ test_fast:
 # Free, offline replay over local collector-format performance records.
 aggregation_replay:
 	uv run python -m metaculus_bot.performance_analysis.aggregation_replay $(ARGS)
+
+# Free, offline: every member on one ability scale (docs/performance_analysis.md "Model ability on one scale").
+.PHONY: model_ability
+model_ability:
+	uv run python -m metaculus_bot.performance_analysis.model_ability $(ARGS)
 
 # --- Research persistence (backtest replay) ---
 
@@ -420,10 +383,6 @@ download_research:
 # Backfill from Metaculus bot comments (historical, covers full tournament).
 backfill_comments:
 	uv run python scripts/backfill_research_from_comments.py $(ARGS)
-
-# Run backtest using cached (non-leaky) research from the archive.
-backtest_with_cache:
-	$(call RUN_UNBUFFERED,backtest.py --num-questions 20 --research-dir backtests/research_archive/latest $(ARGS))
 
 # Check OpenRouter key balances. Pass ARGS="--key donated" or ARGS="--key personal"
 # to limit which key is queried (default: both).

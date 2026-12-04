@@ -1,5 +1,5 @@
 """Pinning tests for ``metaculus_bot.scoring_patches`` — the community-baseline
-scoring formulas that ``backtest.py`` / ``analyze_correlations.py`` depend on.
+scoring formulas that ``analyze_correlations.py`` depend on.
 
 Seam: on stock forecasting-tools 0.2.54, ``MultipleChoiceReport`` and
 ``NumericReport`` inherit an ``expected_baseline_score`` that only ever raises

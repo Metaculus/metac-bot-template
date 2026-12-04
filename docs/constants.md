@@ -250,11 +250,6 @@ Per-run concurrency ceiling for the parallel research providers. This is separat
 process-wide rate and concurrency limits, which are configured deliberately conservatively and
 adjusted after observing rate limits.
 
-### BENCHMARK_BATCH_SIZE
-
-Default batch size for benchmarking runs, kept modest to balance concurrency against provider rate
-limits.
-
 ### FORECASTS_SECTION_CHAR_LIMIT, RESEARCH_SECTION_CHAR_LIMIT, SUMMARY_SECTION_CHAR_LIMIT, COMMENT_CHAR_LIMIT
 
 The three section constants constrain explicit standalone calls to
@@ -1606,21 +1601,6 @@ and wrapped in the broad elapsed-gated retry, which previously had no wall guard
 summarizer's litellm per-request timeout (`UTILITY_MODEL_CONFIG` in `llm_configs.py`) so the per-attempt cap
 aligns with the underlying request budget. On breach the summarizer soft-fails to the raw AskNews articles rather
 than hanging the question.
-
-## Benchmark driver tuning
-
-### TYPE_MIX
-
-The distribution mix over question types, ordered as (binary, numeric, multiple_choice).
-
-## BACKTEST SETTINGS
-
-### LEAKAGE_DETECTOR_MODEL
-
-A mechanical leakage screen over research text, backtest-only. The task is saturated, so luna is the cheapest
-capable tier: mini to luna on 2026-08-03; luna -> GPT-6 luna on 2026-09-22. Same day, the detector's `max_tokens=500`
-cap was removed and its effort raised to `high` (briefly `max` the same day): this backtest-only screen is not time-sensitive, and a max_tokens
-cap crashes calls for no good reason since reasoning tokens count against it (see `metaculus_bot/backtest/leakage.py`).
 
 ## Per-type stacking gates
 

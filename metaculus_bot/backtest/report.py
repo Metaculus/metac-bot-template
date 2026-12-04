@@ -16,7 +16,7 @@ import numpy as np
 from forecasting_tools import MultipleChoiceQuestion, NumericQuestion
 from forecasting_tools.data_models.questions import OutOfBoundsResolution
 
-from metaculus_bot.backtest.ensemble import mean_forecast, median_forecast, score_forecast
+from metaculus_bot.backtest.ensemble import mean_forecast, median_forecast, production_forecast, score_forecast
 from metaculus_bot.backtest.manifest import (
     Manifest,
     ManifestQuestion,
@@ -31,6 +31,7 @@ from metaculus_bot.constants import (
     BACKTEST_REPORT_ENSEMBLE_MISSING_STATUS,
     BACKTEST_REPORT_MAX_INLINE_LIST,
 )
+from metaculus_bot.llm_configs import PARSER_LLM
 from metaculus_bot.performance_analysis.paired_comparison import PairedScoreRow, compare_paired
 from metaculus_bot.scoring_common import baseline_to_peer_factor, brier_score, resolution_to_bucket_index
 
@@ -1080,13 +1081,51 @@ def _markdown_table(headers: Sequence[str], rows: Sequence[Sequence[Any]]) -> li
 
 def render_markdown(results: dict[str, Any], analysis: dict[str, Any] | None = None) -> str:
     if results.get("level_report"):
-        return (
-            "# Single-arm level report\n\n"
-            + "\n".join(
-                f"- {model}: {block['mean_peer_points']} peer points; {len(block['excluded'])} excluded"
-                for model, block in results["by_model"].items()
-            )
-            + "\n"
+        rows = [
+            [
+                model,
+                block["n"],
+                block["mean_peer_points"],
+                block["published_peer_points"],
+                block["mean_difference"],
+                len(block["excluded"]),
+            ]
+            for model, block in results["by_model"].items()
+        ]
+        release_rows = []
+        for model, block in results["by_model"].items():
+            for label, after_release in (("Before release", False), ("After release", True)):
+                values = [item for item in block["questions"] if item["after_release"] == after_release]
+                difference = (
+                    statistics.fmean(item["peer_points"] - item["published_peer_points"] for item in values)
+                    if values
+                    else None
+                )
+                release_rows.append([model, label, len(values), difference])
+        return "\n".join(
+            [
+                "# Single-arm level report",
+                "",
+                "Levels use the published forecast as the spot-peer reference.",
+                "",
+                *_markdown_table(
+                    ["Model", "Questions", "Mean peer points", "Published peer points", "Difference", "Excluded"], rows
+                ),
+                "",
+                "## After-release sensitivity",
+                "",
+                *_markdown_table(["Model", "Period", "Questions", "Mean difference"], release_rows),
+                "",
+                "## Fidelity limits",
+                "",
+                "Research is archived rather than rerun, including the prediction-market and resolution-source text.",
+                "Deadlines, retries and key fallback are not replayed; outright call failures can reduce the ensemble.",
+                "Batch calls are pinned to one provider. Date questions and Mantic per-bin elicitation are excluded.",
+                "Stacking is disabled. One replay draw is compared with one published draw from that day's models and prompt.",
+                "Models may know later outcomes; the leak cutoff and after-release split are sensitivity checks, not proof.",
+                "Batch and sync equivalence is assumed. The comment and publish path is not exercised; make test_e2e covers it with mocked models.",
+                "",
+            ]
         )
     lines = [
         "# Backtest report",
@@ -1406,7 +1445,14 @@ def _selected_runs(inputs: ReportInputs) -> list[RunData]:
 
 def _level_results(inputs: ReportInputs, runs: list[RunData]) -> dict[str, Any]:
     entries = {entry.question_id: entry for run in runs for entry in run.manifest.questions}
-    rows = [row for run in runs for row in run.rows if row.arm == inputs.reference_arm and row.model in inputs.models]
+    rows = [
+        row
+        for run in runs
+        for row in run.rows
+        if row.arm == inputs.reference_arm
+        and row.model in inputs.models
+        and (inputs.ensemble_method != "production" or row.draw == 1)
+    ]
     selected = first_rows(rows, inputs.models)
     by_model: dict[str, Any] = {}
     for model, by_question in selected.items():
@@ -1424,13 +1470,79 @@ def _level_results(inputs: ReportInputs, runs: list[RunData]) -> dict[str, Any]:
             level = entry.production_spot_peer_score + baseline_to_peer_factor(
                 entry.qtype, n_options=entry.n_options
             ) * (score - published)
-            levels.append({"question_id": question_id, "qtype": entry.qtype, "peer_points": level})
+            levels.append(
+                {
+                    "question_id": question_id,
+                    "qtype": entry.qtype,
+                    "peer_points": level,
+                    "published_peer_points": entry.production_spot_peer_score,
+                    "after_release": entry.after_release,
+                }
+            )
         by_model[model] = {
             "questions": levels,
             "excluded": excluded,
             "n": len(levels),
             "mean_peer_points": statistics.fmean(item["peer_points"] for item in levels) if levels else None,
+            "published_peer_points": statistics.fmean(item["published_peer_points"] for item in levels)
+            if levels
+            else None,
+            "mean_difference": statistics.fmean(item["peer_points"] - item["published_peer_points"] for item in levels)
+            if levels
+            else None,
         }
+    if inputs.ensemble_method != "production":
+        return {"models": list(inputs.models), "by_model": by_model, "level_report": True}
+    ensemble_levels = []
+    excluded = []
+    for question_id, entry in entries.items():
+        members = [
+            row
+            for model in inputs.models
+            for row in selected.get(model, {}).get(question_id, {}).values()
+            if _scored(row)
+        ]
+        if entry.production_spot_peer_score is None or not members:
+            excluded.append(question_id)
+            continue
+        question = rebuild_question(entry)
+        resolution = bench_resolution(entry, question)
+        forecast = production_forecast(
+            question,
+            [cast(float | list[float], row.forecast) for row in members],
+            [row.discrete_vote for row in members],
+            parser_llm=PARSER_LLM,
+        )
+        published = score_published(entry.production_forecast, question, resolution)
+        score = score_forecast(question, resolution, forecast)
+        level = entry.production_spot_peer_score + baseline_to_peer_factor(entry.qtype, n_options=entry.n_options) * (
+            score - published
+        )
+        ensemble_levels.append(
+            {
+                "question_id": question_id,
+                "qtype": entry.qtype,
+                "peer_points": level,
+                "published_peer_points": entry.production_spot_peer_score,
+                "after_release": entry.after_release,
+            }
+        )
+    by_model["production ensemble"] = {
+        "questions": ensemble_levels,
+        "excluded": excluded,
+        "n": len(ensemble_levels),
+        "published_peer_points": statistics.fmean(item["published_peer_points"] for item in ensemble_levels)
+        if ensemble_levels
+        else None,
+        "mean_difference": statistics.fmean(
+            item["peer_points"] - item["published_peer_points"] for item in ensemble_levels
+        )
+        if ensemble_levels
+        else None,
+        "mean_peer_points": statistics.fmean(item["peer_points"] for item in ensemble_levels)
+        if ensemble_levels
+        else None,
+    }
     return {"models": list(inputs.models), "by_model": by_model, "level_report": True}
 
 

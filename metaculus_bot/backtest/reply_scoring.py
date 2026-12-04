@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,9 @@ from metaculus_bot.forecaster_runners import (
     binary_prediction_from_reply,
     mc_prediction_from_reply,
     numeric_prediction_from_reply,
+)
+from metaculus_bot.forecaster_runners import (
+    resolve_discrete_vote as extract_discrete_vote,
 )
 from metaculus_bot.member_forecast import option_vector
 from metaculus_bot.scoring_common import binary_log_score, mc_log_score, numeric_log_score
@@ -41,6 +45,25 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
         return [json.loads(line) for line in handle if line.strip()]
 
 
+def _canonical_option(value: str) -> Decimal | str:
+    stripped = value.strip()
+    try:
+        number = Decimal(stripped)
+    except InvalidOperation:
+        return stripped
+    return number if number.is_finite() else stripped
+
+
+def resolve_mc_option(resolution: str, options: Sequence[str]) -> str | None:
+    if resolution in options:
+        return resolution
+    canonical = _canonical_option(resolution)
+    matches = [option for option in options if _canonical_option(option) == canonical]
+    if len(matches) > 1:
+        raise ValueError(f"multiple options match resolution {resolution!r}")
+    return matches[0] if matches else None
+
+
 def typed_resolution(pair: dict[str, Any], question: MetaculusQuestion) -> Resolution:
     """Convert the parsed dataset resolution to the representation used by production scoring."""
     parsed = pair["resolution_parsed"]
@@ -50,9 +73,12 @@ def typed_resolution(pair: dict[str, Any], question: MetaculusQuestion) -> Resol
             raise ValueError(f"binary question {question_id} resolution is {parsed!r}, not a bool")
         return parsed
     if isinstance(question, MultipleChoiceQuestion):
-        if parsed not in question.options:
+        if not isinstance(parsed, str):
+            raise ValueError(f"question {question_id} has non-string multiple-choice resolution {parsed!r}")
+        option = resolve_mc_option(parsed, question.options)
+        if option is None:
             raise ValueError(f"question {question_id} resolved {parsed!r}, not one of {question.options}")
-        return str(parsed)
+        return option
     if isinstance(parsed, bool) or not isinstance(parsed, (int, float, str)):
         raise ValueError(f"numeric question {question_id} resolution is {parsed!r}")
     if isinstance(parsed, str):
@@ -65,7 +91,7 @@ def resolution_label(resolution: Resolution) -> str:
 
 
 def _resolution_float(question: NumericQuestion, resolution: float | OutOfBoundsResolution) -> float:
-    """An out-of-bounds resolution lands one unit past the bound, as ``backtest.scoring`` places it."""
+    """An out-of-bounds resolution lands one unit past the bound, on the scoring axis."""
     if resolution is OutOfBoundsResolution.ABOVE_UPPER_BOUND:
         return question.upper_bound + 1.0
     if resolution is OutOfBoundsResolution.BELOW_LOWER_BOUND:
@@ -122,6 +148,7 @@ class Scored:
     block_present: bool
     cdf: list[float] | None = None
     stated_percentiles: list[list[float]] | None = None
+    discrete_vote: bool | None = None
 
 
 async def _score_binary_reply(
@@ -146,9 +173,15 @@ async def _score_numeric_reply(
     parser_llm: GeneralLlm,
     *,
     model_name: str,
+    resolve_discrete_vote: bool,
 ) -> Scored:
     """The ``forecast`` recorded is the distribution's own declaration: the sanitized percentiles on the
     201-point grid, the value-axis CDF on a coarser one (``numeric.pipeline._build_discrete_distribution``)."""
+    vote = (
+        await extract_discrete_vote(text, parser_llm, model_name=model_name, qid=question.id_of_question)
+        if resolve_discrete_vote
+        else None
+    )
     result = await numeric_prediction_from_reply(question, text, parser_llm, model_name=model_name)
     cdf = [float(point.percentile) for point in result.prediction.get_cdf()]
     declared = [[float(p.percentile), float(p.value)] for p in result.prediction.declared_percentiles]
@@ -160,11 +193,18 @@ async def _score_numeric_reply(
         result.block_present,
         cdf,
         stated_percentiles,
+        vote,
     )
 
 
 async def score_reply(
-    question: MetaculusQuestion, resolution: Resolution, text: str, parser_llm: GeneralLlm, *, model_name: str
+    question: MetaculusQuestion,
+    resolution: Resolution,
+    text: str,
+    parser_llm: GeneralLlm,
+    *,
+    model_name: str,
+    resolve_discrete_vote: bool = False,
 ) -> Scored:
     """Run the extraction ladder on the reply and score the value it recovers, the production way per type.
 
@@ -180,4 +220,6 @@ async def score_reply(
         return await _score_mc_reply(question, resolution, text, parser_llm, model_name=model_name)
     assert isinstance(question, NumericQuestion)
     assert not isinstance(resolution, (bool, str))
-    return await _score_numeric_reply(question, resolution, text, parser_llm, model_name=model_name)
+    return await _score_numeric_reply(
+        question, resolution, text, parser_llm, model_name=model_name, resolve_discrete_vote=resolve_discrete_vote
+    )

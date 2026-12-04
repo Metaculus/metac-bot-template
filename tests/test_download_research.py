@@ -200,7 +200,7 @@ class TestLogBackfillNeverDisplacesAQuestionKeyedRecord:
 
     def test_a_log_backfill_record_still_wins_when_it_is_the_only_one(self, tmp_path: Path) -> None:
         # Last place is not exclusion: 8 of the 11 are the sole record for their key, and
-        # the post-id lookup rung in backtest.py is how a question reaches them.
+        # archive records retain the post id for downstream consumers.
         build_archive([_log_backfill(43613, "26176160830")], tmp_path)
 
         latest = _latest(tmp_path, qid=43613)

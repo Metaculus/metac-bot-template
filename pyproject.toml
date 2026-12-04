@@ -23,8 +23,7 @@ dependencies = [
     "scipy>=1.12.0",
     "pandas>=2.2.3",
     "pydantic>=2.9.2,<3.0.0",
-    "tqdm>=4.66", # imported at top level in backtest.py / community_benchmark.py
-    "typeguard>=4.5", # imported at top level in backtest.py / community_benchmark.py / scoring_patches.py
+    "typeguard>=4.5", # used by scoring_patches.py
     "trafilatura>=2.1.0",
     "defusedxml>=0.7.1",
     "json-repair>=0.61.1",
@@ -54,7 +53,6 @@ dev = [
     "ipykernel>=6.29.5",
     "pandas-stubs>=3.0.3.260530",
     "scipy-stubs>=1.17.1.5",
-    "types-tqdm>=4.68.0.20260608",
     "types-requests>=2.33.0.20260518",
     "hypothesis>=6.156.1",
     "statsmodels>=0.14.6",
@@ -217,8 +215,6 @@ max-nested-blocks = 4
 # CLI entry points print by design.
 "scripts/**" = ["T201"]
 "analyze_correlations.py" = ["T201"]
-"backtest.py" = ["T201"]
-"community_benchmark.py" = ["T201"]
 "main.py" = ["T201"]
 "metaculus_bot/check_openrouter_credits.py" = ["T201"]
 "metaculus_bot/performance_analysis/cli.py" = ["T201"]
@@ -232,7 +228,7 @@ max-nested-blocks = 4
 
 [tool.pytest.ini_options]
 # pythonpath=["."] replaces the legacy PYTHONPATH=. env hack so tests can import
-# repo-root modules (backtest, community_benchmark, analyze_correlations) and the
+# repo-root module analyze_correlations and the
 # scripts package once metaculus_bot is installed editable.
 pythonpath = ["."]
 testpaths = ["tests"]
@@ -270,8 +266,6 @@ include = [
     "tests",
     "scripts",
     "main.py",
-    "backtest.py",
-    "community_benchmark.py",
     "analyze_correlations.py",
 ]
 exclude = [
@@ -442,7 +436,6 @@ source_modules = [
 forbidden_modules = [
     "metaculus_bot.ensemble_analysis",
     "metaculus_bot.backtest",
-    "metaculus_bot.benchmark",
     "metaculus_bot.trace_review",
 ]
 
@@ -483,7 +476,6 @@ forbidden_modules = [
     "metaculus_bot.performance_analysis",
     "metaculus_bot.ensemble_analysis",
     "metaculus_bot.backtest",
-    "metaculus_bot.benchmark",
 ]
 
 # The scoring split cut through shared mutable state: scoring_patches imports the parsers in

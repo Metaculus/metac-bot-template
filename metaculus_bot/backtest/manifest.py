@@ -15,7 +15,7 @@ from forecasting_tools import BinaryQuestion, MetaculusApi, MultipleChoiceQuesti
 from forecasting_tools.data_models.questions import DiscreteQuestion, MetaculusQuestion, QuestionState
 
 from metaculus_bot.backtest.prompting import prompt_clock
-from metaculus_bot.backtest.reply_scoring import Resolution, typed_resolution
+from metaculus_bot.backtest.reply_scoring import Resolution, resolve_mc_option, typed_resolution
 from metaculus_bot.constants import PLATFORM_METACULUS
 from metaculus_bot.performance_analysis.id_mapping import record_platform
 from metaculus_bot.prompts import forecasting_window_at
@@ -193,7 +193,7 @@ def _usable_resolution(row: Mapping[str, Any]) -> bool:
         return isinstance(parsed, bool)
     if qtype == "multiple_choice":
         options = row.get("options")
-        return isinstance(parsed, str) and isinstance(options, list) and parsed in options
+        return isinstance(parsed, str) and isinstance(options, list) and resolve_mc_option(parsed, options) is not None
     if qtype in {"numeric", "discrete"}:
         return (isinstance(parsed, (int, float)) and not isinstance(parsed, bool)) or parsed in {
             "below_lower_bound",
