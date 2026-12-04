@@ -116,7 +116,8 @@ Each has cost real work at least once. The group's pointer carries the reasoning
 
 - Model ids live only in `llm_configs.py` and `constants.py`; `tests/test_model_name_locations.py` pins the files.
 - Never state the roster from memory; "latest per vendor" resolves only from a live model-list read.
-- A roster or pipeline-behaviour change is a config-era boundary: one merge, before the season's first question.
+- A roster or pipeline-behaviour change is a config-era boundary: one merge, labelled in `eras.py`. It ships when
+  ready, mid-season included: performance comes first, and measurability is a means to it.
 - Never restate `STANDARD_PERCENTILES`, its count or its label; derive from `numeric/config.py`.
 - Constants go in `constants.py`, or `numeric/config.py` when grid-scoped, never inline in a function.
 - Only `OAI_ANTH_OPENROUTER_KEY` is shared; every other key, `GOOGLE_API_KEY` included, is personal.
