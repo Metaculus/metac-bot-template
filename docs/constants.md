@@ -1187,88 +1187,10 @@ budget, as `_READ_DOCUMENT_HTTP_TIMEOUT_MS` in `research/agentic/tool_backends.p
 lives. That call runs under `asyncio.to_thread`, so its outer `wait_for` cannot cancel it and the retry has
 to fit inside today's budget rather than beside it.
 
-## Second-pass gap-fill
+## Agentic gap-fill
 
-After first-pass research completes, a cheap analyzer identifies up to `GAP_FILL_MAX_GAPS` factual gaps and
-each is resolved by a parallel OpenAI native web search, see `GAP_FILL_RESOLVER_MODEL` below. The whole pass
-fails soft: the forecast proceeds with first-pass research alone if any stage errors out.
-
-### GAP_FILL_ANALYZER_MODEL
-
-Non-grounded gap-listing. It reads the first-pass research and emits a JSON list of up to
-`GAP_FILL_MAX_GAPS` factual gaps under the tight `GAP_FILL_ANALYZER_WALL_TIMEOUT` cap, which soft-fails
-silently on breach, so low effort is the latency-safe choice: the task is decomposition rather than deep
-judgment. Grounded search resolution still uses google-genai directly via `gemini_search_provider`, because
-that path needs the search index. Changed 2026-09-22, terra to `gpt-6-sol`: GPT-6 shipped with no Terra
-successor, so every Terra role moved to Sol 6 at the same (low) effort.
-Updated 2026-09-29 to `gpt-6.1-sol`, retaining low effort and the existing budgets.
-Kept on `gpt-6.1-sol` on 2026-10-27 when the gap resolver and the v2 driver moved to `gpt-6.1-terra`. On a two-question trial Terra's output in this role was thinner than Sol's (3 gaps listed on both questions where Sol filled the cap of 4), and the role is cheap enough (about $0.03 per question on Sol) that the saving did not justify the loss.
-
-### GAP_FILL_MAX_GAPS
-
-Lowered from 5 to 4 on 2026-07-20. The transcript vibe-analysis (Fable) found no positional value cliff, so a
-fixed cutoff is safe now that the analyzer prompt ranks gaps by decision-relevance: see
-`gap_fill_analyzer_prompt`, where the fourth slot holds the least valuable of the kept gaps rather than a
-random one. Three was still judged unsafe, but the fifth gap is empirically a completeness stretch, since only
-about 27% of 221 archived bundles rendered a fifth gap and the observed fifth gaps were confirmatory, so 5 to
-4 is near-zero risk. Do not go below 4.
-
-Since 2026-09-09 the cap applies to the gaps that survive the grade triage (`research/targeted.py`
-`triage_gaps`, `docs/research.md` "v1 triage"), not to the analyzer's raw list, so a gap dropped as
-future-dated, already answered by the first pass, or a restatement never displaces a kept one. The analyzer
-is still asked for at most this many, so the cap binds only when it over-lists; a survivor past it is counted
-as `dropped_over_cap` on the `GAP_FILL_V1_TRIAGE` marker. The 2026-09-09 cost pass confirmed the "do not go
-below 4" rule from the other side: a positional cap of 2 would have dropped the useful gap on 4 of 6 traced
-questions, which is why the lean-out is by grade rather than by count.
-
-### GAP_FILL_ANALYZER_TIMEOUT
-
-The analyzer call is non-grounded, with no Google Search, and should return quickly. A tight timeout prevents
-a single hung analyzer request from holding a research concurrency slot for the full grounded-search budget.
-
-### GAP_FILL_ANALYZER_WALL_TIMEOUT
-
-A wall-clock backstop for the analyzer call, with slight headroom over `GAP_FILL_ANALYZER_TIMEOUT` so the
-cleaner per-request error from litellm fires first when possible (auth failure, model-not-found and the like).
-Same pattern as `NATIVE_SEARCH_WALL_TIMEOUT` against `NATIVE_SEARCH_TIMEOUT`. Without the headroom,
-`asyncio.wait_for` and the litellm request timeout fire at the exact same second and we lose the descriptive
-error message.
-
-### GAP_FILL_MIN_RESEARCH_CHARS
-
-Skip gap-fill when the first-pass research blob has fewer than this many non-whitespace characters, which
-likely means all providers soft-failed and gap-fill would just hallucinate gaps or burn quota.
-
-### GAP_FILL_RESOLVER_MODEL, GAP_FILL_RESOLVER_REASONING_EFFORT
-
-On 2026-06-25 the per-gap resolver migrated off direct-Google grounded Gemini (google-genai on the personal
-`GOOGLE_API_KEY`) to OpenAI native web search via OpenRouter, which bills the Metaculus-donated key. The
-resolver fanned out up to `GAP_FILL_MAX_GAPS` parallel grounded calls per question, a per-gap cost multiplier
-on the personal Google bill and the dominant unwanted spend. The single first-pass grounded Gemini call stays
-on google-genai: the operator is fine paying for one call per question, and it uses `url_context`, which
-OpenRouter cannot replicate. There is no `openrouter/` prefix on the model id here because
-`build_native_search_llm` adds it.
-
-This is agentic single-gap web research whose source-trust judgment lands directly in every forecaster prompt.
-The workers run in parallel under `NATIVE_SEARCH_WALL_TIMEOUT`, so latency is the slowest call rather than the
-sum, and effort stays low.
-
-Changed from sol to terra on 2026-07-20. Terra was preferred or within noise against sol across all three
-2026-07 blind role audits at roughly 40 to 50% lower cost, and these searches are about 44% of research spend
-(17 calls in the 2026-07-19 run), the single biggest research line item, so the cost cut is the dominant
-consideration. The 2026-07-09 bench had sol-low matching terra-low coverage 24 of 25; the blind audits plus the
-cost weight flip it. Changed again 2026-09-22, terra to `gpt-6-sol`: GPT-6 shipped with no Terra successor, so
-every Terra role moved to Sol 6 at the same (low) effort.
-Updated 2026-09-29 to `gpt-6.1-sol`, retaining low effort and the existing budgets.
-Changed 2026-10-27 to `gpt-6.1-terra` once GPT-6.1 shipped a Terra tier, at half Sol's price ($1/$5 against $2/$10 per million tokens), retaining low effort and the existing budgets. A Sol-against-Terra probe on question 46032 found the same facts on all four gaps at 48% of the cost and half the wall time.
-
-## Agentic gap-fill v2 (bounded research loop)
-
-Second-generation gap-fill: a bounded agentic loop in `metaculus_bot/research/agentic/` that dry-runs the
-panel's own forecasting template to identify fill, verify and resolution targets, then pursues them with
-search, fetch and read tools. It runs concurrently with v1 during the overlap window, when both flags are on,
-and soft-fails to `""` like v1. See `scratch_docs_and_planning/agentic_gap_fill_v2_plan.md` and
-`docs/agentic_gap_fill.md`.
+The bounded loop in `metaculus_bot/research/agentic/` researches the briefing and its
+driver continues to forecast. See `docs/agentic_gap_fill.md` for tools and fallbacks.
 
 ### GAP_FILL_IMAGE_MAX_SOURCE_PIXELS, GAP_FILL_IMAGE_MAX_EDGE, GAP_FILL_IMAGE_MAX_PIXELS, GAP_FILL_IMAGE_MAX_BYTES
 
@@ -1298,17 +1220,8 @@ space before truncating the tool body and clips the line to the space actually a
 
 ### GAP_FILL_V2_DRIVER_MODEL, GAP_FILL_V2_DRIVER_EFFORT
 
-The default is Opus 5.5 at medium effort. `GAP_FILL_V2_REVERT_TO_TERRA=true` selects the named Terra fallback configuration: low effort, 30 tool calls and a 540-second deadline.
-
-Driver model and effort picked by the blind five-arm replay eval on 2026-07-17,
-`scratch/driver_replay_2026-07-17/blind_judge_report.md`: terra-low ranked first (fetch-verified grounding,
-best source mix, 30 s wall, $0.36 per question), terra-medium second; sol-low burned budget on near-duplicate
-searches and came fifth; sonnet-5 cited unfetched URLs, which is disqualifying for a researcher. All candidates
-were openai or anthropic, so the loop's litellm binding routes via the donated OpenRouter key. Changed
-2026-09-22, terra to `gpt-6-sol`: GPT-6 shipped with no Terra successor, so every Terra role moved to Sol 6 at
-the same (low) effort default.
-Updated 2026-09-29 to `gpt-6.1-sol`, retaining low effort and the existing budgets.
-Changed 2026-10-27 to `gpt-6.1-terra` once GPT-6.1 shipped a Terra tier, at half Sol's price ($1/$5 against $2/$10 per million tokens), retaining low effort and the existing budgets. A two-question research-only run found its findings as complete as Sol's or more so, every claim with a quoted excerpt.
+The default driver is Opus 5.5 at medium effort. `GAP_FILL_V2_REVERT_TO_TERRA` selects
+the Terra low-effort fallback configuration. See `docs/roster_history.md` for the rationale.
 
 ### GAP_FILL_V2_READER_MODEL
 
@@ -1341,14 +1254,11 @@ decision-relevant gaps instead of stopping early.
 
 ### GAP_FILL_V2_WALL_DEADLINE
 
-A hard wall for the whole loop, inside v1's worst-case envelope (`GAP_FILL_ANALYZER_WALL_TIMEOUT` then the
-resolver wave under `NATIVE_SEARCH_WALL_TIMEOUT`), so running v2 concurrently with v1 adds no research-phase
-wall-clock. The loop is anytime: hitting the deadline emits banked findings, never `""`.
+The loop wall is bounded further by the remaining per-question research budget.
 
 ### GAP_FILL_V2_CONCLUDE_THRESHOLD
 
-With fewer than this many seconds remaining, the harness rejects every tool except conclude, forcing the loop to
-wrap up inside the wall deadline.
+The remaining-time threshold forces conclusion; the tool list stays stable for caching.
 
 ### GAP_FILL_V2_MIN_CONTENT_CHARS
 
@@ -1357,10 +1267,8 @@ JS-wall heuristic, consumed by `tools.py`.
 
 ### GAP_FILL_V2_MAX_GAPS
 
-The maximum ranked gaps the driver's `set_research_plan` tool may register (W1). An independent knob from v1's
-`GAP_FILL_MAX_GAPS`: v2 gaps are cheap, since there is no dedicated per-gap search call and the driver works one
-shared tool budget, but a focused work-list still beats a sprawling one. The gap list is ranked by
-decision-relevance, so the cap drops the least forecast-moving gaps.
+The maximum ranked gaps registered by `set_research_plan`. The cap drops the least
+forecast-relevant gaps.
 
 ## Financial Data Provider
 

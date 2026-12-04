@@ -17,8 +17,8 @@ run, surface the exact command and rough cost, then stop.
 
 | Ask before running | Cost |
 |---|---|
-| `make run` / `python main.py` in any live mode (`test_questions`, `tournament`, `metaculus_cup`, `minibench`, `mantic`) | credits AND publishes |
-| `make run_mantic`, `make run_mantic_one POST=<id>` (`--mode mantic`, `--only-posts`) | ~$3/question, publishes to Mantic Crucible, PERSONAL keys only: needs `DONATED_OPENROUTER_KEY_ENABLED=false`, fails shut without it |
+| `make run` / `python main.py` in any live mode (`test_questions`, `tournament`, `metaculus_cup`, `minibench`, `mantic`) | estimated ~$3/question on Metaculus, ~$1.50 on Mantic, pending probes; spends credits AND publishes |
+| `make run_mantic`, `make run_mantic_one POST=<id>` (`--mode mantic`, `--only-posts`) | estimated ~$1.50/question pending probes, publishes to Mantic Crucible, PERSONAL keys only: needs `DONATED_OPENROUTER_KEY_ENABLED=false`, fails shut without it |
 | `make backtest ARGS="run --run-dir <dir> --experiment <name> --budget-usd <X> --i-accept-spend"` | forecaster calls on archived research plus salvage-parser calls; no publish; refuses without both flags; the budget caps this one invocation; `--batch-api` costs about half the sync rate and a submitted batch cannot be cancelled; the free `plan` subcommand prints the estimate to quote |
 | `make test_live` | the only suite leaving the network; a `:free` slug, so cents, but real calls needing a key |
 | `make probe_forecaster_timing ARGS="--qid <id> --model <name> --i-accept-spend"` | one forecaster call; roughly $0.10 Argon or $0.50 Fable |
@@ -59,8 +59,8 @@ A fork of the Metaculus starter template on the `forecasting-tools` framework. P
 several providers in parallel, runs a small ensemble of frontier LLMs for independent forecasts, combines them, and
 publishes the result as a comment. `--mode mantic` runs the same pipeline against Mantic's Crucible competition, a
 Metaculus fork with the same API shape, through a swapped platform client. Aggregation defaults to
-`CONDITIONAL_STACKING`, but **stacking is disabled in production, so prod publishes the MEDIAN of the raw forecasts for
-binary and multiple choice, and the pointwise MEAN of the members' CDFs for numeric, discrete and date questions.**
+`CONDITIONAL_STACKING`, but **stacking is disabled in production, so prod publishes the mean of member forecasts
+for every question type**, including the pointwise mean of CDFs for numeric, discrete and date questions.
 
 `main.py` is a shim re-exporting `TemplateForecaster` and invoking the CLI. Inside `metaculus_bot/`: the per-question
 pipeline is `forecaster.py` and `cli.py`, research `research/`, numeric math `numeric/`, aggregation and publish
@@ -80,15 +80,16 @@ New outbound fetches go through the existing transports, never a hand-rolled cli
 Per question, in `forecaster.py:_research_and_make_predictions`. Stage by stage: `docs/architecture.md`.
 
 0. **Time budget** from close time, before any spend: it can skip the question, take a fast path dropping the slow
-   optional providers and both gap-fill passes, or cancel stragglers. Logs `TIME_BUDGET`.
-1. **Research**: one primary provider by priority, the env-gated add-ons in parallel, then two gap-fill passes.
-2. **Forecaster fan-out** under `FORECASTER_SOFT_DEADLINE`, values read out of a fenced STRUCTURED FORECAST block by the
+   optional providers and the agentic research loop, or cancel stragglers. Logs `TIME_BUDGET`.
+1. **Research**: one primary provider by priority and env-gated add-ons in parallel, then an Opus agentic loop.
+2. **Forecaster fan-out**: Opus continues its research conversation; Astra and Sol read the bundle and loop transcript.
+   Under `FORECASTER_SOFT_DEADLINE`, values are read out of a fenced STRUCTURED FORECAST block by the
    extraction ladder. A Mantic question on an enumerable grid (`elicit_per_bin`) is elicited PER BIN instead and
    bypasses the sanitizing, PCHIP repair and unit-mismatch guard.
 3. **Min-forecasters guard** (`MIN_FORECASTERS_TO_PUBLISH`): at a floor of 1 a lone survivor publishes and routing
    short-circuits before spread, which needs two predictions. Logs `FORECASTERS_SURVIVED`.
-4. **Aggregation**, with the spread gates off in prod: MEDIAN for binary and multiple choice, the pointwise MEAN of the
-   members' CDFs (their equal-weight mixture) for numeric, discrete and date, on both platforms; Mantic's open tails are
+4. **Aggregation**, with the spread gates off in prod: mean for binary and multiple choice, the pointwise mean of the
+   members' CDFs for numeric, discrete and date, on both platforms; Mantic's open tails are
    then lifted toward 5%. `NUMERIC_AGGREGATE ... method=` records the rule.
 5. **Publish behind a close-time gate** (`publish_gate.py`): a question past its window is skipped entirely, prediction
    and comment together, and the skip is alertable.

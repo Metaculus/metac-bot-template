@@ -859,19 +859,10 @@ is the only authoritative copy.
 
 ### Gap-fill
 
-| Flag | Code default | Prod value | What it gates |
-|---|---|---|---|
-| `GAP_FILL_ENABLED` | off | `true` | v1 gap-fill: analyzer finds up to `GAP_FILL_MAX_GAPS` factual gaps, parallel native searches resolve each |
-| `GAP_FILL_V2_ENABLED` | off | `true` | v2 agentic research loop (`research/agentic/`); runs concurrently with v1 during the overlap window |
-
-Both gap-fill passes run in prod as of 2026-07-21 (v2 was authored 2026-07-17 but reached
-`main` in merge `b4e9df0`; era analysis keys on the latter). Each soft-fails to an empty
-string on any error, and both are suppressed under `is_benchmarking=True`. v2's
-driver model and reasoning effort come from `GAP_FILL_V2_DRIVER_MODEL` /
-`GAP_FILL_V2_DRIVER_EFFORT`; its wall deadline is `GAP_FILL_V2_WALL_DEADLINE` and
-its tool-call budget is `GAP_FILL_V2_MAX_TOOL_CALLS`. Every `GAP_FILL_V2_*`
-setting is defined in `constants.py`, which is the only place their values are
-worth reading; `docs/agentic_gap_fill.md` has the full env-var table.
+`GAP_FILL_V2_ENABLED` enables the agentic loop in production. It runs after first-pass
+research and is suppressed under `is_benchmarking=True`. The driver, effort, wall and
+tool-call budget are configured in `constants.py`; `GAP_FILL_V2_REVERT_TO_TERRA` selects
+the Terra fallback configuration. See `docs/agentic_gap_fill.md` for the loop and fallbacks.
 
 ### Stacking
 
@@ -882,8 +873,8 @@ worth reading; `docs/agentic_gap_fill.md` has the full env-var table.
 | `NUMERIC_STACKING_ENABLED` | off | `false` | Stacker LLM on numeric questions |
 
 The aggregation strategy is `CONDITIONAL_STACKING` (set in `cli.py`'s `main`), but
-all three stacking flags are `false` in every workflow, so prod publishes the MEDIAN of the members for binary and
-multiple choice and the pointwise MEAN of their CDFs for numeric, discrete and date questions. The
+all three stacking flags are `false` in every workflow, so production publishes the mean for binary and
+multiple choice and the pointwise mean of member CDFs for numeric, discrete and date questions. The
 disable is evidence-backed: an n=88 stacking evaluation found the stacker hurts numeric
 CRPS and is no better than median on binary.
 
@@ -1076,7 +1067,7 @@ The API is the same shape as Metaculus (Swagger UI at
 <https://competitions.mantic.com/api/>, spec at `/static/openapi.e7df88a15335.yml`),
 authentication is the same `Authorization: Token <40-char token>` header, and the
 bot's user there is `nostreambot-bot`. Mantic pays $3 per forecast; the bot's
-per-question cost is about $3 (the post-650 smoke spent $3.17), all of it on the operator's
+per-question cost is estimated at $1.50 pending probes, all of it on the operator's
 personal keys.
 `--mode mantic` runs the whole per-question pipeline unchanged and swaps only the
 platform client. Everything in this section was verified against the live API on
@@ -1514,8 +1505,7 @@ its snapshot names the bot (`docs/supply_probe.md` "The Mantic mode" has the num
 
 ### Running it, and what is left for the operator
 
-The local QA run is paid and publishes. It spends about $3 per question (the post-650 smoke
-spent $3.17, the post-651 per-bin smoke $2.28) on the personal OpenRouter, AskNews, Exa and Google keys, posts a forecast for every open
+The local QA run is paid and publishes. Its estimated cost is $1.50 per question pending probes, on the personal OpenRouter, AskNews, Exa and Google keys, posts a forecast for every open
 question the bot has not yet forecast to Mantic, and goes through the ask-first
 gate like every other live mode:
 
@@ -1637,11 +1627,11 @@ The paid run is the operator's last step.
 ### Paid and externally visible
 
 - `uv run python main.py` / `make run` in any live mode (`tournament`,
-  `minibench`, `metaculus_cup`, `test_questions`): spends credits and publishes
+  `minibench`, `metaculus_cup`, `test_questions`): estimated $3 per question pending probes; spends credits and publishes
   to Metaculus. `cli.py` builds the bot with `publish_reports_to_metaculus=True`
   in every mode.
 - `--mode mantic` / `make run_mantic`: spends the operator's personal keys
-  (about $3 per question, $3.17 on the post-650 smoke; the donated key is refused) and publishes to
+  (estimated $1.50 per question pending probes; the donated key is refused) and publishes to
   competitions.mantic.com. `--only-posts <ids>` / `make run_mantic_one POST=<id>`
   is the same run narrowed to the listed post ids, so one question's worth of
   spend. See "Mantic" above.
@@ -1882,8 +1872,7 @@ How the number is produced, because it decides how to read it:
   (`prompt_tokens_details.cached_tokens`), and `reasoning_tokens` the hidden
   reasoning output (`completion_tokens_details.reasoning_tokens`). Cache hit rate
   per role is `cached_tokens / prompt_tokens`; the gap-fill v2 driver should sit
-  near 0.8 once the ghost call reuses the cache (`docs/agentic_gap_fill.md` "The
-  ghost forecast"), and a forecaster slot near 0.
+  reflects repeated use of the cached research prefix; see `docs/agentic_gap_fill.md`.
 - `role=untagged` means a completion nobody stamped: an external or benchmark
   harness, or a builder call site that forgot its `role=`. It is visible on purpose rather than folded
   into another row. `key=unknown` is the same thing for the key.
@@ -2351,6 +2340,10 @@ report does not support `--compare` for this experiment.
 
 The production experiment replays the forecasting stage on archived research, and `SUMMARY.md` repeats these limits:
 
+Under `is_benchmarking` the research loop does not run: the production arm measures three single calls
+on archived research combined by the mean, not the agent. Tool-using members cannot be replayed on
+resolved questions without leakage; the agent is evaluated live only.
+
 1. Research is not run. A change to a research provider or to gap-fill can be tested only as an edit of archived text,
    as `section_strip` does. The archived text includes the prediction-market and resolution-source sections that
    production saw.
@@ -2698,10 +2691,8 @@ the telemetry markers:
   plan_skipped=... conclude_gate_rejections=... error=...`: one summary line per
   gap-fill v2 loop, emitted by `_log_completion` in `research/agentic/loop.py`.
   `error=` is what separates a step-zero crash from an idle run; both otherwise
-  emit `steps=0 tool_calls=0 findings=0`. Companion `GHOST_PRE` /
-  `GHOST_PRE_JSON` and `GHOST_FORECAST` / `GHOST_FORECAST_JSON` lines log the
-  loop's pre- and post-research private forecasts for telemetry only; neither is
-  ever published. `docs/agentic_gap_fill.md` reads the fields in full.
+  emit `steps=0 tool_calls=0 findings=0`. Companion `GHOST_PRE` / `GHOST_PRE_JSON` lines log the private pre-research forecast.
+  The post-research continuation is a published member. `docs/agentic_gap_fill.md` reads the fields in full.
 - `AGENTIC_FETCH_THROTTLED: url=... method=... chars=... phrase=...`: a WARN, one per
   gap-fill v2 fetch whose HTTP 200 body was the host's rate-limit interstitial rather than
   the page (a body at or under `FETCH_THROTTLE_PAGE_MAX_CHARS` carrying one of

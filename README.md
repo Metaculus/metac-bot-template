@@ -50,22 +50,15 @@ Every question goes through the same pipeline, which lives in `metaculus_bot/for
    from yfinance and FRED (the St. Louis Fed's economic data service), and a snapshot of
    prediction-market prices from Polymarket, Kalshi, Manifold and PredictIt. A fetcher reads the
    pages the question names as its resolution source, and a numeric question that maps to a
-   known data series gets a summary of that series' history as an anchor. Two gap-fill passes
-   then look for facts the first round missed. In the first, a model lists the missing facts
-   and a web search runs for each. In the second, a model searches, fetches and reads documents
-   in a bounded loop until it has filled the gaps it listed. Each source has its own on/off
-   flag.
-3. Multiple models forecast independently from the same research. 
-   The roster lives in `metaculus_bot/llm_configs.py` and
-   changes as the vendors release new models. Each model writes its forecast in a structured
-   block, and the bot reads the value back out, repairing or salvaging a malformed block before
-   giving up on that model.
-4. For yes/no and multiple-choice questions the published forecast is the median of the models'
-   forecasts. For numeric and date questions the bot converts each model's percentiles to a full
-   probability distribution first and publishes their average, which keeps some probability on
-   outcomes that only one model expected. A stacker, a model that rewrites the forecast when the three disagree, is
-   in the code but off in production. In an 88-question test it scored no better than the
-   median.
+   known data series gets a summary of that series' history as an anchor. An Opus agent searches,
+   fetches, reads documents and runs Python in a bounded research loop.
+3. Opus continues its research conversation to forecast. Astra and Sol forecast from the research
+   bundle and the agent's visible transcript. The roster lives in `metaculus_bot/llm_configs.py`.
+   Each model writes a structured forecast block, which the bot parses and repairs when needed.
+4. The bot publishes the mean of the member forecasts. For numeric and date questions it converts
+   the percentiles to distributions first and takes the pointwise mean of their CDFs. A stacker is
+   available in code but disabled in production.
+
 5. A gate checks the question is still open, then the forecast and the comment go to the
    platform.
 
@@ -141,7 +134,7 @@ create. `docs/operations.md` covers the workflows, the credentials and the cost 
 | --- | --- |
 | `docs/architecture.md` | The per-question pipeline end to end, and where every module lives. |
 | `docs/research.md` | Each research source, what it returns, and the flag that gates it. |
-| `docs/agentic_gap_fill.md` | The second gap-fill pass: the bounded research loop and its tools. |
+| `docs/agentic_gap_fill.md` | The bounded research loop and its tools. |
 | `docs/numeric_pipeline.md` | Percentiles to a probability distribution, and the rules a submitted distribution must satisfy. |
 | `docs/value_extraction.md` | How a forecast value is read out of a model's answer. |
 | `docs/prompts.md` | Every rule in the forecasting prompts and the failure it corrects. |
