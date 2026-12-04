@@ -4,7 +4,7 @@ import pytest
 
 from metaculus_bot.backtest.experiments import cross_pollination_report as report
 from metaculus_bot.backtest.manifest import Manifest
-from metaculus_bot.backtest.models import ALL_BENCH_MODELS, BENCH_MODELS, model_by_label
+from metaculus_bot.backtest.models import ALL_CHEAP_AND_SONNET_MODELS, CHEAP_MODELS, model_by_label
 from metaculus_bot.backtest.run_dir import CallRow
 from metaculus_bot.constants import CROSS_POLLINATION_BENCH_SONNET_MODEL
 
@@ -12,8 +12,8 @@ from metaculus_bot.constants import CROSS_POLLINATION_BENCH_SONNET_MODEL
 def test_sonnet_is_selectable_without_changing_the_default_cross_pollination_roster() -> None:
     sonnet = model_by_label("sonnet")
 
-    assert tuple(model.label for model in BENCH_MODELS) == ("haiku", "deepseek", "glm")
-    assert tuple(model.label for model in ALL_BENCH_MODELS) == ("haiku", "deepseek", "glm", "sonnet")
+    assert tuple(model.label for model in CHEAP_MODELS) == ("haiku", "deepseek", "glm")
+    assert tuple(model.label for model in ALL_CHEAP_AND_SONNET_MODELS) == ("haiku", "deepseek", "glm", "sonnet")
     assert sonnet.slug == CROSS_POLLINATION_BENCH_SONNET_MODEL
     assert (sonnet.provider_only, sonnet.upstream_provider, sonnet.key_route) == ("anthropic", "Anthropic", "shared")
     assert (

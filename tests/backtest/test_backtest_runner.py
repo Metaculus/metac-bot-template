@@ -16,7 +16,7 @@ from metaculus_bot.backtest.batch_call import BatchCoordinator
 from metaculus_bot.backtest.experiment import Arm, ArmRequest, ArmSkip, Experiment
 from metaculus_bot.backtest.manifest import build_manifest, write_manifest
 from metaculus_bot.backtest.model_call import BacktestKeys, CallReply, ModelReply, first_messages
-from metaculus_bot.backtest.models import BENCH_MODELS
+from metaculus_bot.backtest.models import CHEAP_MODELS
 from metaculus_bot.backtest.run_dir import CallRow, append_row, load_rows, read_run_meta, row_key
 from metaculus_bot.backtest.runner import arm_rounds
 from metaculus_bot.credit_telemetry import TokenCounts
@@ -75,7 +75,7 @@ def setup_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]
     first_arm = Arm("first_answer", 2, first)
     second_arm = Arm("second_answer", 2, second, depends_on=("first_answer",))
     experiment = Experiment("toy", (first_arm, second_arm), ("haiku", "deepseek"), "mean", (), lambda _inputs: None)
-    options = runner.RunOptions(experiment, ("first_answer", "second_answer"), BENCH_MODELS[:2], None, False, 10, 10, 1)
+    options = runner.RunOptions(experiment, ("first_answer", "second_answer"), CHEAP_MODELS[:2], None, False, 10, 10, 1)
     monkeypatch.setattr(runner, "load_keys", lambda models: BacktestKeys("fake", "fake"))
 
     async def sync(model, keys, call):
@@ -293,13 +293,13 @@ async def test_annotate_reply_lands_in_row_extra(setup_run) -> None:
 
 async def test_dependent_arm_participants_are_frozen(setup_run) -> None:
     await setup_run["execute"]()
-    options = replace(setup_run["options"], models=BENCH_MODELS, arm_names=("first_answer",))
+    options = replace(setup_run["options"], models=CHEAP_MODELS, arm_names=("first_answer",))
     await setup_run["execute"](options)
     setup_run["calls"].clear()
     options = replace(setup_run["options"], arm_names=("second_answer",))
     await setup_run["execute"](options)
     assert not setup_run["calls"]
-    options = replace(options, models=BENCH_MODELS)
+    options = replace(options, models=CHEAP_MODELS)
     with pytest.raises(ValueError, match="participants"):
         await setup_run["execute"](options)
 
@@ -370,7 +370,7 @@ async def test_batch_empty_reply_is_failed_and_retried(setup_run) -> None:
             model, **kwargs, client=httpx.AsyncClient(transport=httpx.MockTransport(handle)), poll_interval=0
         )
 
-    options = replace(setup_run["options"], batch_api=True, arm_names=("first_answer",), models=BENCH_MODELS[:1])
+    options = replace(setup_run["options"], batch_api=True, arm_names=("first_answer",), models=CHEAP_MODELS[:1])
     run = setup_run["run_dir"]
     await runner.run_experiment(run, options, batch_client_factory=factory, parser_factory=lambda _: None)
     assert all(row.status == "api_error" for row in load_rows(run / "calls.jsonl"))
@@ -399,7 +399,7 @@ async def test_retry_submitted_after_empty_reply_is_recovered_after_crash(setup_
             model, **kwargs, client=httpx.AsyncClient(transport=httpx.MockTransport(handle)), poll_interval=0
         )
 
-    options = replace(setup_run["options"], batch_api=True, arm_names=("first_answer",), models=BENCH_MODELS[:1])
+    options = replace(setup_run["options"], batch_api=True, arm_names=("first_answer",), models=CHEAP_MODELS[:1])
     run_dir = setup_run["run_dir"]
     await runner.run_experiment(run_dir, options, batch_client_factory=factory, parser_factory=lambda _: None)
     server.fail_get = True
@@ -471,7 +471,7 @@ async def test_unresolved_other_model_intent_stops_before_any_batch(setup_run) -
         "estimate": 1,
     }
     (run_dir / "batches.jsonl").write_text(json.dumps(journal) + "\n")
-    options = replace(setup_run["options"], batch_api=True, arm_names=("first_answer",), models=BENCH_MODELS[1:2])
+    options = replace(setup_run["options"], batch_api=True, arm_names=("first_answer",), models=CHEAP_MODELS[1:2])
     with pytest.raises(batch_call.BatchError, match="unknown outcome"):
         await setup_run["execute"](options)
     assert not setup_run["calls"]
@@ -554,7 +554,7 @@ async def test_unpriced_reply_is_kept_and_stops_new_calls(setup_run) -> None:
     options = replace(
         setup_run["options"],
         arm_names=("first_answer",),
-        models=BENCH_MODELS[:1],
+        models=CHEAP_MODELS[:1],
         question_ids=(setup_run["manifest"].questions[0].question_id,),
     )
     run_dir = setup_run["run_dir"]
@@ -607,7 +607,7 @@ async def test_recovered_batch_is_durable_before_new_budget_refusal(setup_run, m
         setup_run["options"],
         experiment=experiment,
         arm_names=("first_answer",),
-        models=BENCH_MODELS[:1],
+        models=CHEAP_MODELS[:1],
         batch_api=True,
         question_ids=(question_id,),
     )
@@ -687,7 +687,7 @@ async def test_edited_recovered_prompt_stops_before_any_other_model_posts(setup_
         setup_run["options"],
         experiment=experiment,
         arm_names=("first_answer",),
-        models=BENCH_MODELS[1:2],
+        models=CHEAP_MODELS[1:2],
         batch_api=True,
     )
     server.fail_get = True
@@ -700,7 +700,7 @@ async def test_edited_recovered_prompt_stops_before_any_other_model_posts(setup_
     with pytest.raises(ValueError, match="prompt changed"):
         await runner.run_experiment(
             setup_run["run_dir"],
-            replace(options, models=BENCH_MODELS[:2]),
+            replace(options, models=CHEAP_MODELS[:2]),
             batch_client_factory=factory,
             parser_factory=lambda _: None,
         )
@@ -738,7 +738,7 @@ async def test_frozen_missing_parent_recovers_paid_batch_without_changing_inputs
         setup_run["options"],
         experiment=experiment,
         arm_names=("first_answer",),
-        models=BENCH_MODELS[:1],
+        models=CHEAP_MODELS[:1],
         batch_api=True,
         question_ids=(question_id,),
     )

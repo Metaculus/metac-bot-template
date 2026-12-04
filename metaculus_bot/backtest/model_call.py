@@ -99,7 +99,7 @@ def personal_key_only_environment() -> str:
     os.environ[DONATED_OPENROUTER_KEY_ENABLED_ENV] = "false"
     api_key = os.getenv(OPENROUTER_API_KEY_ENV)
     if not api_key:
-        raise ValueError(f"{OPENROUTER_API_KEY_ENV} must be set: this bench spends only the personal key")
+        raise ValueError(f"{OPENROUTER_API_KEY_ENV} must be set: this backtest spends only the personal key")
     return api_key
 
 
@@ -147,7 +147,7 @@ def split_key_environment() -> BacktestKeys:
     load_environment()
     shared_key = os.getenv(OAI_ANTH_OPENROUTER_KEY_ENV)
     if not shared_key:
-        raise ValueError(f"{OAI_ANTH_OPENROUTER_KEY_ENV} must be set for Haiku bench calls")
+        raise ValueError(f"{OAI_ANTH_OPENROUTER_KEY_ENV} must be set for Haiku backtest calls")
     personal_key = personal_key_only_environment()
     return BacktestKeys(shared=shared_key, personal=personal_key)
 
@@ -222,7 +222,6 @@ async def sync_call(
 
 BenchReply = CallReply
 BenchKeys = BacktestKeys
-BenchModel = BacktestModel
 update_messages = follow_up_messages
 
 

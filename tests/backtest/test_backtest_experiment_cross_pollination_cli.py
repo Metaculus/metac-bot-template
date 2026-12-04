@@ -6,7 +6,7 @@ from metaculus_bot.backtest import cli
 from metaculus_bot.backtest.experiments import cross_pollination_analysis
 from metaculus_bot.backtest.experiments import cross_pollination_report as report
 from metaculus_bot.backtest.legacy import convert_legacy_run
-from metaculus_bot.backtest.models import BENCH_MODELS
+from metaculus_bot.backtest.models import CHEAP_MODELS
 from metaculus_bot.backtest.run_dir import CallRow, load_rows
 
 
@@ -16,7 +16,7 @@ def test_cache_summary_with_no_cached_tokens_and_error_rows() -> None:
         101, "binary", "peers_full", "haiku", 1, "scored", "x", prompt_tokens=100, cached_tokens=0, cost_usd=0.1
     )
     error = replace(update, question_id=102, status="api_error", cost_usd=None)
-    result = report.cache_summary([first, update, error], BENCH_MODELS[:1])
+    result = report.cache_summary([first, update, error], CHEAP_MODELS[:1])
     assert result["haiku"]["cached_share"] == 0.0
     assert result["haiku"]["updates"]["cached_share"] == 0.0
 
@@ -51,7 +51,7 @@ def test_smoke_fails_on_a_repaired_block() -> None:
         upstream_provider="Anthropic",
         reply_text="ok",
     )
-    checks = report.smoke_checks([first, update], BENCH_MODELS[:1])
+    checks = report.smoke_checks([first, update], CHEAP_MODELS[:1])
     assert any(not check["passed"] and "rung" in check["check"] for check in checks)
 
 

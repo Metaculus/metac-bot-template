@@ -22,7 +22,7 @@ from metaculus_bot.backtest.experiments.cross_pollination_rows import (
 from metaculus_bot.backtest.manifest import (
     Manifest,
     ManifestQuestion,
-    bench_resolution,
+    manifest_resolution,
     rebuild_question,
 )
 from metaculus_bot.backtest.reply_scoring import (
@@ -301,7 +301,7 @@ def aggregate_scores(rows: Sequence[CallRow], manifest: Manifest) -> list[Aggreg
         draw_set = draws_by_question[question_id]
         entry = entries[question_id]
         question = rebuild_question(entry)
-        resolution = bench_resolution(entry, question)
+        resolution = manifest_resolution(entry, question)
         draws = sorted(draw_set)
         first_panels: dict[int, Sequence[MemberForecast]] = {}
         for draw in draws:

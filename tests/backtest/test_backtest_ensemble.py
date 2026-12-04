@@ -14,7 +14,7 @@ from metaculus_bot.backtest.ensemble import (
     production_forecast,
     score_forecast,
 )
-from metaculus_bot.backtest.manifest import bench_resolution, load_manifest, rebuild_question
+from metaculus_bot.backtest.manifest import load_manifest, manifest_resolution, rebuild_question
 from metaculus_bot.llm_configs import PARSER_LLM
 from metaculus_bot.numeric.out_of_range_floor import floor_published_tails
 from metaculus_bot.scoring_common import binary_log_score
@@ -34,7 +34,7 @@ class TestEnsemble:
         entry, question = next((entry, q) for entry, q in questions if isinstance(q, BinaryQuestion))
         assert mean_forecast(question, [0.2, 0.3, 0.7]) == pytest.approx(0.4)
         assert median_forecast(question, [0.2, 0.3, 0.7]) == pytest.approx(0.3)
-        resolution = bench_resolution(entry, question)
+        resolution = manifest_resolution(entry, question)
         assert isinstance(resolution, bool)
         assert score_forecast(question, resolution, 0.3) == pytest.approx(binary_log_score(0.3, resolution))
 

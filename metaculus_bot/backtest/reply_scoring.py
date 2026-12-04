@@ -1,4 +1,4 @@
-"""Scoring a bench reply the production way: the extraction ladder, the CDF build, the platform log score.
+"""Score a backtest reply with the production extraction ladder, CDF build, and platform log score.
 
 The three per-type paths mirror ``forecaster_runners`` minus its retries: the ladder reads the fenced block
 (salvaging through the parser LLM when it must), a binary value is clamped as published, a ballot is
@@ -125,7 +125,7 @@ def score_numeric(cdf: Sequence[float], question: NumericQuestion, resolution: f
 
 
 def score_published(published: dict[str, Any], question: MetaculusQuestion, resolution: Resolution) -> float:
-    """The score of the forecast the bot actually published, the reference level beside the bench arms."""
+    """Score the forecast the bot published as the reference level beside the backtest arms."""
     if isinstance(question, BinaryQuestion):
         assert isinstance(resolution, bool)
         return score_binary(float(published["prob_yes"]), resolution)

@@ -20,7 +20,7 @@ from metaculus_bot.backtest.ensemble import mean_forecast, median_forecast, prod
 from metaculus_bot.backtest.manifest import (
     Manifest,
     ManifestQuestion,
-    bench_resolution,
+    manifest_resolution,
     rebuild_question,
 )
 from metaculus_bot.backtest.model_call import EMPTY_REPLY_ERROR
@@ -302,7 +302,7 @@ def _pit(row: CallRow, entry: ManifestQuestion) -> float:
     cdf = [float(value) for value in row.forecast]
     if len(cdf) < 2:
         raise ValueError(f"question {row.question_id}: CDF must have at least two values")
-    resolution = bench_resolution(entry, question)
+    resolution = manifest_resolution(entry, question)
     if resolution is OutOfBoundsResolution.BELOW_LOWER_BOUND:
         bucket = 0
     elif resolution is OutOfBoundsResolution.ABOVE_UPPER_BOUND:
@@ -430,7 +430,7 @@ def _question_result(
         "cluster_id": entry.event_key,
         "qtype": entry.qtype,
         "title": entry.title,
-        "resolution": resolution_label(bench_resolution(entry, question)),
+        "resolution": resolution_label(manifest_resolution(entry, question)),
         "reference_draw_scores": reference_peer,
         "reference_mean": reference_mean,
         "treatment": treatment_peer,
@@ -780,7 +780,7 @@ def _ensemble_row(*, entry: ManifestQuestion, draw: int, rows: Sequence[CallRow]
     question = rebuild_question(entry)
     forecast_fn = mean_forecast if method == "mean" else median_forecast
     forecast = forecast_fn(question, [cast(float | list[float], row.forecast) for row in rows])
-    resolution = bench_resolution(entry, question)
+    resolution = manifest_resolution(entry, question)
     return CallRow(
         question_id=entry.question_id,
         qtype=entry.qtype,
@@ -1465,7 +1465,7 @@ def _level_results(inputs: ReportInputs, runs: list[RunData]) -> dict[str, Any]:
                 excluded.append(question_id)
                 continue
             question = rebuild_question(entry)
-            published = score_published(entry.production_forecast, question, bench_resolution(entry, question))
+            published = score_published(entry.production_forecast, question, manifest_resolution(entry, question))
             score = statistics.fmean(cast(list[float], scores))
             level = entry.production_spot_peer_score + baseline_to_peer_factor(
                 entry.qtype, n_options=entry.n_options
@@ -1506,7 +1506,7 @@ def _level_results(inputs: ReportInputs, runs: list[RunData]) -> dict[str, Any]:
             excluded.append(question_id)
             continue
         question = rebuild_question(entry)
-        resolution = bench_resolution(entry, question)
+        resolution = manifest_resolution(entry, question)
         forecast = production_forecast(
             question,
             [cast(float | list[float], row.forecast) for row in members],
@@ -1551,7 +1551,7 @@ def build_results(inputs: ReportInputs) -> dict[str, Any]:
     if inputs.treatment_arm is None:
         return _level_results(inputs, runs)
     if inputs.ensemble_method == "production":
-        raise ValueError("production ensemble is implemented in Task 12")
+        raise ValueError("the production experiment writes a single-arm level report and does not support --compare")
     batches = [
         (
             run.label,

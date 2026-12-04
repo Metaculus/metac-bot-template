@@ -7,7 +7,7 @@ from metaculus_bot.backtest.estimate import estimate_plan
 from metaculus_bot.backtest.experiment import Arm, ArmRequest
 from metaculus_bot.backtest.manifest import build_contexts, build_manifest
 from metaculus_bot.backtest.model_call import CallKey, custom_id, first_messages, message_sha256
-from metaculus_bot.backtest.models import BENCH_MODELS
+from metaculus_bot.backtest.models import CHEAP_MODELS
 from metaculus_bot.backtest.run_dir import CallRow
 from tests.backtest.backtest_fakes import write_fake_round
 
@@ -23,7 +23,7 @@ def test_estimate_prices_only_outstanding_calls(tmp_path: Path) -> None:
     )
     contexts = build_contexts(manifest, fake.archive_dir)
     arm = Arm("first", 1, lambda context, model, draw, parents: ArmRequest(first_messages("test")))
-    model = BENCH_MODELS[0]
+    model = CHEAP_MODELS[0]
     key = CallKey(contexts[0].entry.question_id, "first", model.label, 1)
     row = CallRow(
         key.question_id,
@@ -57,16 +57,16 @@ def test_estimate_uses_batch_prices_and_counts_dependency_rounds(tmp_path: Path,
     )
     monkeypatch.setattr("metaculus_bot.backtest.estimate.count_tokens", lambda model, text: 100)
     sync = estimate_plan(
-        contexts, [first, second], [BENCH_MODELS[1]], {}, output_tokens=10, answer_tokens=5, batch_api=False
+        contexts, [first, second], [CHEAP_MODELS[1]], {}, output_tokens=10, answer_tokens=5, batch_api=False
     )
     batch = estimate_plan(
-        contexts, [first, second], [BENCH_MODELS[1]], {}, output_tokens=10, answer_tokens=5, batch_api=True
+        contexts, [first, second], [CHEAP_MODELS[1]], {}, output_tokens=10, answer_tokens=5, batch_api=True
     )
     limited = estimate_plan(
-        contexts, [first, second], [BENCH_MODELS[1]], {}, output_tokens=10, answer_tokens=5, batch_api=False, max_draw=1
+        contexts, [first, second], [CHEAP_MODELS[1]], {}, output_tokens=10, answer_tokens=5, batch_api=False, max_draw=1
     )
     oversized = estimate_plan(
-        contexts, [first, second], [BENCH_MODELS[1]], {}, output_tokens=10, answer_tokens=5, batch_api=False, max_draw=9
+        contexts, [first, second], [CHEAP_MODELS[1]], {}, output_tokens=10, answer_tokens=5, batch_api=False, max_draw=9
     )
     assert sync.n_calls == batch.n_calls == 8
     assert limited.n_calls == 4
@@ -87,7 +87,7 @@ def test_estimate_excludes_journaled_recoverable_calls(tmp_path: Path) -> None:
     contexts = build_contexts(manifest, fake.archive_dir)
     messages = first_messages("test")
     arm = Arm("first", 1, lambda context, model, draw, parents: ArmRequest(messages))
-    model = BENCH_MODELS[0]
+    model = CHEAP_MODELS[0]
     key = CallKey(contexts[0].entry.question_id, arm.name, model.label, 1)
     recovered = frozenset({custom_id(key, message_sha256(messages))})
     result = estimate_plan(

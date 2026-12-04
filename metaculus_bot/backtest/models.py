@@ -35,7 +35,7 @@ class BacktestModel:
     max_tokens: int
 
 
-BENCH_MODELS: tuple[BacktestModel, ...] = (
+CHEAP_MODELS: tuple[BacktestModel, ...] = (
     BacktestModel(
         "haiku",
         CROSS_POLLINATION_BENCH_HAIKU_MODEL,
@@ -90,7 +90,7 @@ BENCH_MODELS: tuple[BacktestModel, ...] = (
 )
 
 # Keep Sonnet opt-in so adding a new research model does not silently change the established cross-pollination run.
-SONNET_BENCH_MODEL = BacktestModel(
+SONNET_MODEL = BacktestModel(
     "sonnet",
     CROSS_POLLINATION_BENCH_SONNET_MODEL,
     "anthropic",
@@ -107,7 +107,7 @@ SONNET_BENCH_MODEL = BacktestModel(
     {"effort": "medium"},
     64_000,
 )
-ALL_BENCH_MODELS: tuple[BacktestModel, ...] = (*BENCH_MODELS, SONNET_BENCH_MODEL)
+ALL_CHEAP_AND_SONNET_MODELS: tuple[BacktestModel, ...] = (*CHEAP_MODELS, SONNET_MODEL)
 
 REASONING: dict[str, str] = {"effort": "medium"}
 
@@ -129,12 +129,7 @@ def production_roster_models() -> tuple[BacktestModel, ...]:
 
 
 def model_by_label(label: str) -> BacktestModel:
-    for model in (*ALL_BENCH_MODELS, *production_roster_models()):
+    for model in (*ALL_CHEAP_AND_SONNET_MODELS, *production_roster_models()):
         if model.label == label:
             return model
     raise ValueError(f"unknown backtest model label {label!r}")
-
-
-CHEAP_MODELS = BENCH_MODELS
-SONNET_MODEL = SONNET_BENCH_MODEL
-BenchModel = BacktestModel

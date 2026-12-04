@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from metaculus_bot.backtest.ensemble import score_forecast
-from metaculus_bot.backtest.manifest import bench_resolution, load_manifest, rebuild_question
+from metaculus_bot.backtest.manifest import load_manifest, manifest_resolution, rebuild_question
 from metaculus_bot.backtest.model_call import EMPTY_REPLY_ERROR
 from metaculus_bot.backtest.reply_scoring import STATUS_API_ERROR, score_published
 from metaculus_bot.backtest.report import (
@@ -67,7 +67,7 @@ class TestReport:
         entry = next(q for q in inputs.runs[0].manifest.questions if q.qtype == "binary")
         entry = replace(entry, production_forecast={"prob_yes": 0.5}, production_spot_peer_score=12.0)
         question = rebuild_question(entry)
-        score = score_published(entry.production_forecast, question, bench_resolution(entry, question))
+        score = score_published(entry.production_forecast, question, manifest_resolution(entry, question))
         factor = baseline_to_peer_factor(entry.qtype, n_options=entry.n_options)
         row = saved_row(entry.question_id, entry.qtype, 1, score + 3 / factor)
         manifest = replace(inputs.runs[0].manifest, questions=[entry])
@@ -79,7 +79,7 @@ class TestReport:
         first = replace(entries[0], production_forecast={"prob_yes": 0.5}, production_spot_peer_score=12.0)
         second = replace(entries[1], production_spot_peer_score=None)
         question = rebuild_question(first)
-        score = score_published(first.production_forecast, question, bench_resolution(first, question))
+        score = score_published(first.production_forecast, question, manifest_resolution(first, question))
         rows = [
             saved_row(first.question_id, first.qtype, 1, score),
             saved_row(second.question_id, second.qtype, 1, 0.0),
@@ -313,4 +313,4 @@ class TestReport:
         result = _ensemble_row(entry=entry, draw=1, rows=rows, method="mean")
         assert result.forecast == pytest.approx(expected)
         question = rebuild_question(entry)
-        assert result.score == pytest.approx(score_forecast(question, bench_resolution(entry, question), expected))
+        assert result.score == pytest.approx(score_forecast(question, manifest_resolution(entry, question), expected))

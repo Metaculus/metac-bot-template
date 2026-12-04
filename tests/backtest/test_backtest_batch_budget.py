@@ -7,7 +7,7 @@ import pytest
 from metaculus_bot.backtest import batch_call
 from metaculus_bot.backtest.batch_call import BatchCoordinator, BatchError
 from metaculus_bot.backtest.model_call import CallKey, CallReply, PlannedCall, first_messages, message_sha256
-from metaculus_bot.backtest.models import BENCH_MODELS
+from metaculus_bot.backtest.models import CHEAP_MODELS
 from metaculus_bot.backtest.spend import InvocationBudget
 from tests.backtest.backtest_fakes import FakeBatchServer
 
@@ -18,7 +18,7 @@ def planned() -> PlannedCall:
 
 
 def make_batch(
-    path: Path, server: FakeBatchServer, budget: InvocationBudget, model=BENCH_MODELS[0]
+    path: Path, server: FakeBatchServer, budget: InvocationBudget, model=CHEAP_MODELS[0]
 ) -> BatchCoordinator:
     return BatchCoordinator(
         model,
@@ -33,7 +33,7 @@ def make_batch(
 
 async def test_batch_refuses_model_without_batch_variant(tmp_path: Path) -> None:
     server = FakeBatchServer()
-    model = replace(BENCH_MODELS[0], batch_input_usd_per_m=None)
+    model = replace(CHEAP_MODELS[0], batch_input_usd_per_m=None)
     with pytest.raises(ValueError, match="no batch variant"):
         await make_batch(tmp_path, server, InvocationBudget(1), model).run([planned()])
     assert not (tmp_path / "batches.jsonl").exists()

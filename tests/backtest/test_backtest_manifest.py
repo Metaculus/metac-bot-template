@@ -14,11 +14,11 @@ from metaculus_bot import prompts
 from metaculus_bot.backtest import manifest, models
 from metaculus_bot.backtest.manifest import (
     assign_event_keys,
-    bench_resolution,
     build_contexts,
     build_manifest,
     fetch_question,
     load_manifest,
+    manifest_resolution,
     rebuild_question,
     render_in_question_clock,
     research_text,
@@ -285,17 +285,20 @@ def test_manifest_round_trips(tmp_path: Path) -> None:
     assert questions[103].upper_bound == 100.0
     assert questions[103].cdf_size == 201
     assert (
-        bench_resolution(next(entry for entry in loaded.questions if entry.question_id == 101), questions[101]) is False
+        manifest_resolution(next(entry for entry in loaded.questions if entry.question_id == 101), questions[101])
+        is False
     )
     assert (
-        bench_resolution(next(entry for entry in loaded.questions if entry.question_id == 102), questions[102]) == "A"
+        manifest_resolution(next(entry for entry in loaded.questions if entry.question_id == 102), questions[102])
+        == "A"
     )
     assert (
-        bench_resolution(next(entry for entry in loaded.questions if entry.question_id == 103), questions[103]) == 55.5
+        manifest_resolution(next(entry for entry in loaded.questions if entry.question_id == 103), questions[103])
+        == 55.5
     )
-    assert bench_resolution(next(entry for entry in loaded.questions if entry.question_id == 104), questions[104]) is (
-        OutOfBoundsResolution.ABOVE_UPPER_BOUND
-    )
+    assert manifest_resolution(
+        next(entry for entry in loaded.questions if entry.question_id == 104), questions[104]
+    ) is (OutOfBoundsResolution.ABOVE_UPPER_BOUND)
 
 
 def test_research_text_refuses_a_changed_archive(tmp_path: Path) -> None:
@@ -352,12 +355,12 @@ def test_saved_replies_keeps_the_last_paid_reply_per_key(tmp_path: Path) -> None
     assert not _kept(row_key(skipped), skipped, result, [])
 
 
-def test_bench_models_pin_provider_key_and_price() -> None:
-    assert tuple(model.label for model in models.BENCH_MODELS) == ("haiku", "deepseek", "glm")
-    assert tuple(model.key_route for model in models.BENCH_MODELS) == ("shared", "personal", "personal")
-    assert tuple(model.slug for model in models.BENCH_MODELS) == (
+def test_cheap_models_pin_provider_key_and_price() -> None:
+    assert tuple(model.label for model in models.CHEAP_MODELS) == ("haiku", "deepseek", "glm")
+    assert tuple(model.key_route for model in models.CHEAP_MODELS) == ("shared", "personal", "personal")
+    assert tuple(model.slug for model in models.CHEAP_MODELS) == (
         CROSS_POLLINATION_BENCH_HAIKU_MODEL,
         CROSS_POLLINATION_BENCH_DEEPSEEK_MODEL,
         CROSS_POLLINATION_BENCH_GLM_MODEL,
     )
-    assert (models.BENCH_MODELS[0].input_usd_per_m, models.BENCH_MODELS[0].cache_write_usd_per_m) == (0.10, 0.125)
+    assert (models.CHEAP_MODELS[0].input_usd_per_m, models.CHEAP_MODELS[0].cache_write_usd_per_m) == (0.10, 0.125)

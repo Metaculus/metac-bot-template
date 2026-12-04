@@ -10,7 +10,7 @@ import pytest
 from metaculus_bot.backtest import batch_call as batch_api
 from metaculus_bot.backtest.batch_call import BatchCoordinator, BatchError
 from metaculus_bot.backtest.model_call import BenchReply, CallKey, PlannedCall, first_messages, message_sha256
-from metaculus_bot.backtest.models import BENCH_MODELS
+from metaculus_bot.backtest.models import CHEAP_MODELS
 from metaculus_bot.backtest.spend import InvocationBudget
 from tests.backtest.backtest_fakes import FakeBatchServer
 
@@ -43,7 +43,7 @@ async def invoke(coordinator: BatchCoordinator, number: int) -> Any:
 
 def coordinator(tmp_path: Path, server: FakeBatchServer, cap: float = 1.0) -> BatchCoordinator:
     return BatchCoordinator(
-        BENCH_MODELS[0],
+        CHEAP_MODELS[0],
         api_key="fake",
         run_dir=tmp_path,
         output_tokens=100,
@@ -392,7 +392,7 @@ async def test_oversized_single_request_is_rejected_before_submit(
 
 async def test_old_submitted_journal_requires_manual_reconciliation(tmp_path: Path) -> None:
     server = FakeBatchServer()
-    journal = {"batch_id": "old", "model_label": BENCH_MODELS[0].label, "custom_ids": ["old"], "estimate": 0.1}
+    journal = {"batch_id": "old", "model_label": CHEAP_MODELS[0].label, "custom_ids": ["old"], "estimate": 0.1}
     (tmp_path / "batches.jsonl").write_text(json.dumps(journal) + "\n")
     with pytest.raises(BatchError, match="manual reconciliation is required"):
         await invoke(coordinator(tmp_path, server), 1)
@@ -413,7 +413,7 @@ async def test_unpriced_completed_batch_keeps_replies(tmp_path: Path) -> None:
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
     batch = BatchCoordinator(
-        BENCH_MODELS[0],
+        CHEAP_MODELS[0],
         api_key="fake",
         budget=InvocationBudget(1),
         run_dir=tmp_path,

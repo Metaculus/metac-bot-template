@@ -1,10 +1,10 @@
 ---
 id: TASK-56
 title: Unify the backtest stacks on shared modular code
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-03 06:06'
-updated_date: '2026-12-03 06:55'
+updated_date: '2026-12-04 06:23'
 labels:
   - infra
   - analysis

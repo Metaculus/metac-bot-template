@@ -17,7 +17,7 @@ from forecasting_tools.data_models.questions import DiscreteQuestion, MetaculusQ
 
 from metaculus_bot.backtest.experiments.cross_pollination import UPDATE_ROUND_MARKER
 from metaculus_bot.backtest.model_call import BenchReply, ModelReply
-from metaculus_bot.backtest.models import BenchModel, model_by_label
+from metaculus_bot.backtest.models import BacktestModel, model_by_label
 from metaculus_bot.credit_telemetry import TokenCounts
 from metaculus_bot.numeric.config import STANDARD_PERCENTILES
 
@@ -168,13 +168,13 @@ def update_reply(qtype: str, tag: str, kind: str = "none") -> str:
     return f"UPDATE: prior=0.4 revised=0.4 correction={kind}\n{first_reply(qtype, tag)}"
 
 
-class FakeBenchModel:
+class FakeBacktestModel:
     def __init__(
         self,
         label: str,
         *,
         charged_usd: float | None = 0.001,
-        price_from: BenchModel | None = None,
+        price_from: BacktestModel | None = None,
         price_multiplier: float = 1.0,
         cached_share: float = 0.9,
         upstream_provider: str | None = None,

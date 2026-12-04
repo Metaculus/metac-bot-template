@@ -29,7 +29,7 @@ from metaculus_bot.backtest.experiments.cross_pollination_movement import (
 )
 from metaculus_bot.backtest.experiments.cross_pollination_rows import STAGE_FIRST, UPDATE_VARIANTS, CallRow
 from metaculus_bot.backtest.manifest import Manifest
-from metaculus_bot.backtest.models import BENCH_MODELS, BenchModel
+from metaculus_bot.backtest.models import CHEAP_MODELS, BacktestModel
 from metaculus_bot.backtest.reply_scoring import STATUS_SCORED
 from metaculus_bot.backtest.report import ReportInputs, _selected_runs
 
@@ -45,7 +45,7 @@ CONTRASTS: tuple[tuple[str, str, str], ...] = (
 )
 
 
-def _uncached_cost(row: CallRow, model: BenchModel, batch_api: bool) -> float:
+def _uncached_cost(row: CallRow, model: BacktestModel, batch_api: bool) -> float:
     input_price = model.batch_input_usd_per_m if batch_api else model.input_usd_per_m
     output_price = model.batch_output_usd_per_m if batch_api else model.output_usd_per_m
     if input_price is None or output_price is None:
@@ -55,7 +55,7 @@ def _uncached_cost(row: CallRow, model: BenchModel, batch_api: bool) -> float:
 
 def _token_stats(
     rows: list[CallRow],
-    model: BenchModel,
+    model: BacktestModel,
     *,
     batch_api: bool = False,
     batch_modes: dict[tuple[str, str], bool] | None = None,
@@ -81,7 +81,7 @@ def _token_stats(
 
 def cache_summary(
     rows: list[CallRow],
-    models: tuple[BenchModel, ...] | list[BenchModel],
+    models: tuple[BacktestModel, ...] | list[BacktestModel],
     *,
     batch_api: bool = False,
     batch_modes: dict[tuple[str, str], bool] | None = None,
@@ -122,7 +122,7 @@ def failure_counts(rows: list[CallRow], manifest: Manifest) -> dict[str, Any]:
                 and row.status == STATUS_SCORED
                 for row in rows
             )
-            for model in BENCH_MODELS
+            for model in CHEAP_MODELS
             for stage in (STAGE_FIRST, *UPDATE_VARIANTS)
         )
         for qid, draw in panel_keys
@@ -143,7 +143,7 @@ def failure_counts(rows: list[CallRow], manifest: Manifest) -> dict[str, Any]:
 
 def smoke_checks(
     rows: list[CallRow],
-    models: tuple[BenchModel, ...] | list[BenchModel],
+    models: tuple[BacktestModel, ...] | list[BacktestModel],
     *,
     batch_api: bool = False,
     batch_modes: dict[tuple[str, str], bool] | None = None,
@@ -343,7 +343,7 @@ def _smoke_summary(
     batch_api: bool = False,
     batch_modes: dict[tuple[str, str], bool] | None = None,
 ) -> None:
-    checks = smoke_checks(rows, BENCH_MODELS, batch_api=batch_api, batch_modes=batch_modes)
+    checks = smoke_checks(rows, CHEAP_MODELS, batch_api=batch_api, batch_modes=batch_modes)
     results["smoke_checks"] = checks
     cost_per_call: dict[str, dict[str, float]] = {}
     for model in sorted({row.model for row in rows}):
@@ -394,7 +394,7 @@ def build_results(
         "corrections": correction_counts(rows),
         "production_proxy": production_proxy(scores, manifest),
         "per_question": _per_question_rows(scores, manifest),
-        "cache": cache_summary(rows, BENCH_MODELS, batch_api=batch_api, batch_modes=batch_modes),
+        "cache": cache_summary(rows, CHEAP_MODELS, batch_api=batch_api, batch_modes=batch_modes),
         "spend": _spend_summary(rows),
         "paired_rows": paired,
     }

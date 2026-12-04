@@ -1,4 +1,4 @@
-"""Frozen, reproducible inputs for cross-pollination bench calls."""
+"""Frozen, reproducible inputs for backtest runs."""
 
 from __future__ import annotations
 
@@ -347,7 +347,7 @@ def rebuild_question(entry: ManifestQuestion) -> MetaculusQuestion:
     return question_class.from_json(entry.question_json)
 
 
-def bench_resolution(entry: ManifestQuestion, question: MetaculusQuestion) -> Resolution:
+def manifest_resolution(entry: ManifestQuestion, question: MetaculusQuestion) -> Resolution:
     return typed_resolution({"question_id": entry.question_id, "resolution_parsed": entry.resolution_parsed}, question)
 
 
@@ -377,5 +377,5 @@ def build_contexts(
         question = rebuild_question(entry)
         timestamp = datetime.fromisoformat(entry.archive_timestamp.replace("Z", "+00:00"))
         research = research_text(entry, archive_dir)
-        contexts.append(QuestionContext(entry, question, bench_resolution(entry, question), research, timestamp))
+        contexts.append(QuestionContext(entry, question, manifest_resolution(entry, question), research, timestamp))
     return contexts

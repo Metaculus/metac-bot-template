@@ -1,4 +1,4 @@
-"""Outcome-free forecast movement summaries for the cross-pollination bench."""
+"""Outcome-free forecast movement summaries for cross-pollination backtests."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from metaculus_bot.backtest.experiments.cross_pollination_aggregate import (
     variant_median,
 )
 from metaculus_bot.backtest.experiments.cross_pollination_rows import STAGE_FIRST, UPDATE_VARIANTS, CallRow
-from metaculus_bot.backtest.manifest import Manifest, bench_resolution, rebuild_question
+from metaculus_bot.backtest.manifest import Manifest, manifest_resolution, rebuild_question
 from metaculus_bot.scoring_common import baseline_to_peer_factor
 
 
@@ -218,7 +218,7 @@ def production_proxy(scores: Sequence[AggregateScore], manifest: Manifest) -> di
                 distances[entry.qtype][variant].append(
                     forecast_distance(entry.qtype, aggregates[aggregate].forecast, production_forecast)
                 )
-        resolution = bench_resolution(entry, question)
+        resolution = manifest_resolution(entry, question)
         prod_score = score_forecast(question, resolution, production_forecast)
         production_peer_scores[entry.qtype].append(
             prod_score * baseline_to_peer_factor(entry.qtype, n_options=entry.n_options)

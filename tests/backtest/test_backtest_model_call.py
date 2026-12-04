@@ -1,4 +1,4 @@
-"""Serialized request and key-routing contracts for the cross-pollination bench."""
+"""Serialized request and key-routing contracts for backtest model calls."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ import pytest
 from metaculus_bot.api_key_utils import should_route_via_donated_key
 from metaculus_bot.backtest import model_call as paid_call
 from metaculus_bot.backtest import model_call as request
-from metaculus_bot.backtest.models import BENCH_MODELS, BenchModel
+from metaculus_bot.backtest.models import CHEAP_MODELS, BacktestModel
 from metaculus_bot.constants import (
     DONATED_OPENROUTER_KEY_ENABLED_ENV,
     OAI_ANTH_OPENROUTER_KEY_ENV,
@@ -86,7 +86,7 @@ def openrouter_stub() -> Generator[OpenRouterStub, None, None]:
 
 async def call_stub(
     openrouter_stub: OpenRouterStub,
-    model: BenchModel,
+    model: BacktestModel,
     messages: list[dict[str, Any]],
     *,
     session: str = "xpoll-101-haiku",
@@ -101,7 +101,7 @@ async def call_stub(
 
 @pytest.mark.asyncio
 async def test_first_call_body_is_one_block_with_the_breakpoint(openrouter_stub: OpenRouterStub) -> None:
-    await call_stub(openrouter_stub, BENCH_MODELS[0], request.first_messages(PROMPT))
+    await call_stub(openrouter_stub, CHEAP_MODELS[0], request.first_messages(PROMPT))
     body, _ = openrouter_stub.requests[0]
     assert body["messages"][0]["content"] == [
         {"type": "text", "text": CACHED_PREFIX, "cache_control": {"type": "ephemeral"}}
@@ -109,9 +109,9 @@ async def test_first_call_body_is_one_block_with_the_breakpoint(openrouter_stub:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("model", [BENCH_MODELS[0], BENCH_MODELS[2]], ids=["haiku", "glm"])
+@pytest.mark.parametrize("model", [CHEAP_MODELS[0], CHEAP_MODELS[2]], ids=["haiku", "glm"])
 async def test_update_body_keeps_the_breakpoint_on_the_first_block_only(
-    openrouter_stub: OpenRouterStub, model: BenchModel
+    openrouter_stub: OpenRouterStub, model: BacktestModel
 ) -> None:
     await call_stub(openrouter_stub, model, request.update_messages(PROMPT, UPDATE))
     message = openrouter_stub.requests[0][0]["messages"][0]
@@ -124,14 +124,14 @@ async def test_update_body_keeps_the_breakpoint_on_the_first_block_only(
 
 @pytest.mark.asyncio
 async def test_the_deepseek_body_carries_no_marker(openrouter_stub: OpenRouterStub) -> None:
-    await call_stub(openrouter_stub, BENCH_MODELS[1], request.first_messages(PROMPT))
+    await call_stub(openrouter_stub, CHEAP_MODELS[1], request.first_messages(PROMPT))
     content = openrouter_stub.requests[0][0]["messages"][0]["content"]
     assert content == [{"type": "text", "text": CACHED_PREFIX}]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("model", BENCH_MODELS, ids=lambda model: model.label)
-async def test_body_pins_provider_session_and_reasoning(openrouter_stub: OpenRouterStub, model: BenchModel) -> None:
+@pytest.mark.parametrize("model", CHEAP_MODELS, ids=lambda model: model.label)
+async def test_body_pins_provider_session_and_reasoning(openrouter_stub: OpenRouterStub, model: BacktestModel) -> None:
     await call_stub(openrouter_stub, model, request.first_messages(PROMPT), session=f"xpoll-101-{model.label}")
     body = openrouter_stub.requests[0][0]
     assert body["provider"] == {"only": [model.provider_only]}
@@ -147,11 +147,11 @@ async def test_body_pins_provider_session_and_reasoning(openrouter_stub: OpenRou
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("model", "expected_key"),
-    [(BENCH_MODELS[0], "sk-shared"), (BENCH_MODELS[1], "sk-personal"), (BENCH_MODELS[2], "sk-personal")],
+    [(CHEAP_MODELS[0], "sk-shared"), (CHEAP_MODELS[1], "sk-personal"), (CHEAP_MODELS[2], "sk-personal")],
     ids=["haiku", "deepseek", "glm"],
 )
 async def test_only_haiku_uses_the_shared_key(
-    openrouter_stub: OpenRouterStub, model: BenchModel, expected_key: str
+    openrouter_stub: OpenRouterStub, model: BacktestModel, expected_key: str
 ) -> None:
     await call_stub(openrouter_stub, model, request.first_messages(PROMPT))
     assert openrouter_stub.requests[0][1] == f"Bearer {expected_key}"
@@ -167,7 +167,7 @@ def test_split_key_environment_scrubs_the_shared_key(monkeypatch: pytest.MonkeyP
     assert keys == request.BenchKeys(shared="sk-shared", personal="sk-personal")
     assert OAI_ANTH_OPENROUTER_KEY_ENV not in os.environ
     assert should_route_via_donated_key("openrouter/anthropic/claude-haiku-5.5") is False
-    assert paid_call.build_parser_llm(BENCH_MODELS[0].slug).litellm_kwargs.get("api_key") != "sk-shared"
+    assert paid_call.build_parser_llm(CHEAP_MODELS[0].slug).litellm_kwargs.get("api_key") != "sk-shared"
 
 
 @pytest.mark.parametrize(
@@ -186,7 +186,7 @@ def test_split_key_environment_requires_both_keys(monkeypatch: pytest.MonkeyPatc
 
 @pytest.mark.asyncio
 async def test_the_reply_keeps_usage_provider_and_cache_write(openrouter_stub: OpenRouterStub) -> None:
-    reply = await call_stub(openrouter_stub, BENCH_MODELS[1], request.first_messages(PROMPT))
+    reply = await call_stub(openrouter_stub, CHEAP_MODELS[1], request.first_messages(PROMPT))
     assert reply.reply.tokens.cached == 80
     assert reply.cache_write_tokens == 7
     assert reply.upstream_provider == "DeepSeek"
@@ -214,9 +214,9 @@ async def test_sync_call_preserves_reply_when_byok_upstream_cost_missing(monkeyp
     monkeypatch.setattr(paid_call.litellm, "acompletion", complete)
     messages = request.first_messages("prompt")
     call = request.PlannedCall(
-        request.CallKey(1, "arm", BENCH_MODELS[0].label, 1), messages, request.message_sha256(messages), "session", {}
+        request.CallKey(1, "arm", CHEAP_MODELS[0].label, 1), messages, request.message_sha256(messages), "session", {}
     )
-    reply = await request.sync_call(BENCH_MODELS[0], request.BacktestKeys("fake", "fake"), call)
+    reply = await request.sync_call(CHEAP_MODELS[0], request.BacktestKeys("fake", "fake"), call)
     assert reply.reply.text == "paid reply"
     assert reply.response_id == "paid-response"
     assert reply.usage["is_byok"] is True
