@@ -89,7 +89,7 @@ stale archive silently drops recent questions and receipts. Non-negotiable first
 The standing set, each reconciling explicitly with the prior round's same-named dim doc
 (agree / disagree / refine + why):
 
-- numeric width + PIT (width_monitor eras, cov80/cov50/cov@10, PIT std, band-miss lo/hi)
+- numeric width + PIT (width_monitor eras, cov80/cov50/cov@10, PIT std, band-miss lo/hi), plus the per-member 5th-to-95th-percentile interval-coverage table by era
 - binary + MC calibration (Beta-Binomial CIs per bucket, slope/intercept by era)
 - per-model (through `per_model_cohort`; **ex-floor means + declared-band miss rates** —
   the −219.97 log-score floor censoring once flipped a worst-member conclusion)
