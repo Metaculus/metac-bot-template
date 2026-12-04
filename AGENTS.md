@@ -23,6 +23,7 @@ run, surface the exact command and rough cost, then stop.
 | `make test_live` | the only suite leaving the network; a `:free` slug, so cents, but real calls needing a key |
 | `make probe_resolver QUESTION=<id>` | resolver grid, personal key; refuses without `ARGS="--i-accept-spend"` |
 | `make probe_forecaster_timing ARGS="--qid <id> --model <name> --i-accept-spend"` | one forecaster call; roughly $0.10 Argon or $0.50 Fable |
+| `make probe_agent_forecaster ARGS="--qid <id> --i-accept-spend"` | live agent forecaster; about $1.20/question with `--loop-only`, about $2.75/question with all three forecasters; no publish |
 | `uv run python scripts/probes/gemini_verify.py --i-accept-spend` | three live google-genai calls, personal AI Studio key; refuses without the flag |
 | Any bot workflow run or dispatch (`run_bot_on_*.yaml`, `test_bot*.yaml`); any edit to a `schedule:` block or to a research or model flag that adds runs or raises per-run cost | spends and publishes exactly as a local run |
 | `make cronjob_dispatch_setup ARGS="--apply"` | every firing it adds is a paid, publishing bot run |

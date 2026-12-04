@@ -1,4 +1,4 @@
-.PHONY: install lock test test_verbose all lint lint_imports deps format typecheck typecheck_ty cov audit run precommit precommit_all precommit_install analyze_correlations analyze_correlations_latest test_e2e test_live test_fast check_credits sync_research sync_telemetry sync_raw_research sync_all resync_from_store backfill_research download_research download_run_logs download_raw_research backfill_comments score_ghosts close_margin_watch supply_probe supply_probe_mantic probe_slugs verify_pull cost_report dispatch_watch cronjob_dispatch_setup run_mantic run_mantic_one backtest probe_resolver probe_forecaster_timing replay_ladder artifacts_link artifacts_check artifacts_migrate trace_index review aggregation_replay
+.PHONY: install lock test test_verbose all lint lint_imports deps format typecheck typecheck_ty cov audit run precommit precommit_all precommit_install analyze_correlations analyze_correlations_latest test_e2e test_live test_fast check_credits sync_research sync_telemetry sync_raw_research sync_all resync_from_store backfill_research download_research download_run_logs download_raw_research backfill_comments score_ghosts close_margin_watch supply_probe supply_probe_mantic probe_slugs verify_pull cost_report dispatch_watch cronjob_dispatch_setup run_mantic run_mantic_one backtest probe_resolver probe_forecaster_timing probe_agent_forecaster replay_ladder artifacts_link artifacts_check artifacts_migrate trace_index review aggregation_replay
 
 # Stream logs live from recipes; avoid per-target buffering
 MAKEFLAGS += --output-sync=none
@@ -327,6 +327,11 @@ probe_resolver:
 
 probe_forecaster_timing:
 	uv run python scripts/probes/forecaster_timing_probe.py $(ARGS)
+
+# Agent forecaster probe, with publishing disabled. PAID (ask-first gate, see AGENTS.md): about
+# $1.20 per question with --loop-only and about $2.75 per question with all three forecasters.
+probe_agent_forecaster:
+	uv run python scripts/probes/agent_forecaster_probe.py $(ARGS)
 
 # Trigger-delivery watch: per bot workflow and per UTC day, how many `schedule` and
 # `workflow_dispatch` runs GitHub Actions ran and how they concluded, against the cron entries
