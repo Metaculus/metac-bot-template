@@ -10,11 +10,11 @@ import openai
 import pytest
 
 from metaculus_bot import value_extraction
-from scripts.probes.bench_common.paid_call import EMPTY_REPLY_ERROR, SpendMeter
-from scripts.probes.cross_pollination_bench import request, schedule
+from metaculus_bot.backtest import model_call as request
+from metaculus_bot.backtest.model_call import EMPTY_REPLY_ERROR, SpendMeter, message_sha256
+from metaculus_bot.backtest.models import BENCH_MODELS
+from scripts.probes.cross_pollination_bench import schedule
 from scripts.probes.cross_pollination_bench.manifest import build_contexts, build_manifest
-from scripts.probes.cross_pollination_bench.models import BENCH_MODELS
-from scripts.probes.cross_pollination_bench.request import message_sha256
 from scripts.probes.cross_pollination_bench.rows import BenchCallRow, append_row, call_key, load_rows, saved_replies
 from scripts.probes.cross_pollination_bench.schedule import (
     MAIN_RUN,

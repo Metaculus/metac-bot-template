@@ -4,10 +4,10 @@ from pathlib import Path
 
 import pytest
 
+from metaculus_bot.backtest.models import ALL_BENCH_MODELS, BENCH_MODELS, model_by_label
 from metaculus_bot.constants import CROSS_POLLINATION_BENCH_SONNET_MODEL
 from scripts.probes.cross_pollination_bench import estimate, report
 from scripts.probes.cross_pollination_bench.manifest import Manifest, build_contexts, build_manifest
-from scripts.probes.cross_pollination_bench.models import ALL_BENCH_MODELS, BENCH_MODELS, model_by_label
 from scripts.probes.cross_pollination_bench.rows import BenchCallRow
 from scripts.probes.cross_pollination_bench.schedule import RunConfig
 from tests.cross_pollination_bench_fakes import write_fake_round

@@ -19,13 +19,19 @@ from metaculus_bot.aggregation_strategies import (
     combine_multiple_choice_predictions,
     combine_numeric_predictions,
 )
+from metaculus_bot.backtest.reply_scoring import (
+    STATUS_SCORED,
+    Resolution,
+    publish_binary,
+    score_binary,
+    score_mc,
+    score_numeric,
+)
 from metaculus_bot.mc_processing import clamp_and_renormalize_probs
 from metaculus_bot.numeric.pchip_cdf import build_cdf_value_grid
 from metaculus_bot.numeric.pchip_processing import create_pchip_numeric_distribution
 from metaculus_bot.numeric.validation import resolve_zero_point
 from metaculus_bot.scoring_common import baseline_to_peer_factor
-from scripts.probes.bench_common.records import STATUS_SCORED
-from scripts.probes.bench_common.scoring import Resolution, publish_binary, score_binary, score_mc, score_numeric
 from scripts.probes.cross_pollination_bench.manifest import (
     Manifest,
     ManifestQuestion,

@@ -183,8 +183,8 @@ def test_load_paired_rows_hashes_and_groups(tmp_path: Path) -> None:
 
 
 def test_analyze_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_comparison: dict) -> None:
+    from metaculus_bot.backtest.models import BENCH_MODELS
     from scripts.probes.cross_pollination_bench.manifest import build_manifest, write_manifest
-    from scripts.probes.cross_pollination_bench.models import BENCH_MODELS
     from tests.cross_pollination_bench_fakes import FakeBenchModel, write_fake_round
     from tests.test_cross_pollination_bench_cli import _patch_cli
 

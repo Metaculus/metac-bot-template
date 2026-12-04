@@ -9,9 +9,9 @@ from unittest.mock import MagicMock
 from forecasting_tools import BinaryQuestion, MultipleChoiceQuestion, NumericQuestion
 
 from metaculus_bot import prompts
+from metaculus_bot.backtest.prompting import prompt_clock
+from metaculus_bot.backtest.reply_scoring import score_reply
 from metaculus_bot.numeric.config import STANDARD_PERCENTILES
-from scripts.probes.bench_common.prompting import prompt_clock
-from scripts.probes.bench_common.scoring import score_reply
 
 
 def _common(qid: int) -> dict[str, Any]:

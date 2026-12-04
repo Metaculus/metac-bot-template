@@ -15,7 +15,8 @@ from unittest.mock import MagicMock
 
 from forecasting_tools.data_models.questions import MetaculusQuestion
 
-from scripts.probes.bench_common.paid_call import SpendMeter
+from metaculus_bot.backtest.model_call import BenchReply, SpendMeter
+from metaculus_bot.backtest.models import BENCH_MODELS
 from scripts.probes.cross_pollination_bench import report as cross_report
 from scripts.probes.cross_pollination_bench.manifest import (
     QuestionContext,
@@ -23,8 +24,6 @@ from scripts.probes.cross_pollination_bench.manifest import (
     build_manifest,
     write_manifest,
 )
-from scripts.probes.cross_pollination_bench.models import BENCH_MODELS
-from scripts.probes.cross_pollination_bench.request import BenchReply
 from scripts.probes.cross_pollination_bench.rows import BenchCallRow, call_key
 from scripts.probes.cross_pollination_bench.schedule import MAIN_RUN, RunConfig, run_questions
 from scripts.probes.prompt_trim_bench import report as trim_report

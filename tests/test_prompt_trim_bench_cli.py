@@ -8,7 +8,9 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
-from scripts.probes.bench_common.batch_api import BatchCoordinator
+from metaculus_bot.backtest.batch_call import BatchCoordinator
+from metaculus_bot.backtest.model_call import first_messages, message_sha256
+from metaculus_bot.backtest.models import BENCH_MODELS
 from scripts.probes.cross_pollination_bench import cli as cross_pollination_cli
 from scripts.probes.cross_pollination_bench import estimate
 from scripts.probes.cross_pollination_bench.manifest import (
@@ -17,12 +19,10 @@ from scripts.probes.cross_pollination_bench.manifest import (
     load_manifest,
     write_manifest,
 )
-from scripts.probes.cross_pollination_bench.models import BENCH_MODELS
-from scripts.probes.cross_pollination_bench.request import first_messages, message_sha256
 from scripts.probes.cross_pollination_bench.rows import BenchCallRow, load_rows
 from scripts.probes.prompt_trim_bench import cli, report
+from tests.backtest.test_backtest_batch_call import FakeBatchServer
 from tests.cross_pollination_bench_fakes import FakeBenchModel, first_reply, write_fake_round
-from tests.test_batch_api_offline import FakeBatchServer
 
 
 def _current_rows(contexts, *, draws=(1, 2), corrupt: int | None = None) -> list[BenchCallRow]:

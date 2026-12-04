@@ -15,10 +15,10 @@ import numpy as np
 from forecasting_tools import MultipleChoiceQuestion, NumericQuestion
 from forecasting_tools.data_models.questions import OutOfBoundsResolution
 
+from metaculus_bot.backtest.model_call import EMPTY_REPLY_ERROR
+from metaculus_bot.backtest.reply_scoring import STATUS_API_ERROR, STATUS_SCORED, resolution_label
 from metaculus_bot.performance_analysis.paired_comparison import PairedScoreRow, compare_paired
 from metaculus_bot.scoring_common import baseline_to_peer_factor, brier_score, resolution_to_bucket_index
-from scripts.probes.bench_common.paid_call import EMPTY_REPLY_ERROR
-from scripts.probes.bench_common.records import STATUS_API_ERROR, STATUS_SCORED, resolution_label
 from scripts.probes.cross_pollination_bench.aggregate import score_forecast
 from scripts.probes.cross_pollination_bench.manifest import (
     Manifest,

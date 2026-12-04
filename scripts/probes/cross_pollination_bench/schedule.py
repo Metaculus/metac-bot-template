@@ -11,24 +11,32 @@ from typing import Any, cast
 import openai
 from forecasting_tools import GeneralLlm, MultipleChoiceQuestion
 
-from metaculus_bot.exceptions import UnitMismatchError, ValueExtractionError
-from scripts.probes.bench_common.paid_call import (
+from metaculus_bot.backtest.model_call import (
     ACCOUNT_REFUSAL_STATUSES,
     EMPTY_REPLY_ERROR,
     ERROR_TEXT_LIMIT,
+    BenchModelCall,
+    BenchReply,
     SpendMeter,
+    bench_call_identity,
+    first_messages,
+    key_alias,
+    message_sha256,
+    session_id,
+    update_messages,
 )
-from scripts.probes.bench_common.records import (
+from metaculus_bot.backtest.models import BenchModel
+from metaculus_bot.backtest.reply_scoring import (
     STATUS_API_ERROR,
     STATUS_BUILD_FAILED,
     STATUS_EXTRACTION_FAILED,
     STATUS_SCORED,
     STATUS_SKIPPED_SPEND_CAP,
     STATUS_UNIT_MISMATCH,
+    score_reply,
 )
-from scripts.probes.bench_common.scoring import score_reply
+from metaculus_bot.exceptions import UnitMismatchError, ValueExtractionError
 from scripts.probes.cross_pollination_bench.manifest import QuestionContext
-from scripts.probes.cross_pollination_bench.models import BenchModel
 from scripts.probes.cross_pollination_bench.prompts import (
     PeerAnswer,
     Variant,
@@ -36,16 +44,6 @@ from scripts.probes.cross_pollination_bench.prompts import (
     peer_order,
     render_forecast_values,
     update_block,
-)
-from scripts.probes.cross_pollination_bench.request import (
-    BenchModelCall,
-    BenchReply,
-    bench_call_identity,
-    first_messages,
-    key_alias,
-    message_sha256,
-    session_id,
-    update_messages,
 )
 from scripts.probes.cross_pollination_bench.rows import (
     STAGE_FIRST,

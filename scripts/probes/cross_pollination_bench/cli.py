@@ -13,19 +13,22 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
-from metaculus_bot.credit_telemetry import drain_litellm_callbacks, install_role_spend_tracker
-from metaculus_bot.performance_analysis.posterior_summary import DEFAULT_CHAINS, DEFAULT_DRAWS, DEFAULT_TUNE
-from scripts.probes.bench_common.batch_api import BatchBudget, BatchCoordinator
-from scripts.probes.bench_common.batch_run_lock import BatchRunLock
-from scripts.probes.bench_common.cli_support import positive_finite_float, positive_int, run_logging
-from scripts.probes.bench_common.paid_call import (
+from metaculus_bot.backtest.batch_call import BatchBudget, BatchCoordinator
+from metaculus_bot.backtest.model_call import (
     CALL_RETRIES,
     CALL_TIMEOUT_S,
     MAX_COMPLETION_TOKENS,
     SpendMeter,
+    build_bench_model_call,
     build_parser_llm,
     parser_ledger_usd,
+    split_key_environment,
 )
+from metaculus_bot.backtest.models import BENCH_MODELS, REASONING
+from metaculus_bot.backtest.run_dir import BatchRunLock, run_logging
+from metaculus_bot.credit_telemetry import drain_litellm_callbacks, install_role_spend_tracker
+from metaculus_bot.performance_analysis.posterior_summary import DEFAULT_CHAINS, DEFAULT_DRAWS, DEFAULT_TUNE
+from scripts.probes.bench_common.cli_support import positive_finite_float, positive_int
 from scripts.probes.cross_pollination_bench.analysis import load_paired_rows, run_analysis
 from scripts.probes.cross_pollination_bench.estimate import RunEstimate, estimate_run, print_plan
 from scripts.probes.cross_pollination_bench.manifest import (
@@ -38,9 +41,7 @@ from scripts.probes.cross_pollination_bench.manifest import (
     load_manifest,
     write_manifest,
 )
-from scripts.probes.cross_pollination_bench.models import BENCH_MODELS, REASONING
 from scripts.probes.cross_pollination_bench.report import write_analysis_outputs, write_outputs
-from scripts.probes.cross_pollination_bench.request import build_bench_model_call, split_key_environment
 from scripts.probes.cross_pollination_bench.rows import BenchCallRow, append_row, load_rows, saved_replies
 from scripts.probes.cross_pollination_bench.schedule import MAIN_RUN, SMOKE_RUN, RunConfig, run_questions
 

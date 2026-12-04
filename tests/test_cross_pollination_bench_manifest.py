@@ -10,12 +10,13 @@ from forecasting_tools import BinaryQuestion, MultipleChoiceQuestion, NumericQue
 from forecasting_tools.data_models.questions import DiscreteQuestion, OutOfBoundsResolution
 
 from metaculus_bot import prompts
+from metaculus_bot.backtest import models
 from metaculus_bot.constants import (
     CROSS_POLLINATION_BENCH_DEEPSEEK_MODEL,
     CROSS_POLLINATION_BENCH_GLM_MODEL,
     CROSS_POLLINATION_BENCH_HAIKU_MODEL,
 )
-from scripts.probes.cross_pollination_bench import manifest, models
+from scripts.probes.cross_pollination_bench import manifest
 from scripts.probes.cross_pollination_bench.manifest import (
     assign_event_keys,
     bench_resolution,

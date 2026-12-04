@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.probes.bench_common.batch_run_lock import BatchRunLock, BatchRunLockedError
+from metaculus_bot.backtest.run_dir import BatchRunLock, BatchRunLockedError
 
 
 def test_batch_run_lock_excludes_another_open_file_description(tmp_path: Path) -> None:
@@ -18,7 +18,7 @@ def test_batch_run_lock_excludes_another_process(tmp_path: Path) -> None:
     child_script = """
 from pathlib import Path
 import sys
-from scripts.probes.bench_common.batch_run_lock import BatchRunLock, BatchRunLockedError
+from metaculus_bot.backtest.run_dir import BatchRunLock, BatchRunLockedError
 try:
     with BatchRunLock(Path(sys.argv[1])):
         raise SystemExit(2)

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.probes.bench_common.records import STATUS_SCORED
+from metaculus_bot.backtest.reply_scoring import STATUS_SCORED
 from scripts.probes.cross_pollination_bench.aggregate import FIRST_MEDIAN, AggregateScore
 from scripts.probes.cross_pollination_bench.manifest import Manifest, build_manifest
 from scripts.probes.cross_pollination_bench.movement import (

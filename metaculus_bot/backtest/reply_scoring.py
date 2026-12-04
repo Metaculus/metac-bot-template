@@ -8,9 +8,11 @@ CDF build, fail-shut unit-mismatch guard) before its CDF is scored.
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from forecasting_tools import BinaryQuestion, GeneralLlm, MultipleChoiceQuestion, NumericQuestion
@@ -31,6 +33,41 @@ from metaculus_bot.value_extraction import extract_binary, extract_mc, extract_n
 logger = logging.getLogger(__name__)
 
 Resolution = bool | float | OutOfBoundsResolution | str
+
+STATUS_SCORED = "scored"
+STATUS_EXTRACTION_FAILED = "extraction_failed"
+STATUS_BUILD_FAILED = "build_failed"
+STATUS_UNIT_MISMATCH = "unit_mismatch"
+STATUS_API_ERROR = "api_error"
+STATUS_SKIPPED_SPEND_CAP = "skipped_spend_cap"
+
+
+def read_jsonl(path: Path) -> list[dict[str, Any]]:
+    with path.open(encoding="utf-8") as handle:
+        return [json.loads(line) for line in handle if line.strip()]
+
+
+def typed_resolution(pair: dict[str, Any], question: MetaculusQuestion) -> Resolution:
+    """Convert the parsed dataset resolution to the representation used by production scoring."""
+    parsed = pair["resolution_parsed"]
+    question_id = pair["question_id"]
+    if isinstance(question, BinaryQuestion):
+        if not isinstance(parsed, bool):
+            raise ValueError(f"binary question {question_id} resolution is {parsed!r}, not a bool")
+        return parsed
+    if isinstance(question, MultipleChoiceQuestion):
+        if parsed not in question.options:
+            raise ValueError(f"question {question_id} resolved {parsed!r}, not one of {question.options}")
+        return str(parsed)
+    if isinstance(parsed, bool) or not isinstance(parsed, (int, float, str)):
+        raise ValueError(f"numeric question {question_id} resolution is {parsed!r}")
+    if isinstance(parsed, str):
+        return OutOfBoundsResolution(parsed)
+    return float(parsed)
+
+
+def resolution_label(resolution: Resolution) -> str:
+    return resolution.value if isinstance(resolution, OutOfBoundsResolution) else str(resolution)
 
 
 def _resolution_float(question: NumericQuestion, resolution: float | OutOfBoundsResolution) -> float:

@@ -13,13 +13,12 @@ from typing import Any, cast
 from forecasting_tools import BinaryQuestion, MetaculusApi, MultipleChoiceQuestion, NumericQuestion
 from forecasting_tools.data_models.questions import DiscreteQuestion, MetaculusQuestion
 
+from metaculus_bot.backtest.prompting import prompt_clock, render_prompt
 from metaculus_bot.backtest.question_prep import _prepare_question_for_backtest
+from metaculus_bot.backtest.reply_scoring import Resolution, typed_resolution
 from metaculus_bot.constants import PLATFORM_METACULUS
 from metaculus_bot.performance_analysis.id_mapping import record_platform
 from metaculus_bot.prompts import forecasting_window_at
-from scripts.probes.bench_common.prompting import prompt_clock, render_prompt
-from scripts.probes.bench_common.records import typed_resolution
-from scripts.probes.bench_common.scoring import Resolution
 
 LEAK_CUTOFF_DATE = date(2026, 9, 17)
 NEWEST_MODEL_RELEASE_DATE = date(2026, 10, 17)

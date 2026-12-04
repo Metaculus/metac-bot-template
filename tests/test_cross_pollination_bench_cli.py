@@ -8,11 +8,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from scripts.probes.bench_common import paid_call
-from scripts.probes.bench_common.paid_call import SpendMeter
+from metaculus_bot.backtest import spend
+from metaculus_bot.backtest.model_call import SpendMeter
+from metaculus_bot.backtest.models import BENCH_MODELS
 from scripts.probes.cross_pollination_bench import cli, estimate, report
 from scripts.probes.cross_pollination_bench.manifest import build_contexts, build_manifest, write_manifest
-from scripts.probes.cross_pollination_bench.models import BENCH_MODELS
 from scripts.probes.cross_pollination_bench.rows import BenchCallRow
 from scripts.probes.cross_pollination_bench.schedule import MAIN_RUN
 from tests.cross_pollination_bench_fakes import FakeBenchModel, write_fake_round
@@ -184,7 +184,7 @@ def test_end_to_end_with_a_fake_model(tmp_path: Path, monkeypatch: pytest.Monkey
     monkeypatch.setattr(cli, "split_key_environment", lambda: order.append("keys") or object())
     parser_charge = [0.03]
     monkeypatch.setattr(cli, "parser_ledger_usd", lambda: parser_charge[0])
-    monkeypatch.setattr(paid_call, "parser_ledger_usd", lambda: parser_charge[0])
+    monkeypatch.setattr(spend, "parser_ledger_usd", lambda: parser_charge[0])
 
     def build_call(model, keys):
         order.append("client")

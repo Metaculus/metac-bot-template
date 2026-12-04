@@ -14,12 +14,11 @@ import openai
 from forecasting_tools import BinaryQuestion, MultipleChoiceQuestion, NumericQuestion
 from forecasting_tools.data_models.questions import DiscreteQuestion, MetaculusQuestion
 
+from metaculus_bot.backtest.model_call import BenchReply, ModelReply
+from metaculus_bot.backtest.models import BenchModel, model_by_label
 from metaculus_bot.credit_telemetry import TokenCounts
 from metaculus_bot.numeric.config import STANDARD_PERCENTILES
-from scripts.probes.bench_common.paid_call import ModelReply
-from scripts.probes.cross_pollination_bench.models import BenchModel, model_by_label
 from scripts.probes.cross_pollination_bench.prompts import UPDATE_ROUND_MARKER
-from scripts.probes.cross_pollination_bench.request import BenchReply
 
 
 @dataclass

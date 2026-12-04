@@ -6,8 +6,8 @@ from pathlib import Path
 import pytest
 
 from metaculus_bot import prompts as production_prompts
+from metaculus_bot.backtest.prompting import render_prompt
 from metaculus_bot.prompts import MARKET_SNAPSHOT_SECTION_HEADER
-from scripts.probes.bench_common.prompting import render_prompt
 from scripts.probes.cross_pollination_bench.manifest import QuestionContext, build_contexts, build_manifest
 from scripts.probes.prompt_trim_bench.prompts import OUTPUT_FORMAT_START, trimmed_prompt
 from tests.cross_pollination_bench_fakes import write_fake_round

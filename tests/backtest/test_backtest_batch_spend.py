@@ -8,10 +8,10 @@ from typing import Any
 import httpx
 import pytest
 
-from scripts.probes.bench_common.batch_api import BatchBudget, BatchCoordinator
-from scripts.probes.bench_common.paid_call import SpendMeter
+from metaculus_bot.backtest.batch_call import BatchBudget, BatchCoordinator
+from metaculus_bot.backtest.model_call import SpendMeter
+from metaculus_bot.backtest.models import BenchModel, model_by_label
 from scripts.probes.cross_pollination_bench.manifest import QuestionContext, build_contexts, build_manifest
-from scripts.probes.cross_pollination_bench.models import BenchModel, model_by_label
 from scripts.probes.cross_pollination_bench.rows import (
     BenchCallRow,
     CallKey,

@@ -12,14 +12,14 @@ from typing import Any
 import pytest
 
 from metaculus_bot.api_key_utils import should_route_via_donated_key
+from metaculus_bot.backtest import model_call as paid_call
+from metaculus_bot.backtest import model_call as request
+from metaculus_bot.backtest.models import BENCH_MODELS, BenchModel
 from metaculus_bot.constants import (
     DONATED_OPENROUTER_KEY_ENABLED_ENV,
     OAI_ANTH_OPENROUTER_KEY_ENV,
     OPENROUTER_API_KEY_ENV,
 )
-from scripts.probes.bench_common import paid_call
-from scripts.probes.cross_pollination_bench import request
-from scripts.probes.cross_pollination_bench.models import BENCH_MODELS, BenchModel
 
 PROMPT = "Forecast prompt with exact bytes.\n"
 CACHED_PREFIX = "Forecast prompt with exact bytes."

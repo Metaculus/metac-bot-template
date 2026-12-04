@@ -9,8 +9,8 @@ from forecasting_tools.data_models.multiple_choice_report import PredictedOption
 from forecasting_tools.data_models.questions import MetaculusQuestion, NumericQuestion
 
 from metaculus_bot.aggregation_strategies import aggregate_multiple_choice_median
+from metaculus_bot.backtest.reply_scoring import STATUS_SCORED
 from metaculus_bot.numeric.utils import aggregate_numeric
-from scripts.probes.bench_common.records import STATUS_SCORED
 from scripts.probes.cross_pollination_bench.aggregate import (
     FIRST_MEDIAN,
     MECHANICAL_BLEND,

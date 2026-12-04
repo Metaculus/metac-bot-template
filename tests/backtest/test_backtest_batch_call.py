@@ -8,11 +8,10 @@ from typing import Any
 import httpx
 import pytest
 
-from scripts.probes.bench_common import batch_api
-from scripts.probes.bench_common.batch_api import BatchBudget, BatchCoordinator, BatchError
-from scripts.probes.bench_common.paid_call import SpendMeter
-from scripts.probes.cross_pollination_bench.models import BENCH_MODELS
-from scripts.probes.cross_pollination_bench.request import BenchReply, bench_call_identity, first_messages
+from metaculus_bot.backtest import batch_call as batch_api
+from metaculus_bot.backtest.batch_call import BatchBudget, BatchCoordinator, BatchError
+from metaculus_bot.backtest.model_call import BenchReply, SpendMeter, bench_call_identity, first_messages
+from metaculus_bot.backtest.models import BENCH_MODELS
 
 
 @pytest.fixture(autouse=True)

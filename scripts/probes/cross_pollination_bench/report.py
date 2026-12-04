@@ -8,7 +8,8 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
-from scripts.probes.bench_common.records import STATUS_SCORED
+from metaculus_bot.backtest.models import BENCH_MODELS, BenchModel
+from metaculus_bot.backtest.reply_scoring import STATUS_SCORED
 from scripts.probes.cross_pollination_bench.aggregate import (
     FIRST_MEDIAN,
     MECHANICAL_BLEND,
@@ -19,7 +20,6 @@ from scripts.probes.cross_pollination_bench.aggregate import (
 )
 from scripts.probes.cross_pollination_bench.analysis import _paired_rows_digest, decide, load_paired_rows
 from scripts.probes.cross_pollination_bench.manifest import Manifest
-from scripts.probes.cross_pollination_bench.models import BENCH_MODELS, BenchModel
 from scripts.probes.cross_pollination_bench.movement import (
     contrast_by_first_spread,
     correction_counts,

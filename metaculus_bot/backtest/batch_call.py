@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 import os
@@ -16,11 +15,18 @@ from typing import Any
 import httpx
 import openai
 
+from metaculus_bot.backtest.model_call import (
+    MAX_COMPLETION_TOKENS,
+    CallReply,
+    ModelReply,
+    bench_call_identity,
+    charged_usd,
+    message_sha256,
+)
+from metaculus_bot.backtest.models import BacktestModel
+from metaculus_bot.backtest.prompting import count_tokens
+from metaculus_bot.backtest.spend import BatchBudget, SpendMeter, _custom_id, _read_records
 from metaculus_bot.credit_telemetry import NO_TOKENS, TokenCounts, _CallUsage
-from scripts.probes.bench_common.paid_call import MAX_COMPLETION_TOKENS, ModelReply, SpendMeter, charged_usd
-from scripts.probes.bench_common.prompting import count_tokens
-from scripts.probes.cross_pollination_bench.models import REASONING, BenchModel
-from scripts.probes.cross_pollination_bench.request import BenchReply, bench_call_identity, message_sha256
 
 MAX_REQUESTS_PER_BATCH = 1000
 MAX_BATCH_BYTES = 190_000_000
@@ -71,7 +77,7 @@ class BatchClient:
             await asyncio.sleep(RATE_LIMIT_BACKOFF_SECONDS * 2**attempt)
         raise AssertionError("unreachable")
 
-    async def submit(self, model: BenchModel, requests: list[dict[str, Any]]) -> dict[str, Any]:
+    async def submit(self, model: BacktestModel, requests: list[dict[str, Any]]) -> dict[str, Any]:
         body = {
             "endpoint": "/v1/chat/completions",
             "model": model.slug,
@@ -135,60 +141,12 @@ class BatchClient:
                 raise BatchError("batch results page has no next cursor")
 
 
-class BatchBudget:
-    def __init__(self, meter: SpendMeter) -> None:
-        self.meter = meter
-        self.lock = asyncio.Lock()
-        self.pending: dict[str, float] = {}
-        self.settled = 0.0
-        self.initial_forecaster_usd = meter.forecaster_usd
-        self.loaded = False
-        self.recorded: dict[str, float] = {}
-
-    def initialize(self, path: Path) -> None:
-        if self.loaded:
-            return
-        self.loaded = True
-        rows = _read_records(path.parent / "calls.jsonl")
-        latest = {(r["question_id"], r["model"], r["draw"], r["stage"]): r for r in rows}
-        for row in latest.values():
-            if row.get("cost_usd") is None:
-                continue
-            custom_id = _custom_id((row["question_id"], row["model"], row["draw"], row["stage"]), row["prompt_sha256"])
-            self.recorded[custom_id] = row["cost_usd"]
-        for record in _read_records(path):
-            if record.get("event") == "rejected":
-                self.pending.pop(record["intent_id"], None)
-            elif record.get("event") == "failed":
-                self.pending.pop(record["batch_id"], None)
-            elif record.get("event") == "intent":
-                self.pending[record["intent_id"]] = record["estimate"]
-            elif "estimate" in record:
-                self.pending.pop(record.get("intent_id", ""), None)
-                already = sum(self.recorded.get(custom_id, 0.0) for custom_id in record["custom_ids"])
-                self.pending[record["batch_id"]] = max(0.0, record["estimate"] - already)
-            elif record.get("event") == "completed":
-                already = sum(self.recorded.get(custom_id, 0.0) for custom_id in record["custom_ids"])
-                self.pending[record["batch_id"]] = max(0.0, record["cost"] - already)
-
-    def committed(self) -> float:
-        parser_and_prior = self.meter.measured_usd - self.meter.forecaster_usd + self.initial_forecaster_usd
-        return parser_and_prior + self.settled + sum(self.pending.values())
-
-
 @dataclass
 class _Queued:
     custom_id: str
     messages: list[dict[str, Any]]
     session: str
-    future: asyncio.Future[BenchReply]
-
-
-def _read_records(path: Path) -> list[dict[str, Any]]:
-    if not path.exists():
-        return []
-    with path.open() as file:
-        return [json.loads(line) for line in file if line.strip()]
+    future: asyncio.Future[CallReply]
 
 
 def _append_record(path: Path, record: dict[str, Any]) -> None:
@@ -205,15 +163,10 @@ def _timestamp(value: Any) -> str:
     return str(value)
 
 
-def _custom_id(identity: tuple[int, str, int, str], digest: str) -> str:
-    key = json.dumps([*identity, digest], separators=(",", ":"))
-    return hashlib.sha256(key.encode()).hexdigest()
-
-
 class BatchCoordinator:
     def __init__(
         self,
-        model: BenchModel,
+        model: BacktestModel,
         *,
         api_key: str,
         meter: SpendMeter,
@@ -233,7 +186,7 @@ class BatchCoordinator:
         self.flush_task: asyncio.Task[None] | None = None
         self.recovery: dict[str, str] = {}
         self.unresolved: dict[str, list[str]] = {}
-        self.recovery_tasks: dict[str, asyncio.Task[dict[str, BenchReply | BatchError]]] = {}
+        self.recovery_tasks: dict[str, asyncio.Task[dict[str, CallReply | BatchError]]] = {}
         for record in _read_records(self.path):
             if record.get("model_label") != model.label:
                 continue
@@ -248,7 +201,7 @@ class BatchCoordinator:
                 for custom_id in record["custom_ids"]:
                     self.recovery[custom_id] = record["batch_id"]
 
-    async def call(self, messages: list[dict[str, Any]], session: str) -> BenchReply:
+    async def call(self, messages: list[dict[str, Any]], session: str) -> CallReply:
         identity = bench_call_identity.get()
         if identity is None:
             raise ValueError("batch calls require a question, model, draw and stage identity")
@@ -265,7 +218,7 @@ class BatchCoordinator:
             if custom_id in self.budget.recorded:
                 result.usage["batch_previously_recorded"] = True
             return result
-        future: asyncio.Future[BenchReply] = asyncio.get_running_loop().create_future()
+        future: asyncio.Future[CallReply] = asyncio.get_running_loop().create_future()
         self.queue.append(_Queued(custom_id, messages, session, future))
         if self.flush_task is not None and not self.flush_task.done():
             self.flush_task.cancel()
@@ -319,8 +272,8 @@ class BatchCoordinator:
                 "custom_id": item.custom_id,
                 "body": {
                     "messages": item.messages,
-                    "max_tokens": MAX_COMPLETION_TOKENS,
-                    "reasoning": REASONING,
+                    "max_tokens": self.model.max_tokens,
+                    "reasoning": self.model.reasoning,
                     "session_id": item.session,
                 },
             }
@@ -390,7 +343,7 @@ class BatchCoordinator:
                 raise BatchError(f"unknown batch status {batch['status']!r}")
             await asyncio.sleep(self.poll_interval)
 
-    async def _finish(self, batch_id: str) -> dict[str, BenchReply | BatchError]:
+    async def _finish(self, batch_id: str) -> dict[str, CallReply | BatchError]:
         batch = await self._await_terminal(batch_id)
         if batch["status"] != "completed":
             error = (batch.get("error") or {}).get("message") or batch["status"]
@@ -458,7 +411,7 @@ def _reported_charge(usage: dict[str, Any]) -> float | None:
     )
 
 
-def _allocate_batch_cost(missing: list[dict[str, Any]], unallocated: float, model: BenchModel) -> dict[str, float]:
+def _allocate_batch_cost(missing: list[dict[str, Any]], unallocated: float, model: BacktestModel) -> dict[str, float]:
     """Split the batch charge not covered by per-item costs across rows, in proportion to their token price."""
     weights = [
         row["response"]["body"]["usage"].get("prompt_tokens", 0) * model.batch_input_usd_per_m
@@ -474,8 +427,8 @@ def _allocate_batch_cost(missing: list[dict[str, Any]], unallocated: float, mode
 
 
 def _build_replies(
-    rows: list[dict[str, Any]], cost: float, model: BenchModel, batch: dict[str, Any]
-) -> dict[str, BenchReply | BatchError]:
+    rows: list[dict[str, Any]], cost: float, model: BacktestModel, batch: dict[str, Any]
+) -> dict[str, CallReply | BatchError]:
     good = [row for row in rows if not row.get("error") and (row.get("response") or {}).get("status_code") == 200]
     item_charges = {row["custom_id"]: _reported_charge(row["response"]["body"]["usage"]) for row in good}
     explicit = sum(charge for charge in item_charges.values() if charge is not None)
@@ -483,7 +436,7 @@ def _build_replies(
     allocations = _allocate_batch_cost(missing, cost - explicit, model)
     if explicit > cost + 1e-9 or (not missing and abs(explicit - cost) > 1e-9):
         raise BatchError("batch cost cannot be allocated across successful rows")
-    result: dict[str, BenchReply | BatchError] = {}
+    result: dict[str, CallReply | BatchError] = {}
     for row in rows:
         custom_id = row["custom_id"]
         response = row.get("response") or {}
@@ -505,7 +458,7 @@ def _build_replies(
             cached=prompt_details.get("cached_tokens", 0),
             reasoning=completion_details.get("reasoning_tokens", 0),
         )
-        result[custom_id] = BenchReply(
+        result[custom_id] = CallReply(
             ModelReply(body["choices"][0]["message"].get("content") or "", tokens, charge),
             usage,
             prompt_details.get("cache_write_tokens", 0),

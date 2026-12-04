@@ -20,38 +20,36 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from metaculus_bot.credit_telemetry import drain_litellm_callbacks, install_role_spend_tracker
-from metaculus_bot.performance_analysis.posterior_summary import DEFAULT_CHAINS, DEFAULT_DRAWS, DEFAULT_TUNE
-from scripts.probes.bench_common.batch_api import BatchBudget, BatchCoordinator
-from scripts.probes.bench_common.batch_run_lock import BatchRunLock
-from scripts.probes.bench_common.cli_support import positive_finite_float, positive_int, run_logging
-from scripts.probes.bench_common.paid_call import (
+from metaculus_bot.backtest.batch_call import BatchBudget, BatchCoordinator
+from metaculus_bot.backtest.model_call import (
     CALL_RETRIES,
     CALL_TIMEOUT_S,
     MAX_COMPLETION_TOKENS,
+    BenchKeys,
     SpendMeter,
+    build_bench_model_call,
     build_parser_llm,
+    first_messages,
+    message_sha256,
     parser_ledger_usd,
     personal_key_only_environment,
+    split_key_environment,
 )
-from scripts.probes.bench_common.records import STATUS_SCORED
-from scripts.probes.cross_pollination_bench.cli import _model_metadata as cross_pollination_model_metadata
-from scripts.probes.cross_pollination_bench.estimate import RunEstimate, estimate_run
-from scripts.probes.cross_pollination_bench.manifest import QuestionContext, build_contexts, load_manifest
-from scripts.probes.cross_pollination_bench.models import (
+from metaculus_bot.backtest.models import (
     ALL_BENCH_MODELS,
     BENCH_MODELS,
     REASONING,
     BenchModel,
     model_by_label,
 )
-from scripts.probes.cross_pollination_bench.request import (
-    BenchKeys,
-    build_bench_model_call,
-    first_messages,
-    message_sha256,
-    split_key_environment,
-)
+from metaculus_bot.backtest.reply_scoring import STATUS_SCORED
+from metaculus_bot.backtest.run_dir import BatchRunLock, run_logging
+from metaculus_bot.credit_telemetry import drain_litellm_callbacks, install_role_spend_tracker
+from metaculus_bot.performance_analysis.posterior_summary import DEFAULT_CHAINS, DEFAULT_DRAWS, DEFAULT_TUNE
+from scripts.probes.bench_common.cli_support import positive_finite_float, positive_int
+from scripts.probes.cross_pollination_bench.cli import _model_metadata as cross_pollination_model_metadata
+from scripts.probes.cross_pollination_bench.estimate import RunEstimate, estimate_run
+from scripts.probes.cross_pollination_bench.manifest import QuestionContext, build_contexts, load_manifest
 from scripts.probes.cross_pollination_bench.rows import STAGE_FIRST, BenchCallRow, append_row, load_rows, saved_replies
 from scripts.probes.cross_pollination_bench.schedule import RunConfig, run_questions
 from scripts.probes.prompt_trim_bench import report

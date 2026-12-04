@@ -16,7 +16,7 @@ KeyRoute = Literal["shared", "personal"]
 
 
 @dataclass(frozen=True)
-class BenchModel:
+class BacktestModel:
     label: str
     slug: str
     provider_only: str
@@ -30,10 +30,12 @@ class BenchModel:
     batch_output_usd_per_m: float
     batch_cache_read_usd_per_m: float
     batch_cache_write_usd_per_m: float | None
+    reasoning: dict[str, str]
+    max_tokens: int
 
 
-BENCH_MODELS: tuple[BenchModel, ...] = (
-    BenchModel(
+BENCH_MODELS: tuple[BacktestModel, ...] = (
+    BacktestModel(
         "haiku",
         CROSS_POLLINATION_BENCH_HAIKU_MODEL,
         "anthropic",
@@ -47,8 +49,10 @@ BENCH_MODELS: tuple[BenchModel, ...] = (
         0.25,
         0.005,
         0.0625,
+        {"effort": "medium"},
+        64_000,
     ),
-    BenchModel(
+    BacktestModel(
         "deepseek",
         CROSS_POLLINATION_BENCH_DEEPSEEK_MODEL,
         "deepseek",
@@ -62,8 +66,10 @@ BENCH_MODELS: tuple[BenchModel, ...] = (
         0.30,
         0.0015,
         None,
+        {"effort": "medium"},
+        64_000,
     ),
-    BenchModel(
+    BacktestModel(
         "glm",
         CROSS_POLLINATION_BENCH_GLM_MODEL,
         "z-ai",
@@ -77,11 +83,13 @@ BENCH_MODELS: tuple[BenchModel, ...] = (
         0.25,
         0.015,
         None,
+        {"effort": "medium"},
+        64_000,
     ),
 )
 
 # Keep Sonnet opt-in so adding a new research model does not silently change the established cross-pollination run.
-SONNET_BENCH_MODEL = BenchModel(
+SONNET_BENCH_MODEL = BacktestModel(
     "sonnet",
     CROSS_POLLINATION_BENCH_SONNET_MODEL,
     "anthropic",
@@ -95,14 +103,21 @@ SONNET_BENCH_MODEL = BenchModel(
     5.0,
     0.05,
     1.25,
+    {"effort": "medium"},
+    64_000,
 )
-ALL_BENCH_MODELS: tuple[BenchModel, ...] = (*BENCH_MODELS, SONNET_BENCH_MODEL)
+ALL_BENCH_MODELS: tuple[BacktestModel, ...] = (*BENCH_MODELS, SONNET_BENCH_MODEL)
 
 REASONING: dict[str, str] = {"effort": "medium"}
 
 
-def model_by_label(label: str) -> BenchModel:
+def model_by_label(label: str) -> BacktestModel:
     for model in ALL_BENCH_MODELS:
         if model.label == label:
             return model
     raise ValueError(f"unknown cross-pollination model label {label!r}")
+
+
+CHEAP_MODELS = BENCH_MODELS
+SONNET_MODEL = SONNET_BENCH_MODEL
+BenchModel = BacktestModel

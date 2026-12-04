@@ -1682,17 +1682,6 @@ The paid run is the operator's last step.
   (the donated key is forced off); the script prints its ceiling first and refuses without
   `ARGS="--i-accept-spend"`. Narrow with `ARGS="--grid current:high luna:low"` or
   `ARGS="--gaps 1,2"`.
-- `make strip_bench`: the paired section-strip bench forecasts every resolved gap-fill
-  pair four ways (the bundle as published, minus v1, minus v2, minus both) with one cheap
-  model on the personal OpenRouter key and scores the arms against the resolutions. No
-  research runs and nothing publishes; the estimate at the default three replicates is
-  about $1.25, under `--max-spend-usd` (default 10). A bare call prints the plan and
-  refuses, `ARGS="--dry-run"` is the free view, `ARGS="--i-accept-spend"` runs it, and
-  `ARGS="--rescore <run dir>"` rebuilds results offline. The default model is Meta's Muse
-  Spark 1.3 Contributor tier, which may train on prompts (accepted by the operator for this
-  open-source repo); the run stays blocked until the operator's OpenRouter account allows
-  training providers and confirms the 18+ attestation, which the first reachability call on
-  2026-09-09 hit as a 403 naming `age_18plus`.
 - `make cross_pollination_bench`: freezes resolved questions and archived research into a manifest, then compares
   independent forecasts with three update variants. `ARGS="--build-manifest --perf-json <path>"` performs Metaculus
   reads only. Inspect the estimate with `ARGS="--run-dir <dir> --dry-run"`; paid calls require a separate

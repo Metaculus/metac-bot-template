@@ -6,7 +6,7 @@ production render, so they are byte-identical to production by construction. Bet
 the rules that carry a receipt from a real miss, each taken verbatim from `metaculus_bot.prompts` (or sliced from the
 production render where the template writes it inline), and drops the persona, the phased analysis template and the
 generic checklist. The receipts for every kept rule are in docs/prompts.md under the constant's name. Render inside the
-production prompt clock (`bench_common.prompting.prompt_clock`), which also sets the status-quo line's date.
+production prompt clock (`metaculus_bot.backtest.prompting.prompt_clock`), which also sets the status-quo line's date.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from forecasting_tools import BinaryQuestion, MultipleChoiceQuestion, NumericQue
 from forecasting_tools.data_models.questions import MetaculusQuestion
 
 from metaculus_bot import prompts as production_prompts
-from scripts.probes.bench_common.prompting import render_prompt
+from metaculus_bot.backtest.prompting import render_prompt
 
 TEMPLATE_START = "Reproduce the following analysis template in your answer:"
 OUTPUT_FORMAT_START = "── STRUCTURED FORECAST"

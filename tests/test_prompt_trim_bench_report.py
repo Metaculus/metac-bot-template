@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
+from metaculus_bot.backtest.model_call import EMPTY_REPLY_ERROR
+from metaculus_bot.backtest.reply_scoring import STATUS_API_ERROR, STATUS_SCORED
 from metaculus_bot.scoring_common import baseline_to_peer_factor
-from scripts.probes.bench_common.paid_call import EMPTY_REPLY_ERROR
-from scripts.probes.bench_common.records import STATUS_API_ERROR, STATUS_SCORED
 from scripts.probes.cross_pollination_bench.aggregate import score_forecast
 from scripts.probes.cross_pollination_bench.manifest import Manifest, bench_resolution, build_manifest, rebuild_question
 from scripts.probes.cross_pollination_bench.rows import BenchCallRow

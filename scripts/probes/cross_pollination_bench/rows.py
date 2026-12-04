@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from scripts.probes.bench_common.records import (
+from metaculus_bot.backtest.reply_scoring import (
     STATUS_API_ERROR,
     STATUS_BUILD_FAILED,
     STATUS_EXTRACTION_FAILED,
