@@ -174,18 +174,12 @@ class _CallCapture:
         self.loop_results.append(result)
         return result
 
-    async def capture_completion(
-        self,
-        messages: list[dict[str, Any]],
-        tools_json: list[dict[str, Any]] | None,
-        /,
-        *,
-        tool_choice: str | None = None,
-    ) -> Any:
+    async def capture_completion(self, **kwargs: Any) -> Any:
+        # Patched over litellm.acompletion, which the loop transport calls with keyword arguments only.
         started = time.monotonic()
-        response = await self.original_completion(messages, tools_json, tool_choice=tool_choice)
+        response = await self.original_completion(**kwargs)
         usage = _usage_dict(response)
-        if _message_is_continuation(messages):
+        if _message_is_continuation(kwargs["messages"]):
             cache_read, cache_write = _cache_usage(usage)
             self.continuation_calls.append(
                 {

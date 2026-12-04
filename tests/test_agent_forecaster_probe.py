@@ -18,6 +18,7 @@ from metaculus_bot.research.agentic import llm as agentic_llm
 from metaculus_bot.research.agentic.types import CallUsage, ContinuationContext, LoopConfig, LoopResult, LoopTelemetry
 from scripts.probes.agent_forecaster_probe import (
     PRODUCTION_RESEARCH_FLAGS,
+    _CallCapture,
     apply_production_research_flags,
     build_forecaster,
     load_question_by_post_id,
@@ -162,13 +163,8 @@ class TestAgentForecasterProbe:
         async def fake_loop(*args: Any, **kwargs: Any) -> LoopResult:
             return loop_result
 
-        async def fake_completion(
-            messages: list[dict[str, Any]],
-            tools_json: list[dict[str, Any]] | None,
-            /,
-            *,
-            tool_choice: str | None = None,
-        ) -> ModelResponse:
+        async def fake_completion(**kwargs: Any) -> ModelResponse:
+            assert "messages" in kwargs  # litellm.acompletion is called with keyword arguments only
             return ModelResponse(
                 choices=[Choices(message=Message(role="assistant", content="forecast"), finish_reason="stop", index=0)],
                 usage=Usage(
@@ -189,7 +185,8 @@ class TestAgentForecasterProbe:
             async def forecast_questions(self, questions: list[BinaryQuestion]) -> list[object]:
                 await agentic_gap_fill.run_agentic_loop("system", "brief", [], LoopConfig(model="test"))
                 await agentic_llm.acompletion(
-                    [{"role": "user", "content": "Research is over; now forecast the question."}], None
+                    model="openrouter/anthropic/claude-opus-5.5",
+                    messages=[{"role": "user", "content": "Research is over; now forecast the question."}],
                 )
                 return [SimpleNamespace(explanation="# Comment", to_json=lambda: {"prediction": 0.6})]
 
@@ -235,3 +232,22 @@ class TestAgentForecasterProbe:
         assert saved["peer_transcript_file"] == "1.peer_transcript.txt"
         assert saved["comment_file"] == "1.comment.txt"
         assert (tmp_path / "1.peer_transcript.txt").read_text() == result["peer_transcript"]
+
+
+class TestCallCapture:
+    @pytest.mark.asyncio
+    async def test_completion_wrapper_accepts_litellm_keyword_call(self) -> None:
+        async def litellm_shaped(**kwargs: Any) -> ModelResponse:
+            return ModelResponse(
+                choices=[Choices(message=Message(role="assistant", content="ok"), finish_reason="stop", index=0)],
+                usage=Usage(prompt_tokens=10, completion_tokens=7, total_tokens=17),
+            )
+
+        async def unused(*args: Any, **kwargs: Any) -> Any:
+            return None
+
+        capture = _CallCapture(SimpleNamespace(), unused, litellm_shaped, unused, unused)  # type: ignore[arg-type]
+        await capture.capture_completion(
+            model="openrouter/anthropic/claude-opus-5.5", messages=[{"role": "user", "content": "q"}], tools=[]
+        )
+        assert capture.turn_output_tokens == [7]
