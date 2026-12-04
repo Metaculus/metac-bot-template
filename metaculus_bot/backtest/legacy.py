@@ -8,6 +8,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
+from metaculus_bot.backtest.manifest import _question_type, fetch_question
 from metaculus_bot.backtest.model_call import CallKey, custom_id
 from metaculus_bot.backtest.models import model_by_label
 from metaculus_bot.backtest.run_dir import CallRow, append_row, write_run_meta
@@ -138,3 +139,15 @@ def convert_legacy_run(cross_pollination_dir: Path, prompt_trim_dir: Path | None
             ],
         },
     )
+
+
+def cache_benchmarker_question(out_dir: Path, post_id: int, question_id: int) -> dict[str, Any]:
+    """Fetch a historical question once and retain its API data for later conversions."""
+    path = out_dir / "question_cache" / f"{post_id}_{question_id}.json"
+    if path.exists():
+        return json.loads(path.read_text(encoding="utf-8"))
+    question = fetch_question(post_id, question_id)
+    result = {"qtype": _question_type(question), "question": question.to_json()}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return result
