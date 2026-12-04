@@ -33,9 +33,8 @@ class TestAgentForecasterProbe:
     def test_production_research_flags_default_on_and_explicit_values_win(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(
-            os, "environ", os.environ.copy()
-        )  # the flags are written with setdefault; keep them in this test
+        # apply_production_research_flags writes with setdefault, which delenv on an unset name cannot undo.
+        monkeypatch.setattr(os, "environ", os.environ.copy())
         for name in PRODUCTION_RESEARCH_FLAGS:
             monkeypatch.delenv(name, raising=False)
         monkeypatch.setenv("NATIVE_SEARCH_ENABLED", "false")
