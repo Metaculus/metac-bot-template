@@ -1,9 +1,10 @@
 ---
 id: TASK-56.10
 title: 'Backtest unification: section-strip as an experiment'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-03 06:55'
+updated_date: '2026-12-04 05:36'
 labels:
   - backtest
   - code-quality
@@ -24,7 +25,7 @@ Plan: scratch_docs_and_planning/backtest_unification_plan_2026-12-03.md, "Task 1
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A question lacking the removed section is skipped for that arm with status skipped_not_applicable
-- [ ] #2 Mocked end-to-end test passes
-- [ ] #3 Nothing is left under scripts/probes/bench_common
+- [x] #1 A question lacking the removed section is skipped for that arm with status skipped_not_applicable
+- [x] #2 Mocked end-to-end test passes
+- [x] #3 Nothing is left under scripts/probes/bench_common
 <!-- AC:END -->

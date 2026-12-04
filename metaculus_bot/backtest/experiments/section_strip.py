@@ -4,6 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from metaculus_bot.backtest.experiment import Arm, ArmRequest, ArmSkip, Experiment, ParentRows
+from metaculus_bot.backtest.manifest import QuestionContext
+from metaculus_bot.backtest.model_call import first_messages
+from metaculus_bot.backtest.models import BacktestModel
+from metaculus_bot.backtest.prompting import render_prompt
+from metaculus_bot.backtest.report import write_report
 from metaculus_bot.performance_analysis.research_tags import GFV2_SECTION_TITLE
 
 V1_SECTION_HEADER = "## Targeted Gap-Fill (second pass)"
@@ -68,3 +74,54 @@ def arm_texts(sections: BundleSections) -> dict[str, str]:
     assert V1_SECTION_HEADER not in arms["minus_both"]
     assert V2_SECTION_HEADER not in arms["minus_both"]
     return arms
+
+
+def _research_request(
+    context: QuestionContext, model: BacktestModel, draw: int, parents: ParentRows, *, remove: tuple[str, ...]
+) -> ArmRequest | ArmSkip:
+    research = context.research
+    if not remove:
+        return ArmRequest(first_messages(render_prompt(context.question, research)))
+    if any(header not in research for header in remove):
+        return ArmSkip("skipped_not_applicable")
+    headers = (V1_SECTION_HEADER, V2_SECTION_HEADER)
+    positions = {header: _sole_header_offset(research, header) for header in headers if header in research}
+    if len(positions) == 2 and positions[V1_SECTION_HEADER] >= positions[V2_SECTION_HEADER]:
+        raise ValueError("the v1 section must precede the v2 section")
+    for header in reversed(headers):
+        if header in remove:
+            start = positions[header] - len(SECTION_SEPARATOR)
+            later = [offset - len(SECTION_SEPARATOR) for offset in positions.values() if offset > positions[header]]
+            research = research[:start] + research[min(later) if later else len(research) :]
+    return ArmRequest(first_messages(render_prompt(context.question, research)))
+
+
+def _full(context: QuestionContext, model: BacktestModel, draw: int, parents: ParentRows) -> ArmRequest | ArmSkip:
+    return _research_request(context, model, draw, parents, remove=())
+
+
+def _minus_v1(context: QuestionContext, model: BacktestModel, draw: int, parents: ParentRows) -> ArmRequest | ArmSkip:
+    return _research_request(context, model, draw, parents, remove=(V1_SECTION_HEADER,))
+
+
+def _minus_v2(context: QuestionContext, model: BacktestModel, draw: int, parents: ParentRows) -> ArmRequest | ArmSkip:
+    return _research_request(context, model, draw, parents, remove=(V2_SECTION_HEADER,))
+
+
+def _minus_both(context: QuestionContext, model: BacktestModel, draw: int, parents: ParentRows) -> ArmRequest | ArmSkip:
+    return _research_request(context, model, draw, parents, remove=(V1_SECTION_HEADER, V2_SECTION_HEADER))
+
+
+SECTION_STRIP = Experiment(
+    "section_strip",
+    (
+        Arm("full_research", 3, _full),
+        Arm("minus_gap_fill_v1", 3, _minus_v1),
+        Arm("minus_gap_fill_v2", 3, _minus_v2),
+        Arm("minus_both_gap_fills", 3, _minus_both),
+    ),
+    ("haiku", "deepseek", "glm"),
+    "mean",
+    tuple((name, "full_research") for name in ("minus_gap_fill_v1", "minus_gap_fill_v2", "minus_both_gap_fills")),
+    write_report,
+)
