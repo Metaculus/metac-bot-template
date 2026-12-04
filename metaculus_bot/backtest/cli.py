@@ -12,6 +12,8 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 from metaculus_bot.backtest import estimate
+from metaculus_bot.backtest.analysis.data import load_runs
+from metaculus_bot.backtest.analysis.report import analyze
 from metaculus_bot.backtest.experiments import EXPERIMENTS
 from metaculus_bot.backtest.legacy import convert_legacy_run
 from metaculus_bot.backtest.manifest import build_contexts, build_manifest, load_manifest, write_manifest
@@ -36,6 +38,22 @@ def positive_finite_float(text: str) -> float:
     if not math.isfinite(value) or value <= 0:
         raise argparse.ArgumentTypeError(f"must be a positive finite number, got {text}")
     return value
+
+
+def _add_analysis_parser(subs: argparse._SubParsersAction) -> None:
+    analysis = subs.add_parser("analyze")
+    analysis.add_argument("--run-dir", type=Path, required=True, action="append")
+    arm = analysis.add_mutually_exclusive_group()
+    arm.add_argument("--arm")
+    arm.add_argument("--arms", nargs="+")
+    analysis.add_argument("--include", nargs="+", default=[])
+    analysis.add_argument("--exclude", nargs="+", default=[])
+    analysis.add_argument("--question-type", nargs="+", choices=("binary", "numeric", "discrete", "multiple_choice"))
+    analysis.add_argument("--min-size", type=positive_int, default=1)
+    analysis.add_argument("--max-size", type=positive_int)
+    analysis.add_argument("--max-cost", type=positive_finite_float, default=float("inf"))
+    analysis.add_argument("--top", type=positive_int, default=10)
+    analysis.add_argument("--json-output", type=Path)
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -75,6 +93,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             sub.add_argument("--mcmc-chains", type=positive_int, default=DEFAULT_CHAINS)
             sub.add_argument("--mcmc-seed", type=int)
             sub.add_argument("--smoke-checks", action="store_true")
+    _add_analysis_parser(subs)
     convert = subs.add_parser("convert-legacy")
     convert.add_argument("--cross-pollination-dir", type=Path, required=True)
     convert.add_argument("--prompt-trim-dir", type=Path)
@@ -225,6 +244,24 @@ def _report(args: argparse.Namespace) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.command == "analyze":
+        result = analyze(
+            load_runs(args.run_dir),
+            arms=args.arms or ([args.arm] if args.arm else None),
+            include=args.include,
+            exclude=args.exclude,
+            qtypes=set(args.question_type) if args.question_type else None,
+            min_size=args.min_size,
+            max_size=args.max_size,
+            max_cost=args.max_cost,
+            top=args.top,
+        )
+        rendered = json.dumps(result, indent=2, allow_nan=False)
+        if args.json_output:
+            args.json_output.write_text(rendered + "\n", encoding="utf-8")
+        print("Spot-peer scores against resolutions; expected community-baseline scores are unavailable.")
+        print(rendered)
+        return 0
     if args.command == "convert-legacy":
         convert_legacy_run(args.cross_pollination_dir, args.prompt_trim_dir, args.out)
         return 0

@@ -1,0 +1,119 @@
+"""Build offline member, correlation and ensemble analysis tables."""
+
+from itertools import combinations
+from statistics import fmean
+from typing import Any
+
+from metaculus_bot.backtest.analysis.correlations import correlations, filter_members
+from metaculus_bot.backtest.analysis.data import AnalysisRun
+from metaculus_bot.backtest.analysis.ensembles import evaluate
+from metaculus_bot.backtest.analysis.summary import member_summary
+
+
+def analyze(
+    runs: list[AnalysisRun],
+    *,
+    arms: list[str] | None = None,
+    include: list[str] | None = None,
+    exclude: list[str] | None = None,
+    qtypes: set[str] | None = None,
+    min_size: int = 1,
+    max_size: int | None = None,
+    max_cost: float = float("inf"),
+    top: int = 10,
+) -> dict[str, Any]:
+    available = {arm for run in runs for arm in run.metadata.get("arms", {})}
+    chosen = set(arms or (["production_prompt"] if "production_prompt" in available else sorted(available)[:1]))
+    if chosen - available:
+        raise ValueError(f"unknown arms: {sorted(chosen - available)}")
+    members = sorted(
+        {
+            (arm, model)
+            for run in runs
+            for arm, metadata in run.metadata.get("arms", {}).items()
+            if arm in chosen
+            for model in metadata["models"]
+        }
+    )
+    members, unmatched = filter_members(members, include or [], exclude or [])
+    if not members:
+        raise ValueError("no members selected")
+    entries = {
+        entry.question_id: entry
+        for run in runs
+        for entry in run.manifest.questions
+        if not qtypes or entry.qtype in qtypes
+    }
+    rows = [row for run in runs for row in run.rows if row.question_id in entries and (row.arm, row.model) in members]
+    summaries = [member_summary(runs, member, qtypes) for member in members]
+    matrices = correlations(rows)
+    candidates = []
+    for size in range(min_size, min(max_size or len(members), len(members)) + 1):
+        for subset in combinations(members, size):
+            cost = sum(
+                item["mean_cost_per_question"] or 0 for item in summaries if (item["arm"], item["model"]) in subset
+            )
+            if cost > max_cost:
+                continue
+            result = evaluate(entries, rows, list(subset))
+            candidates.append(_candidate(subset, cost, result, matrices))
+    candidates.sort(key=lambda item: (item["production"] is not None, item["production"] or 0), reverse=True)
+    all_members = evaluate(entries, rows, members)
+    per_type = {
+        qtype: fmean(item["production"] for item in all_members["per_question"] if item["qtype"] == qtype)
+        for qtype in sorted({item["qtype"] for item in all_members["per_question"]})
+    }
+    leave_one_out = []
+    if len(members) > 1:
+        for member in members:
+            result = evaluate(entries, rows, [item for item in members if item != member])
+            leave_one_out.append(_leave_one_out(member, result, all_members))
+    spreads = _score_spreads(entries, summaries)
+    return {
+        "unmatched_tokens": unmatched,
+        "members": summaries,
+        "correlations": [{"left": left, "right": right, **value} for (left, right), value in matrices.items()],
+        "ensembles": candidates[:top],
+        "all_members": all_members,
+        "per_type": per_type,
+        "leave_one_out": leave_one_out,
+        "score_spreads": spreads,
+        "unanchored_questions": [
+            entry.question_id for entry in entries.values() if entry.production_spot_peer_score is None
+        ],
+    }
+
+
+def _score_spreads(entries: dict[int, Any], summaries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    spreads = []
+    for qid in entries:
+        values = [item["per_question"][qid] for item in summaries if qid in item["per_question"]]
+        if len(values) > 1:
+            spreads.append({"question_id": qid, "members": len(values), "spread": max(values) - min(values)})
+    return spreads
+
+
+def _candidate(subset: tuple, cost: float, result: dict, matrices: dict) -> dict:
+    values = [
+        matrices[pair]["component_pearson"]
+        if matrices[pair]["component_pearson"] is not None
+        else matrices[pair]["pearson"]
+        for pair in combinations(subset, 2)
+    ]
+    observed = [value for value in values if value is not None]
+    diversity = 1 - fmean(observed) if observed else None
+    efficiency = result["production"] / cost if result["production"] is not None and cost > 0 else None
+    return {"members": list(subset), "cost": cost, "diversity": diversity, "efficiency": efficiency, **result}
+
+
+def _leave_one_out(member: tuple, result: dict, all_members: dict) -> dict:
+    full = {item["question_id"]: item["production"] for item in all_members["per_question"]}
+    changes = [
+        item["production"] - full[item["question_id"]] for item in result["per_question"] if item["question_id"] in full
+    ]
+    return {
+        "removed": member,
+        "paired_questions": len(changes),
+        "change": fmean(changes) if changes else None,
+        **result,
+    }

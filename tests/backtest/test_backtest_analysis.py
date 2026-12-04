@@ -8,6 +8,7 @@ import pytest
 from metaculus_bot.backtest.analysis.correlations import correlations, filter_members
 from metaculus_bot.backtest.analysis.data import AnalysisRun, load_runs
 from metaculus_bot.backtest.analysis.ensembles import evaluate
+from metaculus_bot.backtest.analysis.report import analyze
 from metaculus_bot.backtest.analysis.summary import member_summary
 from metaculus_bot.backtest.ensemble import score_forecast
 from metaculus_bot.backtest.manifest import load_manifest, manifest_resolution, rebuild_question
@@ -96,3 +97,23 @@ class TestMemberSummary:
         assert result["coverage"] == pytest.approx(1 / 3)
         assert result["statuses"] == {"scored": 1, "api_error": 1, "missing": 1}
         assert result["mean_cost_per_question"] == pytest.approx(0.4)
+
+
+class TestAnalysisReport:
+    def test_report_selects_default_arm_and_ranks_ensemble(self) -> None:
+        path = Path(__file__).parents[1] / "fixtures" / "backtest_legacy" / "cross_pollination_main" / "manifest.json"
+        manifest = load_manifest(path)
+        entry = next(item for item in manifest.questions if item.qtype == "binary")
+        manifest = replace(manifest, questions=[entry])
+        question = rebuild_question(entry)
+        rows = [row(entry.question_id, "a", 1, 0.2), row(entry.question_id, "b", 1, 0.6)]
+        for item in rows:
+            assert isinstance(item.forecast, float)
+            item.score = score_forecast(question, manifest_resolution(entry, question), item.forecast)
+            item.cost_usd = 0.2
+        meta = {"arms": {"production_prompt": {"draws": 1, "models": {"a": {}, "b": {}}}}}
+        result = analyze([AnalysisRun(path.parent, manifest, rows, meta)], min_size=2, max_size=2)
+        assert len(result["members"]) == 2
+        assert result["ensembles"][0]["members"] == [("production_prompt", "a"), ("production_prompt", "b")]
+        assert result["ensembles"][0]["questions"] == 1
+        assert len(result["leave_one_out"]) == 2
