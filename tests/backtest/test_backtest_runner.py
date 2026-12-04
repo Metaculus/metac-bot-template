@@ -152,6 +152,20 @@ async def test_resume_raises_when_model_metadata_changed(setup_run) -> None:
         await setup_run["execute"](options)
 
 
+async def test_rejected_batch_leaves_models_free_to_run_sync(setup_run) -> None:
+    def rejecting_factory(model, **kwargs):
+        transport = httpx.MockTransport(lambda request: httpx.Response(404, json={"error": {"message": "no batch"}}))
+        return BatchCoordinator(model, **kwargs, client=httpx.AsyncClient(transport=transport), poll_interval=0)
+
+    batch_options = replace(setup_run["options"], batch_api=True, arm_names=("first_answer",))
+    with pytest.raises(batch_call.BatchRejected):
+        await runner.run_experiment(
+            setup_run["run_dir"], batch_options, batch_client_factory=rejecting_factory, parser_factory=lambda _: None
+        )
+    assert await setup_run["execute"](replace(setup_run["options"], arm_names=("first_answer",))) == 0
+    assert all(row.status == "scored" for row in load_rows(setup_run["run_dir"] / "calls.jsonl"))
+
+
 async def test_reply_received_row_is_rescored_without_a_call(setup_run) -> None:
     await setup_run["execute"]()
     path = setup_run["run_dir"] / "calls.jsonl"

@@ -289,7 +289,9 @@ class _ExperimentRunner:
             for model in self.options.models:
                 current = _model_metadata(model, self.options.batch_api)
                 prior = entry["models"].get(model.label)
-                if prior is not None and prior != current:
+                # Settings recorded by an invocation that saved no rows (a rejected batch) bind nothing.
+                has_rows = any(key.arm == name and key.model == model.label for key in self.saved)
+                if prior is not None and prior != current and has_rows:
                     raise ValueError(f"arm {name} model metadata changed")
                 entry["models"][model.label] = current
             if arm.depends_on:
