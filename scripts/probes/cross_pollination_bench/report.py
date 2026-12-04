@@ -50,6 +50,8 @@ def _token_stats(rows: list[BenchCallRow], model: BenchModel, *, batch_api: bool
     billed = sum(row.cost_usd or 0.0 for row in rows)
     input_price = model.batch_input_usd_per_m if batch_api else model.input_usd_per_m
     output_price = model.batch_output_usd_per_m if batch_api else model.output_usd_per_m
+    if input_price is None or output_price is None:
+        raise ValueError(f"model {model.label} has no batch prices")
     uncached = sum((row.prompt_tokens * input_price + row.completion_tokens * output_price) / 1_000_000 for row in rows)
     return {
         "prompt_tokens": prompt,
@@ -150,6 +152,8 @@ def smoke_checks(
                 input_price = model.batch_input_usd_per_m if batch_api else model.input_usd_per_m
                 output_price = model.batch_output_usd_per_m if batch_api else model.output_usd_per_m
                 cache_read_price = model.batch_cache_read_usd_per_m if batch_api else model.cache_read_usd_per_m
+                if input_price is None or output_price is None or cache_read_price is None:
+                    raise ValueError(f"model {model.label} has no batch prices")
                 expected = (
                     (row.prompt_tokens - row.cached_tokens) * input_price
                     + row.cached_tokens * cache_read_price

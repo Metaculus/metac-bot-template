@@ -91,10 +91,12 @@ async def call_stub(
     *,
     session: str = "xpoll-101-haiku",
 ) -> Any:
-    call = request.build_bench_model_call(
-        model, request.BenchKeys("sk-shared", "sk-personal"), api_base=openrouter_stub.url
+    call = request.PlannedCall(
+        request.CallKey(101, "first", model.label, 1), messages, request.message_sha256(messages), session, {}
     )
-    return await call(messages, session)
+    return await request.sync_call(
+        model, request.BenchKeys("sk-shared", "sk-personal"), call, api_base=openrouter_stub.url
+    )
 
 
 @pytest.mark.asyncio

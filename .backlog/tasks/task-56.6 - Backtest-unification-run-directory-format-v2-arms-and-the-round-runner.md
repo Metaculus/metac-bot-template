@@ -1,9 +1,10 @@
 ---
 id: TASK-56.6
 title: 'Backtest unification: run directory format v2, arms and the round runner'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-03 06:55'
+updated_date: '2026-12-04 01:52'
 labels:
   - backtest
   - code-quality
@@ -25,7 +26,7 @@ Plan: scratch_docs_and_planning/backtest_unification_plan_2026-12-03.md, "Task 6
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Sync and batch runs of a two-round toy experiment pass the runner tests listed in the plan
-- [ ] #2 Resume reuses replies, freezes parents whose dependents were sent, and raises on a changed prompt or changed model metadata
-- [ ] #3 A second writer is locked out of the run directory
+- [x] #1 Sync and batch runs of a two-round toy experiment pass the runner tests listed in the plan
+- [x] #2 Resume reuses replies, freezes parents whose dependents were sent, and raises on a changed prompt or changed model metadata
+- [x] #3 A second writer is locked out of the run directory
 <!-- AC:END -->

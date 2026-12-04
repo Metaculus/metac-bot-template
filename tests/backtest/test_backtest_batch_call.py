@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -9,9 +8,11 @@ import httpx
 import pytest
 
 from metaculus_bot.backtest import batch_call as batch_api
-from metaculus_bot.backtest.batch_call import BatchBudget, BatchCoordinator, BatchError
-from metaculus_bot.backtest.model_call import BenchReply, SpendMeter, bench_call_identity, first_messages
+from metaculus_bot.backtest.batch_call import BatchCoordinator, BatchError
+from metaculus_bot.backtest.model_call import BenchReply, CallKey, PlannedCall, first_messages, message_sha256
 from metaculus_bot.backtest.models import BENCH_MODELS
+from metaculus_bot.backtest.spend import InvocationBudget
+from tests.backtest.backtest_fakes import FakeBatchServer
 
 
 @pytest.fixture(autouse=True)
@@ -20,131 +21,42 @@ def no_lookup_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(batch_api, "LOOKUP_RETRY_BACKOFF_SECONDS", 0.0)
 
 
-class FakeBatchServer:
-    def __init__(self) -> None:
-        self.requests: list[httpx.Request] = []
-        self.batches: dict[str, dict[str, Any]] = {}
-        self.rate_limit = False
-        self.fail_get = False
-        self.fail_submit = False
-        self.failed_batch = False
-        self.item_cost = False
-        self.bad_items = False
-        self.polls: dict[str, int] = {}
-        self.not_found_lookups = 0
-        self.transient_lookups = 0
-        self.byok = False
+def planned(number: int) -> PlannedCall:
+    messages = first_messages(f"question {number}")
+    return PlannedCall(
+        CallKey(number, "first", "haiku", 1), messages, message_sha256(messages), f"session-{number}", {}
+    )
 
-    def __call__(self, request: httpx.Request) -> httpx.Response:
-        self.requests.append(request)
-        if self.rate_limit:
-            self.rate_limit = False
-            return httpx.Response(429)
-        if request.method == "POST":
-            if self.fail_submit:
-                raise httpx.ReadError("submission outcome unknown")
-            payload = json.loads(request.content)
-            assert list(payload) == ["endpoint", "model", "provider", "completion_window", "requests"]
-            batch_id = str(len(self.batches))
-            self.batches[batch_id] = payload
-            return httpx.Response(202, json={"id": batch_id, "status": "validating"})
-        batch_id = request.url.path.split("/")[-2 if request.url.path.endswith("/results") else -1]
-        if self.transient_lookups:
-            self.transient_lookups -= 1
-            raise httpx.ConnectTimeout("simulated network blip")
-        if self.fail_get:
-            raise httpx.ReadError("simulated interruption")
-        payload = self.batches[batch_id]
-        if request.url.path.endswith("/results"):
-            rows = [
-                {
-                    "custom_id": item["custom_id"],
-                    "error": None,
-                    "response": {
-                        "status_code": 200,
-                        "body": {
-                            "id": item["custom_id"],
-                            "choices": [{"message": {"content": item["body"]["session_id"]}}],
-                            "usage": {
-                                "prompt_tokens": (payload["requests"].index(item) + 1) * 10,
-                                "completion_tokens": 5,
-                            },
-                        },
-                    },
-                }
-                for item in reversed(payload["requests"])
-            ]
-            if self.item_cost:
-                for row in rows:
-                    row["response"]["body"]["usage"].update(self.usage_charging(0.02 / len(rows)))
-            if self.bad_items:
-                rows[0]["error"], rows[0]["response"] = {"message": "item failed"}, None
-                rows[1]["response"]["body"]["choices"][0]["message"]["content"] = ""
-            offset = int(request.url.params.get("cursor", "0"))
-            return httpx.Response(
-                200,
-                json={
-                    "data": rows[offset : offset + 1],
-                    "has_more": offset + 1 < len(rows),
-                    "next_cursor": str(offset + 1),
-                },
-            )
-        if self.not_found_lookups:
-            self.not_found_lookups -= 1
-            return httpx.Response(404, json={"error": {"code": 404, "message": f"Batch job {batch_id} not found."}})
-        if self.failed_batch:
-            return httpx.Response(
-                200, json={"id": batch_id, "status": "failed", "error": {"message": "failed upstream"}}
-            )
-        self.polls[batch_id] = self.polls.get(batch_id, 0) + 1
-        if self.polls[batch_id] <= 2:
-            return httpx.Response(
-                200, json={"id": batch_id, "status": ("validating", "in_progress")[self.polls[batch_id] - 1]}
-            )
-        return httpx.Response(
-            200,
-            json={
-                "id": batch_id,
-                "status": "completed",
-                "created_at": 1,
-                "finalized_at": 2,
-                "usage": self.usage_charging(0.02),
-            },
-        )
 
-    def usage_charging(self, charge: float) -> dict[str, Any]:
-        if self.byok:
-            return {"cost": 0, "is_byok": True, "cost_details": {"upstream_inference_cost": charge}}
-        return {"cost": charge}
+async def invoke_many(coordinator: BatchCoordinator, *numbers: int) -> list[Any]:
+    calls = [planned(number) for number in numbers]
+    results = await coordinator.run(calls)
+    return [results[call.key] for call in calls]
 
 
 async def invoke(coordinator: BatchCoordinator, number: int) -> Any:
-    token = bench_call_identity.set((number, "haiku", 1, "first"))
-    try:
-        return await coordinator.call(first_messages(f"question {number}"), f"session-{number}")
-    finally:
-        bench_call_identity.reset(token)
+    result = (await invoke_many(coordinator, number))[0]
+    if isinstance(result, BatchError):
+        raise result
+    return result
 
 
 def coordinator(tmp_path: Path, server: FakeBatchServer, cap: float = 1.0) -> BatchCoordinator:
-    meter = SpendMeter(cap)
     return BatchCoordinator(
         BENCH_MODELS[0],
         api_key="fake",
-        meter=meter,
         run_dir=tmp_path,
         output_tokens=100,
-        budget=BatchBudget(meter),
+        budget=InvocationBudget(cap),
         client=httpx.AsyncClient(transport=httpx.MockTransport(server)),
         poll_interval=0,
-        quiet_period=0.01,
     )
 
 
 async def test_batch_results_are_matched_and_cost_allocated(tmp_path: Path) -> None:
     server = FakeBatchServer()
     batch = coordinator(tmp_path, server)
-    replies = await asyncio.gather(invoke(batch, 1), invoke(batch, 2))
+    replies = await invoke_many(batch, 1, 2)
     assert [reply.reply.text for reply in replies] == ["session-1", "session-2"]
     assert sum(reply.reply.charged_usd or 0 for reply in replies) == pytest.approx(0.02)
     assert replies[0].reply.charged_usd < replies[1].reply.charged_usd
@@ -222,7 +134,7 @@ async def test_item_errors_and_empty_reply(tmp_path: Path) -> None:
     server = FakeBatchServer()
     server.bad_items = True
     batch = coordinator(tmp_path, server)
-    results = await asyncio.gather(invoke(batch, 1), invoke(batch, 2), return_exceptions=True)
+    results = await invoke_many(batch, 1, 2)
     assert isinstance(results[0], BenchReply)
     assert results[0].reply.text == ""
     assert results[0].reply.charged_usd == pytest.approx(0.02)
@@ -234,16 +146,16 @@ async def test_byok_batch_charges_upstream_cost(tmp_path: Path, item_cost: bool)
     server = FakeBatchServer()
     server.byok, server.item_cost = True, item_cost
     batch = coordinator(tmp_path, server)
-    replies = await asyncio.gather(invoke(batch, 1), invoke(batch, 2))
+    replies = await invoke_many(batch, 1, 2)
     assert sum(reply.reply.charged_usd or 0 for reply in replies) == pytest.approx(0.02)
-    assert batch.budget.committed() == pytest.approx(0.02)
+    assert batch.budget.committed_usd() == pytest.approx(0.02)
 
 
 async def test_explicit_item_cost(tmp_path: Path) -> None:
     server = FakeBatchServer()
     server.item_cost = True
     batch = coordinator(tmp_path, server)
-    replies = await asyncio.gather(invoke(batch, 1), invoke(batch, 2))
+    replies = await invoke_many(batch, 1, 2)
     assert [reply.reply.charged_usd for reply in replies] == [0.01, 0.01]
     assert all(reply.usage["cost_source"] == "item" for reply in replies)
 
@@ -252,5 +164,191 @@ async def test_request_count_splits(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(batch_api, "MAX_REQUESTS_PER_BATCH", 1)
     server = FakeBatchServer()
     batch = coordinator(tmp_path, server)
-    await asyncio.gather(invoke(batch, 1), invoke(batch, 2))
+    await invoke_many(batch, 1, 2)
     assert len(server.batches) == 2
+
+
+async def test_batch_byte_limit_splits_requests(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert batch_api.MAX_BATCH_BYTES == 190_000_000
+    monkeypatch.setattr(batch_api, "MAX_BATCH_BYTES", 5300)
+    server = FakeBatchServer()
+    await invoke_many(coordinator(tmp_path, server), 1, 2)
+    assert len(server.batches) == 2
+
+
+async def test_duplicate_results_raise(tmp_path: Path) -> None:
+    server = FakeBatchServer()
+
+    def duplicate(request: httpx.Request) -> httpx.Response:
+        response = server(request)
+        if request.url.path.endswith("/results"):
+            payload = response.json()
+            payload["data"] = payload["data"] * 2
+            payload["has_more"] = False
+            return httpx.Response(200, json=payload)
+        return response
+
+    batch = coordinator(tmp_path, server)
+    batch.client.client = httpx.AsyncClient(transport=httpx.MockTransport(duplicate))
+    with pytest.raises(BatchError, match="do not match"):
+        await invoke(batch, 1)
+
+
+async def test_missing_results_raise(tmp_path: Path) -> None:
+    server = FakeBatchServer()
+
+    def omit(request: httpx.Request) -> httpx.Response:
+        response = server(request)
+        if request.url.path.endswith("/results"):
+            return httpx.Response(200, json={"data": [], "has_more": False})
+        return response
+
+    batch = coordinator(tmp_path, server)
+    batch.client.client = httpx.AsyncClient(transport=httpx.MockTransport(omit))
+    with pytest.raises(BatchError, match="do not match"):
+        await invoke(batch, 1)
+
+
+@pytest.mark.parametrize("status", [400, 401, 402, 403])
+async def test_submit_rejection_frees_estimate_and_journals(tmp_path: Path, status: int) -> None:
+    server = FakeBatchServer()
+    batch = coordinator(tmp_path, server)
+    batch.client.client = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(status)))
+    with pytest.raises(batch_api.BatchRejected):
+        await invoke(batch, 1)
+    assert not batch.budget.pending_usd
+    assert bool(batch.budget.refusal) == (status in {401, 402, 403})
+    assert json.loads((tmp_path / "batches.jsonl").read_text().splitlines()[-1])["event"] == "rejected"
+
+
+async def test_results_wait_on_409(tmp_path: Path) -> None:
+    server = FakeBatchServer()
+    attempts = 0
+
+    def not_ready(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        if request.url.path.endswith("/results") and attempts == 0:
+            attempts += 1
+            return httpx.Response(409)
+        return server(request)
+
+    batch = coordinator(tmp_path, server)
+    batch.client.client = httpx.AsyncClient(transport=httpx.MockTransport(not_ready))
+    assert (await invoke(batch, 1)).reply.text == "session-1"
+    assert attempts == 1
+
+
+async def test_rate_limit_exhaustion_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(batch_api, "RATE_LIMIT_BACKOFF_SECONDS", 0.0)
+    batch = coordinator(tmp_path, FakeBatchServer())
+    batch.client.client = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(429)))
+    with pytest.raises(batch_api.BatchRejected, match="rate limit"):
+        await invoke(batch, 1)
+
+
+@pytest.mark.parametrize("status", ["failed", "expired", "cancelled"])
+async def test_terminal_failure_reports_every_call(tmp_path: Path, status: str) -> None:
+    server = FakeBatchServer()
+
+    def terminal(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json={"status": status})
+        return server(request)
+
+    batch = coordinator(tmp_path, server)
+    batch.client.client = httpx.AsyncClient(transport=httpx.MockTransport(terminal))
+    results = await invoke_many(batch, 1, 2)
+    assert all(isinstance(result, BatchError) and status in str(result) for result in results)
+    assert json.loads((tmp_path / "batches.jsonl").read_text().splitlines()[-1])["event"] == "failed"
+
+
+async def test_lookup_retries_5xx_and_rate_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(batch_api, "RATE_LIMIT_BACKOFF_SECONDS", 0.0)
+    server = FakeBatchServer()
+    failures = [500, 429]
+
+    def transient(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and failures:
+            return httpx.Response(failures.pop(0))
+        return server(request)
+
+    batch = coordinator(tmp_path, server)
+    batch.client.client = httpx.AsyncClient(transport=httpx.MockTransport(transient))
+    assert (await invoke(batch, 1)).reply.text == "session-1"
+    assert not failures
+
+
+async def test_zero_weight_allocation_raises(tmp_path: Path) -> None:
+    server = FakeBatchServer()
+
+    def zero_tokens(request: httpx.Request) -> httpx.Response:
+        response = server(request)
+        if request.url.path.endswith("/results"):
+            payload = response.json()
+            payload["data"][0]["response"]["body"]["usage"] = {"prompt_tokens": 0, "completion_tokens": 0}
+            return httpx.Response(200, json=payload)
+        return response
+
+    batch = coordinator(tmp_path, server)
+    batch.client.client = httpx.AsyncClient(transport=httpx.MockTransport(zero_tokens))
+    with pytest.raises(BatchError, match="cannot be allocated"):
+        await invoke(batch, 1)
+
+
+async def test_byok_without_upstream_charge_raises(tmp_path: Path) -> None:
+    server = FakeBatchServer()
+
+    def no_upstream(request: httpx.Request) -> httpx.Response:
+        response = server(request)
+        if request.method == "GET" and response.status_code == 200:
+            payload = response.json()
+            if payload.get("status") == "completed":
+                payload["usage"] = {"cost": 0, "is_byok": True}
+                return httpx.Response(200, json=payload)
+        return response
+
+    batch = coordinator(tmp_path, server)
+    batch.client.client = httpx.AsyncClient(transport=httpx.MockTransport(no_upstream))
+    with pytest.raises(BatchError, match="upstream_inference_cost"):
+        await invoke(batch, 1)
+
+
+async def test_more_than_1000_requests_split_into_batches(tmp_path: Path) -> None:
+    server = FakeBatchServer()
+
+    def all_results(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/results"):
+            batch_id = request.url.path.split("/")[-2]
+            requests = server.batches[batch_id]["requests"]
+            data = [
+                {
+                    "custom_id": item["custom_id"],
+                    "response": {
+                        "status_code": 200,
+                        "body": {
+                            "choices": [{"message": {"content": "answer"}}],
+                            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+                        },
+                    },
+                }
+                for item in requests
+            ]
+            return httpx.Response(200, json={"data": data, "has_more": False})
+        return server(request)
+
+    batch = coordinator(tmp_path, server)
+    batch.client.client = httpx.AsyncClient(transport=httpx.MockTransport(all_results))
+    calls = [planned(number) for number in range(1001)]
+    results = await batch.run(calls)
+    assert len(results) == 1001
+    assert sorted(len(payload["requests"]) for payload in server.batches.values()) == [1, 1000]
+
+
+async def test_oversized_single_request_is_rejected_before_submit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(batch_api, "MAX_BATCH_BYTES", 5000)
+    server = FakeBatchServer()
+    with pytest.raises(BatchError, match="byte limit"):
+        await invoke(coordinator(tmp_path, server), 1)
+    assert not server.requests

@@ -5,9 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import uuid
-from dataclasses import dataclass
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -16,22 +17,22 @@ import httpx
 import openai
 
 from metaculus_bot.backtest.model_call import (
-    MAX_COMPLETION_TOKENS,
+    CallKey,
     CallReply,
     ModelReply,
-    bench_call_identity,
+    PlannedCall,
     charged_usd,
+    custom_id,
     message_sha256,
 )
 from metaculus_bot.backtest.models import BacktestModel
 from metaculus_bot.backtest.prompting import count_tokens
-from metaculus_bot.backtest.spend import BatchBudget, SpendMeter, _custom_id, _read_records
+from metaculus_bot.backtest.spend import InvocationBudget, _read_records
 from metaculus_bot.credit_telemetry import NO_TOKENS, TokenCounts, _CallUsage
 
 MAX_REQUESTS_PER_BATCH = 1000
 MAX_BATCH_BYTES = 190_000_000
 POLL_INTERVAL_SECONDS = 60.0
-QUIET_PERIOD_SECONDS = 0.1
 RATE_LIMIT_BACKOFF_SECONDS = 1.0
 MAX_RATE_LIMIT_RETRIES = 5
 # OpenRouter can answer 404 for a batch it accepted moments earlier.
@@ -48,6 +49,10 @@ logger = logging.getLogger(__name__)
 
 class BatchError(openai.OpenAIError):
     """A batch or individual request could not be completed."""
+
+    def __init__(self, message: str, *, batch_id: str | None = None) -> None:
+        super().__init__(message)
+        self.batch_id = batch_id
 
 
 class BatchNotReady(BatchError):
@@ -141,20 +146,47 @@ class BatchClient:
                 raise BatchError("batch results page has no next cursor")
 
 
-@dataclass
-class _Queued:
-    custom_id: str
-    messages: list[dict[str, Any]]
-    session: str
-    future: asyncio.Future[CallReply]
-
-
 def _append_record(path: Path, record: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a") as file:
         file.write(json.dumps(record) + "\n")
         file.flush()
         os.fsync(file.fileno())
+
+
+def _recorded_batch_ids(path: Path) -> dict[str, str]:
+    latest: dict[tuple[int, str, str, int], dict[str, Any]] = {}
+    for row in _read_records(path.parent / "calls.jsonl"):
+        key = (row["question_id"], row["arm"], row["model"], row["draw"])
+        latest[key] = row
+    recorded: dict[str, str] = {}
+    for (question_id, arm, model, draw), row in latest.items():
+        batch_id = (row.get("usage") or {}).get("batch_id")
+        if batch_id is not None:
+            item_id = custom_id(CallKey(question_id, arm, model, draw), row["prompt_sha256"])
+            recorded[item_id] = batch_id
+    return recorded
+
+
+def recoverable_ids(path: Path) -> frozenset[str]:
+    unresolved: dict[str, list[str]] = {}
+    batches: dict[str, list[str]] = {}
+    for record in _read_records(path):
+        if record.get("event") == "intent":
+            unresolved[record["intent_id"]] = record["custom_ids"]
+        elif record.get("event") == "rejected":
+            unresolved.pop(record["intent_id"], None)
+        elif record.get("event") == "failed":
+            batches.pop(record["batch_id"], None)
+        elif "batch_id" in record and "estimate" in record:
+            unresolved.pop(record.get("intent_id", ""), None)
+            batches[record["batch_id"]] = record["custom_ids"]
+    if unresolved:
+        raise BatchError("an earlier batch submission has an unknown outcome; manual reconciliation is required")
+    recorded = _recorded_batch_ids(path)
+    return frozenset(
+        item_id for batch_id, ids in batches.items() for item_id in ids if recorded.get(item_id) != batch_id
+    )
 
 
 def _timestamp(value: Any) -> str:
@@ -169,135 +201,116 @@ class BatchCoordinator:
         model: BacktestModel,
         *,
         api_key: str,
-        meter: SpendMeter,
+        budget: InvocationBudget,
         run_dir: Path,
         output_tokens: int,
-        budget: BatchBudget,
         client: httpx.AsyncClient | None = None,
         poll_interval: float = POLL_INTERVAL_SECONDS,
-        quiet_period: float = QUIET_PERIOD_SECONDS,
     ) -> None:
-        self.model, self.meter, self.output_tokens, self.budget = model, meter, output_tokens, budget
+        self.model, self.budget, self.output_tokens = model, budget, output_tokens
         self.client = BatchClient(api_key, client)
         self.path = run_dir / "batches.jsonl"
-        self.budget.initialize(self.path)
-        self.poll_interval, self.quiet_period = poll_interval, quiet_period
-        self.queue: list[_Queued] = []
-        self.flush_task: asyncio.Task[None] | None = None
+        self.poll_interval = poll_interval
         self.recovery: dict[str, str] = {}
         self.unresolved: dict[str, list[str]] = {}
-        self.recovery_tasks: dict[str, asyncio.Task[dict[str, CallReply | BatchError]]] = {}
         for record in _read_records(self.path):
             if record.get("model_label") != model.label:
                 continue
-            if record.get("event") == "rejected":
-                self.unresolved.pop(record["intent_id"], None)
-            elif record.get("event") == "intent":
+            if record.get("event") == "intent":
                 self.unresolved[record["intent_id"]] = record["custom_ids"]
+            elif record.get("event") == "rejected":
+                self.unresolved.pop(record["intent_id"], None)
             elif record.get("event") == "failed":
                 self.recovery = {key: value for key, value in self.recovery.items() if value != record["batch_id"]}
-            elif "custom_ids" in record:
+            elif "estimate" in record and "batch_id" in record:
                 self.unresolved.pop(record.get("intent_id", ""), None)
-                for custom_id in record["custom_ids"]:
-                    self.recovery[custom_id] = record["batch_id"]
+                for item_id in record["custom_ids"]:
+                    self.recovery[item_id] = record["batch_id"]
 
-    async def call(self, messages: list[dict[str, Any]], session: str) -> CallReply:
-        identity = bench_call_identity.get()
-        if identity is None:
-            raise ValueError("batch calls require a question, model, draw and stage identity")
-        custom_id = _custom_id(identity, message_sha256(messages))
-        if any(custom_id in ids for ids in self.unresolved.values()):
+        recorded = _recorded_batch_ids(self.path)
+        self.recovery = {
+            item_id: batch_id for item_id, batch_id in self.recovery.items() if recorded.get(item_id) != batch_id
+        }
+
+    def _validate_calls(self, calls: Sequence[PlannedCall]) -> dict[str, PlannedCall]:
+        if self.model.batch_input_usd_per_m is None or self.model.batch_output_usd_per_m is None:
+            raise ValueError("model has no batch variant")
+        for call in calls:
+            if call.key.model != self.model.label:
+                raise ValueError("call model differs from batch model")
+            if call.prompt_sha256 != message_sha256(call.messages):
+                raise ValueError("call prompt digest does not match its messages")
+        ids = {custom_id(call.key, call.prompt_sha256): call for call in calls}
+        if len(ids) != len(calls) or len({call.key for call in calls}) != len(calls):
+            raise ValueError("duplicate call identity")
+        return ids
+
+    async def run(self, calls: Sequence[PlannedCall]) -> dict[CallKey, CallReply | BatchError]:
+        ids = self._validate_calls(calls)
+        if self.unresolved:
             raise BatchError("an earlier batch submission has an unknown outcome; manual reconciliation is required")
-        if custom_id in self.recovery:
-            batch_id = self.recovery[custom_id]
-            if batch_id not in self.recovery_tasks:
-                self.recovery_tasks[batch_id] = asyncio.create_task(self._finish(batch_id))
-            result = (await self.recovery_tasks[batch_id]).get(custom_id, BatchError("batch omitted request"))
-            if isinstance(result, BatchError):
-                raise result
-            if custom_id in self.budget.recorded:
-                result.usage["batch_previously_recorded"] = True
-            return result
-        future: asyncio.Future[CallReply] = asyncio.get_running_loop().create_future()
-        self.queue.append(_Queued(custom_id, messages, session, future))
-        if self.flush_task is not None and not self.flush_task.done():
-            self.flush_task.cancel()
-        self.flush_task = asyncio.create_task(self._flush())
-        return await future
+        results: dict[str, CallReply | BatchError] = {}
+        for batch_id in {self.recovery[item_id] for item_id in ids if item_id in self.recovery}:
+            results.update(await self._finish(batch_id))
+        pending = [(item_id, call) for item_id, call in ids.items() if item_id not in self.recovery]
+        for group in self._split_groups(pending):
+            results.update(await self._submit_group(group))
+        return {call.key: results[item_id] for item_id, call in ids.items()}
 
-    async def _flush(self) -> None:
-        await asyncio.sleep(self.quiet_period)
-        queued, self.queue = self.queue, []
-        # Set this to None before awaiting network calls so later stages can queue independently.
-        self.flush_task = None
-
-        async def process(group: list[_Queued]) -> None:
-            try:
-                await self._submit_group(group)
-            except Exception as exc:
-                for item in group:
-                    if not item.future.done():
-                        item.future.set_exception(exc)
-                raise
-
-        groups: list[list[_Queued]] = []
-        group: list[_Queued] = []
+    def _split_groups(self, calls: list[tuple[str, PlannedCall]]) -> list[list[tuple[str, PlannedCall]]]:
+        groups: list[list[tuple[str, PlannedCall]]] = []
+        group: list[tuple[str, PlannedCall]] = []
         size = 4096
-        for item in queued:
-            request_size = len(json.dumps(item.messages).encode()) + len(item.session.encode()) + 1024
-            if request_size > MAX_BATCH_BYTES:
-                item.future.set_exception(BatchError("one request exceeds the batch byte limit"))
-                continue
+        for item_id, call in calls:
+            request_size = len(json.dumps(call.messages).encode()) + len(call.session.encode()) + 1024
+            if request_size + 4096 > MAX_BATCH_BYTES:
+                raise BatchError("one request exceeds the batch byte limit")
             if group and (len(group) == MAX_REQUESTS_PER_BATCH or size + request_size > MAX_BATCH_BYTES):
                 groups.append(group)
                 group, size = [], 4096
-            group.append(item)
+            group.append((item_id, call))
             size += request_size
         if group:
             groups.append(group)
-        await asyncio.gather(*(process(group) for group in groups))
+        return groups
 
-    async def _submit_group(self, group: list[_Queued]) -> None:
-        prompt_tokens = sum(count_tokens(self.model.slug, json.dumps(item.messages)) for item in group)
-        expected = (
-            prompt_tokens * self.model.batch_input_usd_per_m
-            + len(group) * self.output_tokens * self.model.batch_output_usd_per_m
-        ) / 1_000_000
-        worst = (
-            prompt_tokens * self.model.batch_input_usd_per_m
-            + len(group) * MAX_COMPLETION_TOKENS * self.model.batch_output_usd_per_m
-        ) / 1_000_000
+    async def _submit_group(self, group: list[tuple[str, PlannedCall]]) -> dict[str, CallReply | BatchError]:
+        input_price, output_price = self.model.batch_input_usd_per_m, self.model.batch_output_usd_per_m
+        assert input_price is not None
+        assert output_price is not None
+        prompt_tokens = sum(count_tokens(self.model.slug, json.dumps(call.messages)) for _, call in group)
+        expected = (prompt_tokens * input_price + len(group) * self.output_tokens * output_price) / 1_000_000
         requests = [
             {
-                "custom_id": item.custom_id,
+                "custom_id": item_id,
                 "body": {
-                    "messages": item.messages,
+                    "messages": call.messages,
                     "max_tokens": self.model.max_tokens,
                     "reasoning": self.model.reasoning,
-                    "session_id": item.session,
+                    "session_id": call.session,
                 },
             }
-            for item in group
+            for item_id, call in group
         ]
-        logger.info("Batch %s expected $%.6f, worst case $%.6f", self.model.label, expected, worst)
         async with self.budget.lock:
-            if self.meter.stop_reason is not None:
-                raise BatchError(self.meter.stop_reason)
-            if self.budget.committed() + expected > self.meter.cap_usd:
-                error = f"batch estimated spend exceeds cap: ${self.budget.committed() + expected:.6f}"
-                self.meter.refuse(error)
+            if not self.budget.can_afford(expected):
+                error = f"batch estimated spend exceeds budget: ${self.budget.committed_usd() + expected:.6f}"
+                self.budget.refuse(error)
                 raise BatchError(error)
             intent_id = str(uuid.uuid4())
-            intent = {
-                "event": "intent",
-                "intent_id": intent_id,
-                "model_label": self.model.label,
-                "custom_ids": [item.custom_id for item in group],
-                "estimate": expected,
-            }
-            _append_record(self.path, intent)
-            self.unresolved[intent_id] = intent["custom_ids"]
-            self.budget.pending[intent_id] = expected
+            item_ids = [item_id for item_id, _ in group]
+            _append_record(
+                self.path,
+                {
+                    "event": "intent",
+                    "intent_id": intent_id,
+                    "model_label": self.model.label,
+                    "custom_ids": item_ids,
+                    "estimate": expected,
+                },
+            )
+            self.unresolved[intent_id] = item_ids
+            self.budget.pending_usd[intent_id] = expected
             try:
                 submitted = await self.client.submit(self.model, requests)
             except BatchRejected as exc:
@@ -305,34 +318,29 @@ class BatchCoordinator:
                     self.path, {"event": "rejected", "intent_id": intent_id, "model_label": self.model.label}
                 )
                 del self.unresolved[intent_id]
-                self.budget.pending.pop(intent_id)
+                self.budget.pending_usd.pop(intent_id)
                 if exc.status_code in {401, 402, 403}:
-                    self.meter.refuse(str(exc))
+                    self.budget.refuse(str(exc))
                 raise
             batch_id = submitted["id"]
-            record = {
-                "batch_id": batch_id,
-                "model_label": self.model.label,
-                "slug": self.model.slug,
-                "custom_ids": [item.custom_id for item in group],
-                "submitted_utc": datetime.now(UTC).isoformat(),
-                "estimate": expected,
-                "intent_id": intent_id,
-            }
-            _append_record(self.path, record)
+            _append_record(
+                self.path,
+                {
+                    "batch_id": batch_id,
+                    "model_label": self.model.label,
+                    "slug": self.model.slug,
+                    "custom_ids": item_ids,
+                    "submitted_utc": datetime.now(UTC).isoformat(),
+                    "estimate": expected,
+                    "intent_id": intent_id,
+                },
+            )
             del self.unresolved[intent_id]
-            self.budget.pending.pop(intent_id)
-            self.budget.pending[batch_id] = expected
-            for item in group:
-                self.recovery[item.custom_id] = batch_id
-        results = await self._finish(batch_id)
-        for item in group:
-            result = results.get(item.custom_id, BatchError(f"batch {batch_id} omitted request {item.custom_id}"))
-            if not item.future.done():
-                if isinstance(result, BatchError):
-                    item.future.set_exception(result)
-                else:
-                    item.future.set_result(result)
+            self.budget.pending_usd.pop(intent_id)
+            self.budget.pending_usd[batch_id] = expected
+            for item_id in item_ids:
+                self.recovery[item_id] = batch_id
+        return await self._finish(batch_id)
 
     async def _await_terminal(self, batch_id: str) -> dict[str, Any]:
         while True:
@@ -349,7 +357,7 @@ class BatchCoordinator:
             error = (batch.get("error") or {}).get("message") or batch["status"]
             _append_record(self.path, {"event": "failed", "batch_id": batch_id, "model_label": self.model.label})
             async with self.budget.lock:
-                self.budget.pending.pop(batch_id, None)
+                self.budget.pending_usd.pop(batch_id, None)
             for key, value in list(self.recovery.items()):
                 if value == batch_id:
                     del self.recovery[key]
@@ -358,7 +366,6 @@ class BatchCoordinator:
         if cost is None:
             raise BatchError(f"completed batch {batch_id} reports no cost")
         ids = self._batch_ids(batch_id)
-        already = sum(self.budget.recorded.get(custom_id, 0.0) for custom_id in ids)
         _append_record(
             self.path,
             {
@@ -369,7 +376,8 @@ class BatchCoordinator:
                 "cost": cost,
             },
         )
-        self.budget.pending[batch_id] = max(0.0, cost - already)
+        if batch_id in self.budget.pending_usd:
+            self.budget.pending_usd[batch_id] = cost
         while True:
             try:
                 rows = await self.client.results(batch_id)
@@ -381,15 +389,18 @@ class BatchCoordinator:
             raise BatchError("batch results do not match submitted request IDs")
         replies = _build_replies(rows, cost, self.model, batch)
         async with self.budget.lock:
-            self.budget.pending.pop(batch_id, None)
-            self.budget.settled += max(0.0, cost - already)
+            if batch_id in self.budget.pending_usd:
+                self.budget.pending_usd.pop(batch_id)
+                self.budget.spent_usd += cost
         return replies
 
     def _batch_ids(self, batch_id: str) -> list[str]:
         return [
             custom_id
             for record in _read_records(self.path)
-            if record.get("batch_id") == batch_id and "estimate" in record
+            if record.get("batch_id") == batch_id
+            and record.get("model_label") == self.model.label
+            and "estimate" in record
             for custom_id in record.get("custom_ids", [])
         ]
 
@@ -401,7 +412,7 @@ def _reported_charge(usage: dict[str, Any]) -> float | None:
     is_byok = usage.get("is_byok") is True
     if is_byok and upstream is None:
         raise BatchError("BYOK usage reports no upstream_inference_cost")
-    return charged_usd(
+    charge = charged_usd(
         _CallUsage(
             cost_usd=None if usage.get("cost") is None else float(usage["cost"]),
             byok_upstream_usd=None if upstream is None else float(upstream),
@@ -409,6 +420,9 @@ def _reported_charge(usage: dict[str, Any]) -> float | None:
             tokens=NO_TOKENS,
         )
     )
+    if charge is not None and (not math.isfinite(charge) or charge < 0):
+        raise BatchError("batch charge must be finite and nonnegative")
+    return charge
 
 
 def _allocate_batch_cost(missing: list[dict[str, Any]], unallocated: float, model: BacktestModel) -> dict[str, float]:
@@ -418,7 +432,7 @@ def _allocate_batch_cost(missing: list[dict[str, Any]], unallocated: float, mode
         + row["response"]["body"]["usage"].get("completion_tokens", 0) * model.batch_output_usd_per_m
         for row in missing
     ]
-    if missing and sum(weights) <= 0 and abs(unallocated) > 1e-9:
+    if missing and sum(weights) <= 0:
         raise BatchError("batch cost cannot be allocated across successful rows")
     return {
         row["custom_id"]: unallocated * weight / sum(weights) if sum(weights) else 0.0
@@ -441,10 +455,13 @@ def _build_replies(
         custom_id = row["custom_id"]
         response = row.get("response") or {}
         if row.get("error") or response.get("status_code") != 200:
-            result[custom_id] = BatchError(str(row.get("error") or f"HTTP {response.get('status_code')}"))
+            result[custom_id] = BatchError(
+                str(row.get("error") or f"HTTP {response.get('status_code')}"), batch_id=str(batch["id"])
+            )
             continue
         body = response["body"]
         usage = dict(body["usage"])
+        usage["batch_id"] = str(batch["id"])
         charge = item_charges[custom_id]
         present = charge is not None
         if charge is None:

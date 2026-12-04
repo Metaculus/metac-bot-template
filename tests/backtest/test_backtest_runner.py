@@ -1,0 +1,434 @@
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import httpx
+import openai
+import pytest
+
+from metaculus_bot.backtest import batch_call, runner
+from metaculus_bot.backtest.batch_call import BatchCoordinator
+from metaculus_bot.backtest.experiment import Arm, ArmRequest, Experiment
+from metaculus_bot.backtest.manifest import build_manifest, write_manifest
+from metaculus_bot.backtest.model_call import BacktestKeys, CallReply, ModelReply, first_messages
+from metaculus_bot.backtest.models import BENCH_MODELS
+from metaculus_bot.backtest.run_dir import append_row, load_rows, read_run_meta, row_key
+from metaculus_bot.backtest.runner import arm_rounds
+from metaculus_bot.credit_telemetry import TokenCounts
+from tests.backtest.backtest_fakes import FakeBatchServer
+from tests.cross_pollination_bench_fakes import first_reply, write_fake_round
+
+
+def request(context, model, draw, parents):
+    return ArmRequest([], {})
+
+
+def test_arm_rounds_orders_by_dependency() -> None:
+    first = Arm("first_answer", 2, request)
+    second = Arm("second_answer", 2, request, depends_on=("first_answer",))
+    assert arm_rounds([second, first]) == [[first], [second]]
+
+
+def test_arm_rounds_rejects_cycle() -> None:
+    first = Arm("first_answer", 2, request, depends_on=("second_answer",))
+    second = Arm("second_answer", 2, request, depends_on=("first_answer",))
+    with pytest.raises(ValueError, match="cycle"):
+        arm_rounds([first, second])
+
+
+def test_arm_rounds_rejects_parent_with_fewer_draws() -> None:
+    first = Arm("first_answer", 1, request)
+    second = Arm("second_answer", 2, request, depends_on=("first_answer",))
+    with pytest.raises(ValueError, match="draw"):
+        arm_rounds([first, second])
+
+
+@pytest.fixture
+def setup_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    fake = write_fake_round(tmp_path)
+    manifest = build_manifest(
+        fake.perf_path,
+        fake.archive_dir,
+        leak_cutoff=date(2026, 9, 17),
+        newest_model_release=date(2026, 10, 17),
+        fetch=fake.fetch,
+    )
+    manifest.questions = [entry for entry in manifest.questions if entry.qtype == "binary"]
+    run_dir = tmp_path / "run"
+    write_manifest(manifest, run_dir / "manifest.json")
+    calls = []
+    behavior = {"empty": False, "charge": 0.001}
+    parents_seen = []
+    text = {"first": "first prompt"}
+
+    def first(context, model, draw, parents):
+        return ArmRequest(first_messages(text["first"]))
+
+    def second(context, model, draw, parents):
+        parents_seen.append((context.entry.question_id, draw, dict(parents)))
+        return ArmRequest(first_messages("second " + ",".join(row.reply_text or "" for row in parents.values())))
+
+    first_arm = Arm("first_answer", 2, first)
+    second_arm = Arm("second_answer", 2, second, depends_on=("first_answer",))
+    experiment = Experiment("toy", (first_arm, second_arm), ("haiku", "deepseek"), "mean", (), lambda: None)
+    options = runner.RunOptions(experiment, ("first_answer", "second_answer"), BENCH_MODELS[:2], None, False, 10, 10, 1)
+    monkeypatch.setattr(runner, "load_keys", lambda models: BacktestKeys("fake", "fake"))
+
+    async def sync(model, keys, call):
+        calls.append(call)
+        tokens = TokenCounts(prompt=10, completion=10, cached=0, reasoning=0)
+        reply = ModelReply("" if behavior["empty"] else first_reply("binary", "test"), tokens, behavior["charge"])
+        return CallReply(reply, {}, 0, model.upstream_provider, None, "start", "finish")
+
+    async def execute(opts=None):
+        return await runner.run_experiment(run_dir, opts or options, sync_call=sync, parser_factory=lambda _: None)
+
+    return locals()
+
+
+async def test_sync_run_writes_scored_rows_for_every_key(setup_run) -> None:
+    assert await setup_run["execute"]() == 0
+    rows = load_rows(setup_run["run_dir"] / "calls.jsonl")
+    assert len(rows) == len(setup_run["manifest"].questions) * 2 * 2 * 2
+    assert all(row.status == "scored" for row in rows)
+    meta = read_run_meta(setup_run["run_dir"])
+    assert meta["format_version"] == 2
+    assert len(meta["invocations"]) == 1
+    assert set(meta["arms"]) == {"first_answer", "second_answer"}
+
+
+async def test_second_round_reads_parent_rows(setup_run) -> None:
+    await setup_run["execute"]()
+    for question_id, draw, parents in setup_run["parents_seen"]:
+        assert len(parents) == 2
+        assert all(
+            row.question_id == question_id and row.draw == draw and row.status == "scored" for row in parents.values()
+        )
+
+
+async def test_resume_reuses_replies_and_sends_only_missing(setup_run) -> None:
+    await setup_run["execute"]()
+    path = setup_run["run_dir"] / "calls.jsonl"
+    rows = load_rows(path)
+    last = rows.pop()
+    path.unlink()
+    for row in rows:
+        append_row(path, row)
+    setup_run["calls"].clear()
+    await setup_run["execute"]()
+    assert [call.key for call in setup_run["calls"]] == [row_key(last)]
+
+
+async def test_resume_raises_when_prompt_changed(setup_run) -> None:
+    await setup_run["execute"]()
+    setup_run["text"]["first"] = "edited prompt"
+    setup_run["calls"].clear()
+    with pytest.raises(ValueError, match="prompt changed"):
+        await setup_run["execute"]()
+    assert not setup_run["calls"]
+
+
+async def test_resume_raises_when_model_metadata_changed(setup_run) -> None:
+    await setup_run["execute"]()
+    options = replace(setup_run["options"], batch_api=True)
+    with pytest.raises(ValueError, match="metadata"):
+        await setup_run["execute"](options)
+
+
+async def test_reply_received_row_is_rescored_without_a_call(setup_run) -> None:
+    await setup_run["execute"]()
+    path = setup_run["run_dir"] / "calls.jsonl"
+    row = load_rows(path)[0]
+    row.status = "reply_received"
+    append_row(path, row)
+    setup_run["calls"].clear()
+    await setup_run["execute"]()
+    assert not setup_run["calls"]
+    assert next(item for item in load_rows(path) if row_key(item) == row_key(row)).status == "scored"
+
+
+async def test_run_raises_when_parent_arm_absent(setup_run) -> None:
+    options = replace(setup_run["options"], arm_names=("second_answer",))
+    with pytest.raises(ValueError, match="parent"):
+        await setup_run["execute"](options)
+    assert not setup_run["calls"]
+
+
+async def test_run_raises_when_reference_rows_use_a_different_prompt(setup_run) -> None:
+    await setup_run["execute"]()
+    experiment = replace(setup_run["experiment"], default_comparisons=(("second_answer", "first_answer"),))
+    options = replace(setup_run["options"], experiment=experiment, arm_names=("second_answer",))
+    setup_run["text"]["first"] = "changed reference"
+    setup_run["calls"].clear()
+    with pytest.raises(ValueError, match="prompt changed"):
+        await setup_run["execute"](options)
+    assert not setup_run["calls"]
+
+
+async def test_run_reports_missing_reference_draws_without_blocking(setup_run, caplog) -> None:
+    await setup_run["execute"]()
+    path = setup_run["run_dir"] / "calls.jsonl"
+    rows = load_rows(path)
+    reference = next(row for row in rows if row.arm == "first_answer")
+    path.unlink()
+    for row in rows:
+        missing_reference = row_key(row) == row_key(reference)
+        dependent = (
+            row.arm == "second_answer" and row.question_id == reference.question_id and row.draw == reference.draw
+        )
+        if not missing_reference and not dependent:
+            append_row(path, row)
+    experiment = replace(setup_run["experiment"], default_comparisons=(("second_answer", "first_answer"),))
+    options = replace(setup_run["options"], experiment=experiment, arm_names=("second_answer",))
+    assert await setup_run["execute"](options) == 0
+    assert "missing reference" in caplog.text.lower()
+
+
+async def test_run_aborts_before_first_call_when_estimate_exceeds_budget(setup_run) -> None:
+    options = replace(setup_run["options"], budget_usd=0.000000001)
+    assert await setup_run["execute"](options) == 1
+    assert not setup_run["calls"]
+
+
+async def test_empty_reply_is_failed_call_and_retried(setup_run) -> None:
+    options = replace(setup_run["options"], arm_names=("first_answer",))
+    setup_run["behavior"]["empty"] = True
+    await setup_run["execute"](options)
+    assert all(row.status == "api_error" for row in load_rows(setup_run["run_dir"] / "calls.jsonl"))
+    setup_run["behavior"]["empty"] = False
+    setup_run["calls"].clear()
+    await setup_run["execute"](options)
+    assert setup_run["calls"]
+    assert all(row.status == "scored" for row in load_rows(setup_run["run_dir"] / "calls.jsonl"))
+
+
+async def test_sync_run_stops_at_budget(setup_run) -> None:
+    setup_run["behavior"]["charge"] = 1.0
+    options = replace(setup_run["options"], budget_usd=0.1, arm_names=("first_answer",))
+    assert await setup_run["execute"](options) == 1
+    rows = load_rows(setup_run["run_dir"] / "calls.jsonl")
+    assert len(setup_run["calls"]) == 1
+    assert any(row.status == "skipped_spend_cap" for row in rows)
+
+
+async def test_dependent_arm_skips_when_own_parent_unscored(setup_run) -> None:
+    setup_run["behavior"]["empty"] = True
+    await setup_run["execute"]()
+    rows = load_rows(setup_run["run_dir"] / "calls.jsonl")
+    assert all(row.status == "skipped_parent_unscored" for row in rows if row.arm == "second_answer")
+    assert all(call.key.arm == "first_answer" for call in setup_run["calls"])
+
+
+async def test_resume_retries_api_error_parent_unless_frozen(setup_run) -> None:
+    options = replace(setup_run["options"], arm_names=("first_answer",))
+    setup_run["behavior"]["empty"] = True
+    await setup_run["execute"](options)
+    setup_run["behavior"]["empty"] = False
+    setup_run["calls"].clear()
+    await setup_run["execute"](options)
+    assert setup_run["calls"]
+
+
+async def test_resume_keeps_frozen_parent_when_dependent_was_sent(setup_run) -> None:
+    first_only = replace(setup_run["options"], arm_names=("first_answer",))
+    await setup_run["execute"](first_only)
+    path = setup_run["run_dir"] / "calls.jsonl"
+    row = next(row for row in load_rows(path) if row.arm == "first_answer")
+    row.status, row.reply_text = "api_error", None
+    append_row(path, row)
+    second_only = replace(setup_run["options"], arm_names=("second_answer",))
+    await setup_run["execute"](second_only)
+    setup_run["calls"].clear()
+    await setup_run["execute"]()
+    assert row_key(row) not in [call.key for call in setup_run["calls"]]
+
+
+async def test_annotate_reply_lands_in_row_extra(setup_run) -> None:
+    first = replace(setup_run["first_arm"], annotate_reply=lambda text: {"label": "annotated"})
+    experiment = replace(setup_run["experiment"], arms=(first, setup_run["second_arm"]))
+    options = replace(setup_run["options"], experiment=experiment, arm_names=("first_answer",))
+    await setup_run["execute"](options)
+    assert all(row.extra["label"] == "annotated" for row in load_rows(setup_run["run_dir"] / "calls.jsonl"))
+
+
+async def test_dependent_arm_participants_are_frozen(setup_run) -> None:
+    await setup_run["execute"]()
+    options = replace(setup_run["options"], models=BENCH_MODELS, arm_names=("first_answer",))
+    await setup_run["execute"](options)
+    setup_run["calls"].clear()
+    options = replace(setup_run["options"], arm_names=("second_answer",))
+    await setup_run["execute"](options)
+    assert not setup_run["calls"]
+    options = replace(options, models=BENCH_MODELS)
+    with pytest.raises(ValueError, match="participants"):
+        await setup_run["execute"](options)
+
+
+async def test_batch_run_groups_one_batch_per_model_per_round(setup_run) -> None:
+
+    servers = {model.label: FakeBatchServer() for model in setup_run["options"].models}
+
+    def factory(model, **kwargs):
+        server = servers[model.label]
+
+        def handle(request):
+            response = server(request)
+            if request.url.path.endswith("/results"):
+                payload = response.json()
+                for row in payload["data"]:
+                    row["response"]["body"]["choices"][0]["message"]["content"] = first_reply("binary", "batch")
+                return httpx.Response(200, json=payload)
+            return response
+
+        return BatchCoordinator(
+            model, **kwargs, client=httpx.AsyncClient(transport=httpx.MockTransport(handle)), poll_interval=0
+        )
+
+    options = replace(setup_run["options"], batch_api=True)
+    result = await runner.run_experiment(
+        setup_run["run_dir"], options, batch_client_factory=factory, parser_factory=lambda _: None
+    )
+    assert result == 0
+    assert all(len(server.batches) == 2 for server in servers.values())
+    assert all(row.status == "scored" for row in load_rows(setup_run["run_dir"] / "calls.jsonl"))
+
+
+async def test_account_refusal_stops_all_models(setup_run) -> None:
+
+    requests = []
+
+    async def refused(model, keys, call):
+        requests.append(call)
+        response = httpx.Response(401, request=httpx.Request("POST", "https://example.test"))
+        raise openai.AuthenticationError("denied", response=response, body=None)
+
+    options = replace(setup_run["options"], arm_names=("first_answer",))
+    result = await runner.run_experiment(
+        setup_run["run_dir"], options, sync_call=refused, parser_factory=lambda _: None
+    )
+    assert result == 1
+    assert len(requests) == 1
+    assert any(row.status == "skipped_spend_cap" for row in load_rows(setup_run["run_dir"] / "calls.jsonl"))
+
+
+async def test_batch_empty_reply_is_failed_and_retried(setup_run) -> None:
+    server = FakeBatchServer()
+
+    def factory(model, **kwargs):
+        def handle(request):
+            response = server(request)
+            if request.url.path.endswith("/results"):
+                payload = response.json()
+                batch_id = request.url.path.split("/")[-2]
+                content = "" if batch_id == "0" else first_reply("binary", "retried")
+                for row in payload["data"]:
+                    row["response"]["body"]["choices"][0]["message"]["content"] = content
+                return httpx.Response(200, json=payload)
+            return response
+
+        return BatchCoordinator(
+            model, **kwargs, client=httpx.AsyncClient(transport=httpx.MockTransport(handle)), poll_interval=0
+        )
+
+    options = replace(setup_run["options"], batch_api=True, arm_names=("first_answer",), models=BENCH_MODELS[:1])
+    run = setup_run["run_dir"]
+    await runner.run_experiment(run, options, batch_client_factory=factory, parser_factory=lambda _: None)
+    assert all(row.status == "api_error" for row in load_rows(run / "calls.jsonl"))
+    await runner.run_experiment(run, options, batch_client_factory=factory, parser_factory=lambda _: None)
+    assert len(server.batches) == 2
+    assert all(row.status == "scored" for row in load_rows(run / "calls.jsonl"))
+
+
+async def test_retry_submitted_after_empty_reply_is_recovered_after_crash(setup_run, monkeypatch) -> None:
+    monkeypatch.setattr(batch_call, "LOOKUP_RETRY_BACKOFF_SECONDS", 0.0)
+    server = FakeBatchServer()
+
+    def factory(model, **kwargs):
+        def handle(request):
+            response = server(request)
+            if request.url.path.endswith("/results"):
+                payload = response.json()
+                batch_id = request.url.path.split("/")[-2]
+                content = "" if batch_id == "0" else first_reply("binary", "recovered")
+                for row in payload["data"]:
+                    row["response"]["body"]["choices"][0]["message"]["content"] = content
+                return httpx.Response(200, json=payload)
+            return response
+
+        return BatchCoordinator(
+            model, **kwargs, client=httpx.AsyncClient(transport=httpx.MockTransport(handle)), poll_interval=0
+        )
+
+    options = replace(setup_run["options"], batch_api=True, arm_names=("first_answer",), models=BENCH_MODELS[:1])
+    run_dir = setup_run["run_dir"]
+    await runner.run_experiment(run_dir, options, batch_client_factory=factory, parser_factory=lambda _: None)
+    server.fail_get = True
+    with pytest.raises(httpx.ReadError):
+        await runner.run_experiment(run_dir, options, batch_client_factory=factory, parser_factory=lambda _: None)
+    assert len(server.batches) == 2
+    server.fail_get = False
+    await runner.run_experiment(run_dir, options, batch_client_factory=factory, parser_factory=lambda _: None)
+    assert len(server.batches) == 2
+    assert all(row.status == "scored" for row in load_rows(run_dir / "calls.jsonl"))
+
+
+async def test_saved_scored_empty_reply_is_retried(setup_run) -> None:
+    options = replace(setup_run["options"], arm_names=("first_answer",))
+    await setup_run["execute"](options)
+    path = setup_run["run_dir"] / "calls.jsonl"
+    row = load_rows(path)[0]
+    row.reply_text = ""
+    append_row(path, row)
+    setup_run["calls"].clear()
+    await setup_run["execute"](options)
+    assert [call.key for call in setup_run["calls"]] == [row_key(row)]
+
+
+async def test_run_metadata_reports_cumulative_spend_and_counts(setup_run) -> None:
+    await setup_run["execute"]()
+    run_dir = setup_run["run_dir"]
+    rows = load_rows(run_dir / "calls.jsonl")
+    metadata = read_run_meta(run_dir)
+    assert metadata["spend"]["forecaster_usd"]["haiku"] == pytest.approx(
+        sum(row.cost_usd or 0 for row in rows if row.model == "haiku")
+    )
+    assert metadata["status_counts"]["haiku"]["scored"] == len([row for row in rows if row.model == "haiku"])
+    assert metadata["rung_counts"]["haiku"]["block"] == len([row for row in rows if row.model == "haiku"])
+    await setup_run["execute"]()
+    assert len(read_run_meta(run_dir)["invocations"]) == 2
+
+
+async def test_selected_questions_leave_other_saved_replies_alone(setup_run) -> None:
+    await setup_run["execute"]()
+    path = setup_run["run_dir"] / "calls.jsonl"
+    rows = load_rows(path)
+    excluded = rows[-1]
+    excluded.status = "reply_received"
+    append_row(path, excluded)
+    included_id = next(row.question_id for row in rows if row.question_id != excluded.question_id)
+    options = replace(setup_run["options"], question_ids=(included_id,))
+    setup_run["calls"].clear()
+    await setup_run["execute"](options)
+    assert not setup_run["calls"]
+    latest = next(row for row in load_rows(path) if row_key(row) == row_key(excluded))
+    assert latest.status == "reply_received"
+
+
+async def test_unresolved_other_model_intent_stops_before_any_batch(setup_run) -> None:
+    run_dir = setup_run["run_dir"]
+    journal = {
+        "event": "intent",
+        "intent_id": "unresolved",
+        "model_label": "haiku",
+        "custom_ids": ["old"],
+        "estimate": 1,
+    }
+    (run_dir / "batches.jsonl").write_text(json.dumps(journal) + "\n")
+    options = replace(setup_run["options"], batch_api=True, arm_names=("first_answer",), models=BENCH_MODELS[1:2])
+    with pytest.raises(batch_call.BatchError, match="unknown outcome"):
+        await setup_run["execute"](options)
+    assert not setup_run["calls"]

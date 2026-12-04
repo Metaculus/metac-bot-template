@@ -3,9 +3,10 @@ id: TASK-56.5
 title: >-
   Backtest unification: per-invocation spend budget and an explicit batch entry
   point
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-03 06:55'
+updated_date: '2026-12-04 01:52'
 labels:
   - backtest
   - code-quality
@@ -27,7 +28,7 @@ Plan: scratch_docs_and_planning/backtest_unification_plan_2026-12-03.md, "Task 5
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The scenario list in the plan is covered by tests on the new entry point
-- [ ] #2 An unresolved intent fails shut on resume; a model without a batch variant is refused before any journal write
-- [ ] #3 A batch recovered from an earlier invocation is not charged to the new budget
+- [x] #1 The scenario list in the plan is covered by tests on the new entry point
+- [x] #2 An unresolved intent fails shut on resume; a model without a batch variant is refused before any journal write
+- [x] #3 A batch recovered from an earlier invocation is not charged to the new budget
 <!-- AC:END -->

@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
-from collections.abc import Awaitable, Callable
-from contextvars import ContextVar
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -11,9 +11,6 @@ from typing import Any, cast
 import litellm
 
 from metaculus_bot.backtest.models import BacktestModel
-from metaculus_bot.backtest.spend import (
-    SpendMeter as SpendMeter,
-)
 from metaculus_bot.backtest.spend import (
     build_parser_llm as build_parser_llm,
 )
@@ -35,7 +32,7 @@ from metaculus_bot.credit_telemetry import (
     llm_call_metadata,
 )
 
-__all__ = ["SpendMeter", "build_parser_llm", "parser_ledger_usd"]
+__all__ = ["build_parser_llm", "parser_ledger_usd"]
 
 MAX_COMPLETION_TOKENS = 64_000
 CALL_TIMEOUT_S = 480.0
@@ -45,6 +42,28 @@ ERROR_TEXT_LIMIT = 500
 ACCOUNT_REFUSAL_STATUSES = frozenset({401, 402, 403})
 # An empty completion is a failed call: the ladder's LLM salvage rung once turned an empty GLM reply into a forecast.
 EMPTY_REPLY_ERROR = "empty reply: the completion carried no text"
+
+
+@dataclass(frozen=True)
+class CallKey:
+    question_id: int
+    arm: str
+    model: str
+    draw: int
+
+
+@dataclass(frozen=True)
+class PlannedCall:
+    key: CallKey
+    messages: list[dict[str, Any]]
+    prompt_sha256: str
+    session: str
+    extra: dict[str, Any]
+
+
+def custom_id(key: CallKey, prompt_sha256: str) -> str:
+    identity = [key.question_id, key.model, key.draw, key.arm, prompt_sha256]
+    return hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -58,6 +77,8 @@ class ModelReply:
 
 def charged_usd(usage: _CallUsage) -> float | None:
     """The money one call cost, following the production credit ledger's BYOK accounting."""
+    if usage.is_byok and usage.byok_upstream_usd is None:
+        raise ValueError("BYOK usage reports no upstream inference cost")
     if usage.cost_usd is None and usage.byok_upstream_usd is None:
         return None
     upstream = (usage.byok_upstream_usd or 0.0) if usage.is_byok else 0.0
@@ -142,17 +163,13 @@ class CallReply:
     finished_utc: str
 
 
-BacktestModelCall = Callable[[list[dict[str, Any]], str], Awaitable[CallReply]]
-bench_call_identity: ContextVar[tuple[int, str, int, str] | None] = ContextVar("bench_call_identity", default=None)
-
-
 def key_alias(model: BacktestModel) -> str:
     return DONATED_KEY_ALIAS if model.key_route == "shared" else PERSONAL_KEY_ALIAS
 
 
-def build_bench_model_call(
-    model: BacktestModel, keys: BacktestKeys, *, api_base: str | None = None
-) -> BacktestModelCall:
+async def sync_call(
+    model: BacktestModel, keys: BacktestKeys, call: PlannedCall, *, api_base: str | None = None
+) -> CallReply:
     api_key = keys.shared if model.key_route == "shared" else keys.personal
     kwargs: dict[str, Any] = {
         "model": f"openrouter/{model.slug}",
@@ -167,34 +184,36 @@ def build_bench_model_call(
     if api_base is not None:
         kwargs["api_base"] = api_base
 
-    async def call(messages: list[dict[str, Any]], session: str) -> CallReply:
-        started_utc = datetime.now(UTC).isoformat()
-        response = cast(
-            Any,
-            await litellm.acompletion(
-                messages=messages,
-                extra_body={**kwargs["extra_body"], "session_id": session},
-                **{key: value for key, value in kwargs.items() if key != "extra_body"},
-            ),
-        )
-        finished_utc = datetime.now(UTC).isoformat()
-        usage = response.usage.model_dump()
-        prompt_details = usage.get("prompt_tokens_details") or {}
-        return CallReply(
-            reply=reply_from_response(response),
-            usage=usage,
-            cache_write_tokens=prompt_details.get("cache_write_tokens") or 0,
-            upstream_provider=getattr(response, "provider", None),
-            response_id=getattr(response, "id", None),
-            started_utc=started_utc,
-            finished_utc=finished_utc,
-        )
-
-    return call
+    started_utc = datetime.now(UTC).isoformat()
+    response = cast(
+        Any,
+        await litellm.acompletion(
+            messages=call.messages,
+            extra_body={**kwargs["extra_body"], "session_id": call.session},
+            **{key: value for key, value in kwargs.items() if key != "extra_body"},
+        ),
+    )
+    finished_utc = datetime.now(UTC).isoformat()
+    usage = response.usage.model_dump()
+    prompt_details = usage.get("prompt_tokens_details") or {}
+    return CallReply(
+        reply=reply_from_response(response),
+        usage=usage,
+        cache_write_tokens=prompt_details.get("cache_write_tokens") or 0,
+        upstream_provider=getattr(response, "provider", None),
+        response_id=getattr(response, "id", None),
+        started_utc=started_utc,
+        finished_utc=finished_utc,
+    )
 
 
 BenchReply = CallReply
 BenchKeys = BacktestKeys
 BenchModel = BacktestModel
-BenchModelCall = Callable[[list[dict[str, Any]], str], Awaitable[CallReply]]
 update_messages = follow_up_messages
+
+
+def load_keys(models: Sequence[BacktestModel]) -> BacktestKeys:
+    if any(model.key_route == "shared" for model in models):
+        return split_key_environment()
+    return BacktestKeys(shared="", personal=personal_key_only_environment())

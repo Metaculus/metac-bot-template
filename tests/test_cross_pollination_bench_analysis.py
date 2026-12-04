@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date
+import shutil
 from pathlib import Path
 from unittest.mock import patch
 
@@ -10,6 +10,7 @@ import pytest
 from metaculus_bot.performance_analysis.paired_comparison import PairedScoreRow, compare_paired
 from scripts.probes.cross_pollination_bench import analysis, cli
 from scripts.probes.cross_pollination_bench import analysis as analysis_module
+from scripts.probes.cross_pollination_bench.report import render_markdown
 
 
 @pytest.fixture(scope="module")
@@ -140,7 +141,6 @@ def test_each_failed_condition_alone_is_inconclusive(failed: str) -> None:
 
 
 def test_summary_prints_the_three_fits_side_by_side(real_comparison: dict) -> None:
-    from scripts.probes.cross_pollination_bench.report import render_markdown
 
     fits = {**real_comparison, "fits_disagree": False}
     results = {
@@ -184,26 +184,9 @@ def test_load_paired_rows_hashes_and_groups(tmp_path: Path) -> None:
 
 
 def test_analyze_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_comparison: dict) -> None:
-    from metaculus_bot.backtest.manifest import build_manifest, write_manifest
-    from metaculus_bot.backtest.models import BENCH_MODELS
-    from tests.cross_pollination_bench_fakes import FakeBenchModel, write_fake_round
-    from tests.test_cross_pollination_bench_cli import _patch_cli
-
-    fake = write_fake_round(tmp_path)
-    manifest = build_manifest(
-        fake.perf_path,
-        fake.archive_dir,
-        leak_cutoff=date.fromisoformat("2026-09-17"),
-        newest_model_release=date.fromisoformat("2026-10-17"),
-        event_map=None,
-        fetch=fake.fetch,
-    )
+    fixture = Path(__file__).parent / "fixtures/backtest_legacy/cross_pollination_main"
     run_dir = tmp_path / "run"
-    run_dir.mkdir()
-    write_manifest(manifest, run_dir / "manifest.json")
-    _patch_cli(monkeypatch, {model.label: FakeBenchModel(model.label) for model in BENCH_MODELS})
-    monkeypatch.setattr(cli, "fetch_question", fake.fetch)
-    assert cli.main(["--run-dir", str(run_dir), "--i-accept-spend"]) == 0
+    shutil.copytree(fixture, run_dir)
     monkeypatch.setattr(analysis_module, "compare_paired", lambda *args, **kwargs: real_comparison)
     assert cli.main(["--run-dir", str(run_dir), "--analyze"]) == 0
     assert (run_dir / "analysis.json").exists()

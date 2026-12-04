@@ -26,9 +26,9 @@ class BacktestModel:
     output_usd_per_m: float
     cache_read_usd_per_m: float
     cache_write_usd_per_m: float | None
-    batch_input_usd_per_m: float
-    batch_output_usd_per_m: float
-    batch_cache_read_usd_per_m: float
+    batch_input_usd_per_m: float | None
+    batch_output_usd_per_m: float | None
+    batch_cache_read_usd_per_m: float | None
     batch_cache_write_usd_per_m: float | None
     reasoning: dict[str, str]
     max_tokens: int

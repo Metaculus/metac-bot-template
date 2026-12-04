@@ -1,17 +1,12 @@
 from __future__ import annotations
 
-from datetime import date
-from pathlib import Path
-
 import pytest
 
-from metaculus_bot.backtest.manifest import Manifest, build_contexts, build_manifest
+from metaculus_bot.backtest.manifest import Manifest
 from metaculus_bot.backtest.models import ALL_BENCH_MODELS, BENCH_MODELS, model_by_label
 from metaculus_bot.constants import CROSS_POLLINATION_BENCH_SONNET_MODEL
-from scripts.probes.cross_pollination_bench import estimate, report
+from scripts.probes.cross_pollination_bench import report
 from scripts.probes.cross_pollination_bench.rows import BenchCallRow
-from scripts.probes.cross_pollination_bench.schedule import RunConfig
-from tests.cross_pollination_bench_fakes import write_fake_round
 
 
 def test_sonnet_is_selectable_without_changing_the_default_cross_pollination_roster() -> None:
@@ -65,39 +60,11 @@ def test_batch_prices_are_pinned_per_model(
     )
 
 
-def test_estimator_selects_batch_prices_and_counts_dependency_waves(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    fake_round = write_fake_round(tmp_path)
-    manifest = build_manifest(
-        fake_round.perf_path,
-        fake_round.archive_dir,
-        leak_cutoff=date.fromisoformat("2026-09-17"),
-        newest_model_release=date.fromisoformat("2026-10-17"),
-        event_map=None,
-        fetch=fake_round.fetch,
-    )
-    contexts = build_contexts(manifest, fake_round.archive_dir)[:2]
-    model = model_by_label("deepseek")
-    config = RunConfig(
-        draws=2,
-        variants=("peers_full", "peers_forecasts", "second_look"),
-        peer_order_seed=0,
-        full_answers_first=False,
-    )
-    monkeypatch.setattr(estimate, "count_tokens", lambda model_slug, prompt: 100)
-
-    sync = estimate.estimate_run(contexts, [model], config, output_tokens=10, answer_tokens=5)
-    batch = estimate.estimate_run(contexts, [model], config, output_tokens=10, answer_tokens=5, batch_api=True)
-
-    assert batch.per_model["deepseek"]["uncached_usd"] == pytest.approx(sync.per_model["deepseek"]["uncached_usd"] / 2)
-    assert batch.per_model["deepseek"]["cached_usd"] == pytest.approx(sync.per_model["deepseek"]["cached_usd"] / 2)
-    assert batch.n_batches == 2
-    assert batch.as_dict()["n_batches"] == 2
-
-
 def test_batch_smoke_cost_and_uncached_summary_use_batch_rates() -> None:
     model = model_by_label("haiku")
+    assert model.batch_input_usd_per_m is not None
+    assert model.batch_output_usd_per_m is not None
+    assert model.batch_cache_read_usd_per_m is not None
     first = BenchCallRow(
         101,
         "binary",
@@ -147,6 +114,9 @@ def test_batch_smoke_cost_and_uncached_summary_use_batch_rates() -> None:
 
 def test_build_results_reads_batch_mode_from_run_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
     model = model_by_label("haiku")
+    assert model.batch_input_usd_per_m is not None
+    assert model.batch_output_usd_per_m is not None
+    assert model.batch_cache_read_usd_per_m is not None
     first = BenchCallRow(
         101,
         "binary",

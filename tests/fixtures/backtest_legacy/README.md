@@ -1,12 +1,10 @@
 # Legacy backtest fixtures
 
 These fixtures were generated with the legacy probe-bench code at commit
-`e82ca5f370baea531e3272e42097c1d117b13c96` on 2026-12-03. Run
-`uv run python tests/fixtures/backtest_legacy/generate.py` from the repository root to regenerate them.
+`e82ca5f370baea531e3272e42097c1d117b13c96` on 2026-12-03. The generator is available in that commit.
 
 The generator reuses `tests/cross_pollination_bench_fakes.py`. All model calls are local fakes; it makes no network or
-model calls. It imports the legacy bench packages and is for regeneration on that legacy code only; it is deleted with
-those packages, and git history keeps it. Its fake model varies each forecast by arm, question, model and call (a
+model calls. It imports the legacy bench packages and is for regeneration on that legacy code only. Its fake model varies each forecast by arm, question, model and call (a
 SHA-256 of those fields), so the paired differences between arms and between models are not zero and a parity test
 can tell the arms apart.
 The generator fixes each question's access timestamp so repeated fixture generation is byte-stable.
