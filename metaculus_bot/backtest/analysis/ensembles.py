@@ -66,6 +66,7 @@ def evaluate(entries: dict[int, ManifestQuestion], rows: list[CallRow], members:
                 "question_id": qid,
                 "qtype": entry.qtype,
                 "draws": len(common_draws),
+                "draw_indices": sorted(common_draws),
                 **{method: fmean(values) for method, values in scores.items()},
             }
         )

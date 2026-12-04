@@ -223,3 +223,26 @@ class TestMissingMember:
         assert len(result["members"]) == 2
         assert result["all_members"]["questions"] == 0
         assert next(item for item in result["members"] if item["model"] == "b")["statuses"]["api_error"] == 1
+
+
+class TestLeaveOneOutDraws:
+    def test_effect_uses_draws_shared_with_full_ensemble(self) -> None:
+        path = Path(__file__).parents[1] / "fixtures" / "backtest_legacy" / "cross_pollination_main" / "manifest.json"
+        manifest = load_manifest(path)
+        entry = next(item for item in manifest.questions if item.qtype == "binary")
+        question = rebuild_question(entry)
+        rows = [
+            row(entry.question_id, "a", 1, 0.2),
+            row(entry.question_id, "a", 2, 0.95),
+            row(entry.question_id, "b", 1, 0.6),
+        ]
+        for item in rows:
+            assert isinstance(item.forecast, float)
+            item.score = score_forecast(question, manifest_resolution(entry, question), item.forecast)
+            item.cost_usd = 0.1
+        meta = {"arms": {"production_prompt": {"draws": 2, "models": {"a": {}, "b": {}}}}}
+        result = analyze([AnalysisRun(path.parent, replace(manifest, questions=[entry]), rows, meta)])
+        dropped = next(item for item in result["leave_one_out"] if item["removed"] == ("production_prompt", "b"))
+        expected = evaluate({entry.question_id: entry}, [rows[0]], [("production_prompt", "a")])
+        assert dropped["change"] == pytest.approx(expected["production"] - result["all_members"]["production"])
+        assert dropped["paired_draws"] == 1

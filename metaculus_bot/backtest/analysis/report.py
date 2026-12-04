@@ -62,11 +62,7 @@ def analyze(
         qtype: fmean(item["production"] for item in all_members["per_question"] if item["qtype"] == qtype)
         for qtype in sorted({item["qtype"] for item in all_members["per_question"]})
     }
-    leave_one_out = []
-    if len(members) > 1:
-        for member in members:
-            result = evaluate(entries, rows, [item for item in members if item != member])
-            leave_one_out.append(_leave_one_out(member, result, all_members))
+    leave_one_out = _leave_one_out_results(entries, rows, members, all_members)
     spreads = _score_spreads(entries, summaries)
     return {
         "unmatched_tokens": unmatched,
@@ -103,14 +99,15 @@ def _candidate(subset: tuple, cost: float | None, result: dict, matrices: dict) 
     return {"members": list(subset), "cost": cost, "diversity": diversity, "efficiency": efficiency, **result}
 
 
-def _leave_one_out(member: tuple, result: dict, all_members: dict) -> dict:
+def _leave_one_out(member: tuple, result: dict, paired: dict, all_members: dict) -> dict:
     full = {item["question_id"]: item["production"] for item in all_members["per_question"]}
     changes = [
-        item["production"] - full[item["question_id"]] for item in result["per_question"] if item["question_id"] in full
+        item["production"] - full[item["question_id"]] for item in paired["per_question"] if item["question_id"] in full
     ]
     return {
         "removed": member,
         "paired_questions": len(changes),
+        "paired_draws": paired["draws"],
         "change": fmean(changes) if changes else None,
         **result,
     }
@@ -130,3 +127,17 @@ def _correlation_matrices(members: list[tuple[str, str]], pairs: dict) -> dict[s
             for field in fields
         },
     }
+
+
+def _leave_one_out_results(entries: dict, rows: list, members: list, all_members: dict) -> list[dict]:
+    if len(members) < 2:
+        return []
+    full_draws = {item["question_id"]: set(item["draw_indices"]) for item in all_members["per_question"]}
+    paired_rows = [row for row in rows if row.draw in full_draws.get(row.question_id, set())]
+    results = []
+    for member in members:
+        remaining = [item for item in members if item != member]
+        result = evaluate(entries, rows, remaining)
+        paired = evaluate(entries, paired_rows, remaining)
+        results.append(_leave_one_out(member, result, paired, all_members))
+    return results
