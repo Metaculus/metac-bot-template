@@ -120,6 +120,9 @@ class TestAnalysisReport:
         assert result["ensembles"][0]["members"] == [("production_prompt", "a"), ("production_prompt", "b")]
         assert result["ensembles"][0]["questions"] == 1
         assert len(result["leave_one_out"]) == 2
+        removed_a = next(item for item in result["leave_one_out"] if item["removed"] == ("production_prompt", "a"))
+        assert removed_a["paired_questions"] == 1
+        assert removed_a["change"] == pytest.approx(removed_a["production"] - result["all_members"]["production"])
 
 
 class TestMissingData:
