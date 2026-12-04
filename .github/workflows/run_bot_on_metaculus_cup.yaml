@@ -116,10 +116,9 @@ jobs:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           OAI_ANTH_OPENROUTER_KEY: ${{ secrets.OAI_ANTH_OPENROUTER_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          ASKNEWS_CLIENT_ID: ${{ secrets.ASKNEWS_CLIENT_ID }}
-          ASKNEWS_SECRET: ${{ secrets.ASKNEWS_SECRET }}
-          ASKNEWS_MAX_CONCURRENCY: '1'
-          ASKNEWS_MAX_RPS: '0.2'
+          # AskNews is off for this workflow to stretch the call budget (operator, 2026-12-03); only
+          # the main tournament workflow keeps it. No credentials here also silences gap-fill's search_news.
+          RESEARCH_PROVIDER: none
           # Disable litellm's aiohttp transport (default since v1.71.x): under
           # concurrent async bursts it raises near-instant connection failures
           # litellm re-wraps as a 1ms Timeout (litellm #14895; see
