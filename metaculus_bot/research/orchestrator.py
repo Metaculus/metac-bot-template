@@ -166,7 +166,13 @@ class ResearchOrchestrator:
                 self._record_research_budget_cut(question, fast_path=fast_path)
 
             research, gap_fill_v2_payload, v2_result = await self._run_gap_fill_passes(
-                question, research, fast_path=fast_path, time_budget=time_budget
+                question,
+                research,
+                fast_path=fast_path,
+                time_budget=time_budget,
+                resolution_image_urls=next(
+                    (r.details.get("image_urls", []) for r in provider_results if r.name == "resolution_source"), []
+                ),
             )
 
             # Deliberately kept out of the returned research. See docs/research.md "Orchestrator implementation notes".
@@ -417,6 +423,7 @@ class ResearchOrchestrator:
         *,
         fast_path: bool,
         time_budget: QuestionTimeBudget | None,
+        resolution_image_urls: list[str] | None = None,
     ) -> tuple[str, dict | None, ResearchLoopResult | None]:
         """Run agentic research and record failures and budget cuts."""
         outcome = await run_gap_fill_passes(
@@ -425,6 +432,7 @@ class ResearchOrchestrator:
             fast_path=fast_path,
             is_benchmarking=self._is_benchmarking,
             time_budget=time_budget,
+            resolution_image_urls=resolution_image_urls,
         )
         self.gap_fill_v2_error_count += outcome.v2_errors
         if outcome.budget_cut:

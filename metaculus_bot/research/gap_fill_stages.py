@@ -53,6 +53,7 @@ async def _run_gap_fill_v2(
     active: bool,
     is_benchmarking: bool,
     time_budget: QuestionTimeBudget | None,
+    resolution_image_urls: list[str] | None,
 ) -> tuple[GapFillResult, bool, int]:
     """Return ``(findings, budget_cut, errors)``; findings is ``""`` when inactive, cut, or failed.
 
@@ -87,6 +88,7 @@ async def _run_gap_fill_v2(
                 is_benchmarking=is_benchmarking,
                 on_error=_count_error,
                 remaining_research_s=time_budget.research_phase_deadline_s if time_budget is not None else None,
+                resolution_image_urls=resolution_image_urls,
             ),
             timeout=_remaining_research_phase_s(time_budget),
         )
@@ -111,6 +113,7 @@ async def run_gap_fill_passes(
     fast_path: bool,
     is_benchmarking: bool,
     time_budget: QuestionTimeBudget | None,
+    resolution_image_urls: list[str] | None = None,
 ) -> GapFillOutcome:
     """Append agentic findings and return the research accounting."""
     gap_fill_budget_s = _remaining_research_phase_s(time_budget)
@@ -134,6 +137,7 @@ async def run_gap_fill_passes(
         active=gap_fill_v2_active,
         is_benchmarking=is_benchmarking,
         time_budget=time_budget,
+        resolution_image_urls=resolution_image_urls,
     )
     gap_fill_v2_payload = v2.archive_payload
     v2_result = v2.research_loop_result

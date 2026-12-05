@@ -183,7 +183,12 @@ def _counts_suffix(details: dict) -> str:
 
 
 def _format_one(result: ProviderResult) -> str:
-    line = f"- {result.name}: {result.status} | {result.chars} chars | {result.latency_ms} ms"
+    status = (
+        "disabled (out of credits)"
+        if result.name == "asknews" and result.details.get("sources", {}).get("asknews") == "out_of_credits"
+        else result.status
+    )
+    line = f"- {result.name}: {status} | {result.chars} chars | {result.latency_ms} ms"
     if result.status == "errored" and result.error_type is not None:
         line += f" | {result.error_type}"
     line += _counts_suffix(result.details)

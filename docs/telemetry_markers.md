@@ -51,6 +51,7 @@ incidents behind the design.
 | `FINANCIAL_STALE_LATEST` | `research/financial_data.py:_fetch_yfinance_data` and `research/ts_render.py:_render_single` | Per-identifier stale "latest" disclosure. |
 | `FINANCIAL_NOISE_FLAG` | `research/financial_data.py:_volatility_lines` and `research/ts_render.py:_realized_vol_lines` | Per-identifier vendor-noise disclosure. |
 | `FRED_UNKNOWN_SERIES` | `research/fred_rendering.py:_fetch_fred_data` and `research/known_api/backends.py:fred_series` | A FRED series id that does not exist, as FRED itself reports it. |
+| `ASKNEWS_OUT_OF_CREDITS` | `research/providers.py:mark_asknews_out_of_credits` | Once per process when AskNews reports an empty wallet. |
 | `ASKNEWS_NO_ARTICLES` | `research/providers.py:_asknews_provider` | Per-question: both AskNews phases came back empty. |
 | `RESOLUTION_SOURCE_FETCH` | `research/resolution_source.py:_log_fetch_outcome_markers` | Per-URL Tier-1 page fetch and Tier-2 Datawrapper dataset-hop outcome. |
 | `RESOLUTION_SOURCE_ESCALATION` | `research/resolution_source.py` | Per escalated-URL rung attempt. |
@@ -609,6 +610,10 @@ No question ref: the fetch runs in a per-identifier `to_thread` worker with no q
 the same limitation its `FINANCIAL_STALE_LATEST` / `FINANCIAL_NOISE_FLAG` siblings carry, so one
 question can fire several lines and `qid_kind` stays None.
 
+### ASKNEWS_OUT_OF_CREDITS
+
+INFO once per process when the AskNews SDK reports its wallet-depleted code. The `provider` field identifies AskNews.
+
 ### ASKNEWS_NO_ARTICLES
 
 Per-question WARN (`research/providers.py:_asknews_provider`): both AskNews phases came back
@@ -646,6 +651,7 @@ Tier-2 dataset hops ride this marker too and are told apart by `url`: every data
 pages from hop artifacts on it.
 
 `reason` (optional, 2026-09-02) disambiguates a status that has more than one rule behind it:
+`image_reader_failed` identifies an image reader call that could not produce a description.
 `no_resolving_content` is `embed_shell` when the page named a routeless data embed, `thin_page`
 when the extraction was simply under the chrome floor (the population the floor gained when it
 stopped being gated on a named provider), and `no_matching_passage` when a cited document read in

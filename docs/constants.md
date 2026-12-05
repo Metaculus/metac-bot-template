@@ -297,6 +297,13 @@ AskNews provider safety limits, global across all bots in the process. The defau
 conservative for pro plans, which allow 1 RPS sustained, 5 RPS burst and 5 concurrency: the
 sustained rate here is 0.8 RPS, well below the 1 RPS sustained limit.
 
+### ASKNEWS_OUT_OF_CREDITS_CODE
+
+AskNews answers `APIError: 402001 - Your wallet balance is depleted` once the monthly wallet is empty (seen in every
+question of smoke run 47547060644, 2026-12-05). The operator treats it as expected: the wallet resets monthly. The first
+such error logs `ASKNEWS_OUT_OF_CREDITS` and disables AskNews for the rest of the process; it is an expected note in
+the run status, never a degradation.
+
 ### ASKNEWS_WALL_TIMEOUT
 
 A hard wall-clock bound around the full AskNews provider: hot phase, historical phase, sleeps and
@@ -1208,8 +1215,11 @@ slot.
 
 ### GAP_FILL_IMAGE_MAX_LEADS, GAP_FILL_IMAGE_LEADS_MAX_CHARS, GAP_FILL_IMAGE_METADATA_MAX_CHARS
 
-The HTML image-lead scanner keeps at most three candidate URLs per page. Each URL is capped at 1,000 characters;
-each untrusted alt text or figure caption is capped at 160 characters. The leads are navigation metadata only;
+The HTML image-lead scanner keeps at most eight candidate URLs per page, each on a line capped at 1,000
+characters; the aggregate cap is 8,007 characters for eight lines and their separators. Each untrusted alt text
+or figure caption is capped at 160 characters. Unlabelled images need at least 640 declared or responsive pixels
+of width, at least 320 pixels of height when height is declared, and an informative filename; decorative names are
+excluded. The leads are navigation metadata only;
 they do not say the pixels were fetched or inspected.
 
 ### GAP_FILL_V2_TOOL_BUDGET_LINE_RESERVE_CHARS
@@ -1220,7 +1230,9 @@ space before truncating the tool body and clips the line to the space actually a
 
 ### GAP_FILL_V2_DRIVER_MODEL, GAP_FILL_V2_DRIVER_EFFORT
 
-The default driver is Opus 5.5 at medium effort. `GAP_FILL_V2_REVERT_TO_TERRA` selects
+The default driver is Opus 5.5 at high effort since 2026-12-05 (operator): at medium, smoke run 47547060644
+spent 2,074 reasoning tokens across 30 loop calls, so the model barely reasoned, and caching kept the loop at about
+$0.31 per question; high was estimated at $0.10 to $0.30 more per question, unmeasured for accuracy. `GAP_FILL_V2_REVERT_TO_TERRA` selects
 the Terra low-effort fallback configuration. See `docs/roster_history.md` for the rationale.
 
 ### GAP_FILL_V2_READER_MODEL
@@ -1333,6 +1345,12 @@ shares (`ts_fetch`, `resolution_source`, the agentic fetch ladder, the `/auth/ke
 saturated pool burn their `wait_for` budget without executing, so an over-eager classification on one question
 degrades unrelated providers on others. Twelve is well above any plausible real question, since the classifier
 prompt asks for the resolving series rather than a sector sweep, while bounding the worst case.
+
+### WIKIMEDIA_USER_AGENT
+
+The project identity Wikimedia requires for automated fetching, followed by the installed `aiohttp` version. The shared
+host-aware header helper sends it only to Wikimedia domains and their subdomains; other hosts retain the measured Safari
+header set.
 
 ## SEC EDGAR client (`research/sec_edgar.py`; standalone, not yet a ladder rung)
 

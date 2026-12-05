@@ -738,13 +738,13 @@ class TestImpersonateRungBodyClassification:
         assert [a.outcome for a in result.rung_attempts] == ["empty_body"]
 
     async def test_an_empty_content_type_is_sniffed_like_the_direct_path(self, monkeypatch):
-        """No header at all routes through the document branch and its `%PDF-` check."""
+        """No header at all is sniffed: PNG magic takes the image branch, and undecodable pixels are unreadable."""
         _transport(monkeypatch, _impersonated(200, body=b"\x89PNG\r\n\x1a\nbinary", content_type=""))
 
         result = await _fetch_one(_refused_page(), _URL, {}, LadderContext(now=_NOW))
 
         assert result.status == "blocked"
-        assert [a.outcome for a in result.rung_attempts] == ["unsupported_type"]
+        assert [a.outcome for a in result.rung_attempts] == ["unreadable_document"]
 
     @pytest.mark.parametrize(
         ("content_type", "body"),

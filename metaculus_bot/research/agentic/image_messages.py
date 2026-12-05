@@ -14,12 +14,12 @@ _IMAGE_REFERENCE_TYPE = "image_reference"
 _IMAGE_BATCH_LABEL = "Images returned by the preceding tool calls follow."
 
 
-def image_reference_message(image_ids: Iterable[str]) -> dict[str, Any]:
+def image_reference_message(image_ids: Iterable[str], *, label: str = _IMAGE_BATCH_LABEL) -> dict[str, Any]:
     """Build the byte-free message stored after a batch's textual tool messages."""
     return {
         "role": "user",
         "content": [
-            {"type": "text", "text": _IMAGE_BATCH_LABEL},
+            {"type": "text", "text": label},
             *[{"type": _IMAGE_REFERENCE_TYPE, "image_id": image_id} for image_id in image_ids],
         ],
     }

@@ -18,7 +18,7 @@ import aiohttp
 
 from metaculus_bot.constants import RESOLUTION_SOURCE_HTTP_TIMEOUT, RESOLUTION_SOURCE_MIN_HOP_TIMEOUT_S
 from metaculus_bot.research.fetch_ladder import classify, context, guard
-from metaculus_bot.research.http_fetch import MAX_REDIRECTS
+from metaculus_bot.research.http_fetch import MAX_REDIRECTS, headers_for_host
 from metaculus_bot.research.resolution_fetch_result import FetchResult
 
 logger = logging.getLogger(__name__)
@@ -61,6 +61,7 @@ async def _fetch_one_hop(
         try:
             async with session.get(
                 current_url,
+                headers=headers_for_host(urlparse(current_url).hostname or ""),
                 allow_redirects=False,
                 timeout=aiohttp.ClientTimeout(total=hop_timeout_s, sock_read=hop_timeout_s),
             ) as resp:

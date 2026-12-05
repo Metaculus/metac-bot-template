@@ -25,7 +25,12 @@ from metaculus_bot.research.fetch_ladder.context import LadderContext
 from metaculus_bot.research.fetch_ladder.ladder import _fetch_one
 from metaculus_bot.research.fetch_ladder.policy import RESOLUTION_SOURCE_POLICY
 from metaculus_bot.research.fetch_ladder.verdict import looks_like_js_wall, looks_like_page_chrome
-from metaculus_bot.research.http_fetch import host_semaphores, pdf_parse_semaphore, semaphore_for_host
+from metaculus_bot.research.http_fetch import (
+    BROWSER_HEADERS,
+    host_semaphores,
+    pdf_parse_semaphore,
+    semaphore_for_host,
+)
 from metaculus_bot.research.impersonated_fetch import IMPERSONATE_TRIGGER_STATUSES
 from metaculus_bot.research.provider_diagnostics import pop_provider_detail
 from metaculus_bot.research.resolution_chart_data import CHART_DATA_LEAD, render_inline_chart_data
@@ -62,6 +67,17 @@ from tests.test_document_text import build_text_pdf
 
 
 class TestFetchOne:
+    async def test_direct_wikimedia_get_uses_the_host_selected_headers(self):
+        url = "https://en.wikipedia.org/wiki/example"
+        session = FakeSession(
+            {url: FakeResponse(200, body=b"<html><body><p>Source material</p></body></html>", content_type="text/html")}
+        )
+
+        await _fetch_one(session, url, {}, capped_ctx(1000))
+
+        request_headers = session.get_kwargs[0]["headers"]
+        assert request_headers["User-Agent"] != BROWSER_HEADERS["User-Agent"]
+
     async def test_success_html_extracts_and_truncates(self, article_html, monkeypatch):
         """The per-URL cap is tightened here so that truncation lands too and can be verified."""
         session = FakeSession(

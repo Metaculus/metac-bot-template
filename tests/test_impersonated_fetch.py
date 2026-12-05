@@ -395,6 +395,16 @@ class TestLibraryContract:
 
 
 class TestPinOperand:
+    async def test_wikimedia_host_is_not_dialed_with_a_chrome_fingerprint(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        curl = install_fake_curl(monkeypatch)
+
+        with pytest.raises(ImpersonateDeclined):
+            await _fetch("https://en.wikipedia.org/wiki/example")
+
+        assert curl.sessions == []
+
     async def test_the_pin_is_built_from_the_vetted_address(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """``CURLOPT_RESOLVE`` takes a LIST, and a bare string is a silent, type-checked bug.
 

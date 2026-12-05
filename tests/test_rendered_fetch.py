@@ -34,6 +34,7 @@ from metaculus_bot.research.derived_api import DerivedEndpoint, derived_api_lead
 from metaculus_bot.research.fetch_ladder import guard, rungs
 from metaculus_bot.research.fetch_ladder.context import LadderContext
 from metaculus_bot.research.fetch_ladder.policy import GAP_FILL_FETCH_POLICY
+from metaculus_bot.research.http_fetch import BROWSER_HEADERS
 from metaculus_bot.research.rendered_fetch import HarvestedJson, RenderedPage
 from metaculus_bot.research.resolution_fetch_result import FetchResult
 from scripts.telemetry.markers import MARKER_SPECS
@@ -494,12 +495,14 @@ class TestTheBrowserTransportSecurityAndCapacity:
             def __init__(self, *, raise_on_action: bool = False) -> None:
                 self.aborted: str | None = None
                 self.continued = False
+                self.headers: dict[str, str] | None = None
                 self._raise = raise_on_action
 
-            async def continue_(self) -> None:
+            async def continue_(self, *, headers: dict[str, str] | None = None) -> None:
                 if self._raise:
                     raise _RacingClosedError("Route.continue: Target page, context or browser has been closed")
                 self.continued = True
+                self.headers = headers
 
             async def abort(self, code: str | None = None) -> None:
                 if self._raise:
@@ -527,6 +530,12 @@ class TestTheBrowserTransportSecurityAndCapacity:
         await route_guard(allowed, SimpleNamespace(url="https://dashboard.example.com/subresource"))
         assert allowed.continued is True
         assert allowed.aborted is None
+
+        wikimedia = FakeRoute()
+        await route_guard(wikimedia, SimpleNamespace(url="https://en.wikipedia.org/wiki/example"))
+        assert wikimedia.continued is True
+        assert wikimedia.headers is not None
+        assert wikimedia.headers["User-Agent"] != BROWSER_HEADERS["User-Agent"]
 
         await route_guard(FakeRoute(raise_on_action=True), SimpleNamespace(url="https://dashboard.example.com/late"))
         await route_guard(FakeRoute(raise_on_action=True), SimpleNamespace(url="http://evil.internal/late"))
@@ -618,7 +627,8 @@ class TestTheBrowserTransportSecurityAndCapacity:
             def __init__(self, url: str) -> None:
                 self.request = SimpleNamespace(url=url)
 
-            async def continue_(self) -> None:
+            async def continue_(self, *, headers: dict[str, str] | None = None) -> None:
+                del headers
                 continued.append(self.request.url)
 
             async def abort(self, error_code: str) -> None:

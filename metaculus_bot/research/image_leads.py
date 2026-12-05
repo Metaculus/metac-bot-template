@@ -8,7 +8,7 @@ import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 from metaculus_bot.constants import (
     GAP_FILL_IMAGE_LEADS_MAX_CHARS,
@@ -17,8 +17,22 @@ from metaculus_bot.constants import (
 )
 
 _DESCRIPTIVE_ALT_RE = re.compile(r"\b(?:chart|map|table|plot|graph|diagram|infographic|screenshot)\b", re.IGNORECASE)
+# These names identify likely data visuals without accepting arbitrary image filenames.
+_INFORMATIVE_FILENAME_RE = re.compile(
+    r"\b(?:chart|map|table|plot|graph|diagram|infographic|figure|data|results|trend|revenue|"
+    r"population|forecast|survey|distribution|comparison)\b",
+    re.IGNORECASE,
+)
+# These words identify page furniture even when the file is large.
+_DECORATIVE_FILENAME_RE = re.compile(r"\b(?:icon|logo|avatar|sprite|tracking|pixel|spacer)\b", re.IGNORECASE)
+# Generic filenames need multiple descriptive words before they count as informative.
+_GENERIC_FILENAME_RE = re.compile(r"\b(?:image|img|asset|file|photo|picture|download|media)\b", re.IGNORECASE)
+_FILENAME_TOKEN_RE = re.compile(r"[a-z]{2,}", re.IGNORECASE)
 _IMAGE_SOURCE_ATTRIBUTES = ("src", "data-src", "data-lazy-src", "data-original", "data-original-src")
 _IMAGE_DIMENSION_MAX_DIGITS = 9
+_UNLABELLED_IMAGE_MIN_WIDTH = 640  # Article charts usually span at least 640 declared or responsive pixels.
+_UNLABELLED_IMAGE_MIN_HEIGHT = 320  # Declared heights below this are more likely thumbnails or UI assets.
+_IMAGE_LEAD_MAX_LINE_CHARS = 1000  # Preserve the existing per-image URL and metadata line bound.
 _IMAGE_LEADS_MAX_FIGURE_DEPTH = 24
 _MARKDOWN_SENSITIVE_METADATA_CHARACTERS = "`*_[]()!#|<>"
 _IMAGE_LEAD_LINE_PREFIX = "Image lead (pixels not read; untrusted metadata follows): "
@@ -93,14 +107,17 @@ def _positive_dimension(value: str | None) -> int | None:
     return dimension if dimension > 0 else None
 
 
-def _resolved_image_url(attributes: dict[str, str | None], document_url: str) -> str | None:
-    for attribute in _IMAGE_SOURCE_ATTRIBUTES:
-        source = attributes.get(attribute)
-        if not source:
+def _resolved_image_url(
+    attributes: dict[str, str | None], document_url: str, srcset_url: str | None = None
+) -> str | None:
+    sources = [attributes.get(attribute) for attribute in _IMAGE_SOURCE_ATTRIBUTES]
+    sources.append(srcset_url)
+    for raw_source in sources:
+        if not raw_source:
             continue
 
-        source = source.strip()
-        if not source or len(source) > GAP_FILL_IMAGE_LEADS_MAX_CHARS:
+        source = raw_source.strip()
+        if not source or len(source) > _IMAGE_LEAD_MAX_LINE_CHARS:
             continue
         if any(character.isspace() or ord(character) < 0x20 or ord(character) == 0x7F for character in source):
             continue
@@ -114,7 +131,7 @@ def _resolved_image_url(attributes: dict[str, str | None], document_url: str) ->
 
         if parsed_url.scheme.lower() not in {"http", "https"} or not parsed_url.netloc or not hostname:
             continue
-        maximum_renderable_url_length = GAP_FILL_IMAGE_LEADS_MAX_CHARS - len(_IMAGE_LEAD_LINE_PREFIX) - 2
+        maximum_renderable_url_length = _IMAGE_LEAD_MAX_LINE_CHARS - len(_IMAGE_LEAD_LINE_PREFIX) - 2
         if len(resolved_url) > maximum_renderable_url_length:
             continue
         if any(character.isspace() or ord(character) < 0x20 or ord(character) == 0x7F for character in resolved_url):
@@ -124,6 +141,36 @@ def _resolved_image_url(attributes: dict[str, str | None], document_url: str) ->
         return resolved_url
 
     return None
+
+
+def _largest_srcset_candidate(srcset: str | None) -> tuple[str | None, int | None]:
+    if not srcset:
+        return None, None
+
+    candidates: list[tuple[str, int]] = []
+    for entry in srcset.split(","):
+        parts = entry.strip().rsplit(None, 1)
+        if len(parts) != 2 or not parts[1].endswith("w"):
+            continue
+        width = _positive_dimension(parts[1][:-1])
+        if width is not None:
+            candidates.append((parts[0], width))
+    return max(candidates, key=lambda candidate: candidate[1], default=(None, None))
+
+
+def _is_large_informative_image(image: _PendingImage) -> bool:
+    if image.width is None or image.width < _UNLABELLED_IMAGE_MIN_WIDTH:
+        return False
+    if image.height is not None and image.height < _UNLABELLED_IMAGE_MIN_HEIGHT:
+        return False
+
+    filename = unquote(image.filename).rsplit(".", 1)[0].replace("_", "-")
+    if _DECORATIVE_FILENAME_RE.search(filename):
+        return False
+    tokens = _FILENAME_TOKEN_RE.findall(filename)
+    if _INFORMATIVE_FILENAME_RE.search(filename):
+        return True
+    return len(tokens) >= 2 and not _GENERIC_FILENAME_RE.search(filename)
 
 
 def _filename_from_url(url: str) -> str:
@@ -145,6 +192,7 @@ class _ImageLeadParser(HTMLParser):
         self._image_order = 0
         self._figure_candidates: list[_RankedImage] = []
         self._alt_candidates: list[_RankedImage] = []
+        self._unlabelled_candidates: list[_RankedImage] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag == "figure":
@@ -180,6 +228,7 @@ class _ImageLeadParser(HTMLParser):
 
         ranked_candidates = sorted(self._figure_candidates, key=lambda candidate: candidate.image.order)
         ranked_candidates.extend(sorted(self._alt_candidates, key=lambda candidate: candidate.image.order))
+        ranked_candidates.extend(sorted(self._unlabelled_candidates, key=lambda candidate: candidate.image.order))
         selected_candidates = sorted(
             ranked_candidates[:GAP_FILL_IMAGE_MAX_LEADS], key=lambda candidate: candidate.image.order
         )
@@ -233,7 +282,8 @@ class _ImageLeadParser(HTMLParser):
         if self._ignored_figure_depth:
             return
 
-        url = _resolved_image_url(attributes, self._document_url)
+        srcset_url, srcset_width = _largest_srcset_candidate(attributes.get("srcset"))
+        url = _resolved_image_url(attributes, self._document_url, srcset_url)
         if url is None:
             return
 
@@ -247,7 +297,14 @@ class _ImageLeadParser(HTMLParser):
             url=url,
             filename=_filename_from_url(url),
             alt=alt,
-            width=_positive_dimension(attributes.get("width")),
+            width=max(
+                (
+                    dimension
+                    for dimension in (_positive_dimension(attributes.get("width")), srcset_width)
+                    if dimension is not None
+                ),
+                default=None,
+            ),
             height=_positive_dimension(attributes.get("height")),
         )
 
@@ -257,6 +314,8 @@ class _ImageLeadParser(HTMLParser):
                 figure.images.append(image)
         elif _DESCRIPTIVE_ALT_RE.search(alt):
             self._remember_candidate(_RankedImage(priority=1, image=image))
+        elif _is_large_informative_image(image):
+            self._remember_candidate(_RankedImage(priority=2, image=image))
 
     def _finish_figure(self, figure: _FigureState) -> None:
         caption = figure.caption.strip()
@@ -271,18 +330,34 @@ class _ImageLeadParser(HTMLParser):
             for image in figure.images:
                 if _DESCRIPTIVE_ALT_RE.search(image.alt):
                     self._remember_candidate(_RankedImage(priority=1, image=image))
+                elif _is_large_informative_image(image):
+                    self._remember_candidate(_RankedImage(priority=2, image=image))
 
     def _remember_candidate(self, candidate: _RankedImage) -> None:
         if candidate.priority == 0:
-            stored = self._insert_candidate(self._figure_candidates, candidate)
-            if stored:
-                self._alt_candidates = [
-                    existing for existing in self._alt_candidates if existing.image.url != candidate.image.url
-                ]
+            self._insert_candidate(self._figure_candidates, candidate)
+            self._alt_candidates = [
+                existing for existing in self._alt_candidates if existing.image.url != candidate.image.url
+            ]
+            self._unlabelled_candidates = [
+                existing for existing in self._unlabelled_candidates if existing.image.url != candidate.image.url
+            ]
+            return
+
+        if candidate.priority == 2:
+            if any(
+                existing.image.url == candidate.image.url
+                for existing in (*self._figure_candidates, *self._alt_candidates)
+            ):
+                return
+            self._insert_candidate(self._unlabelled_candidates, candidate)
             return
 
         if any(existing.image.url == candidate.image.url for existing in self._figure_candidates):
             return
+        self._unlabelled_candidates = [
+            existing for existing in self._unlabelled_candidates if existing.image.url != candidate.image.url
+        ]
         self._insert_candidate(self._alt_candidates, candidate)
 
     @staticmethod
@@ -306,7 +381,7 @@ class _ImageLeadParser(HTMLParser):
 
 
 def extract_image_leads(html_text: str, document_url: str) -> tuple[ImageLead, ...]:
-    """Extract captioned figures and images with chart-like alternative text."""
+    """Extract ranked image URLs from captions, alternative text, and page-declared size metadata."""
     parser = _ImageLeadParser(document_url)
     parser.feed(html_text)
     parser.close()
@@ -326,7 +401,7 @@ def _metadata_json(value: str) -> str:
 
 
 def _safe_render_url(url: str) -> bool:
-    if not url or len(url) > GAP_FILL_IMAGE_LEADS_MAX_CHARS:
+    if not url or len(_IMAGE_LEAD_LINE_PREFIX) + len(url) + 2 > _IMAGE_LEAD_MAX_LINE_CHARS:
         return False
     if any(character.isspace() or ord(character) < 0x20 or ord(character) == 0x7F for character in url):
         return False
@@ -370,7 +445,10 @@ def render_image_leads(leads: Sequence[ImageLead]) -> str:
             continue
 
         for fragment in _metadata_fragments(lead):
-            if rendered_length + separator_length + len(line) + len(fragment) <= GAP_FILL_IMAGE_LEADS_MAX_CHARS:
+            if (
+                len(line) + len(fragment) <= _IMAGE_LEAD_MAX_LINE_CHARS
+                and rendered_length + separator_length + len(line) + len(fragment) <= GAP_FILL_IMAGE_LEADS_MAX_CHARS
+            ):
                 line += fragment
 
         lines.append(line)

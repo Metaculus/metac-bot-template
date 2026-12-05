@@ -34,6 +34,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
+import aiohttp
 import certifi
 import pytest
 from aiohttp import hdrs, web
@@ -50,6 +51,8 @@ from metaculus_bot.research.http_fetch import (
     datawrapper_live_data_url,
     decode_text_body,
     extract_datawrapper_charts,
+    headers_for_host,
+    is_wikimedia_host,
     parse_http_last_modified,
     read_body_capped,
     undecodable_char_ratio,
@@ -142,6 +145,40 @@ class TestBrowserHeaders:
         `TestUnadvertisedContentEncoding`), which is what makes a body we did not ask for
         readable; asking for one is a separate, unmeasured change to every live fetch."""
         assert BROWSER_HEADERS["Accept-Encoding"] == "gzip, deflate"
+
+    @pytest.mark.parametrize(
+        "host",
+        [
+            "wikipedia.org",
+            "en.wikipedia.org",
+            "wikimedia.org",
+            "commons.wikimedia.org",
+            "wikidata.org",
+            "wiktionary.org",
+            "wikiquote.org",
+            "wikisource.org",
+            "wikibooks.org",
+            "wikinews.org",
+            "wikiversity.org",
+            "wikivoyage.org",
+            "mediawiki.org",
+            "api.mediawiki.org",
+        ],
+    )
+    def test_wikimedia_hosts_get_a_compliant_identity(self, host: str) -> None:
+        headers = headers_for_host(host)
+
+        assert is_wikimedia_host(host)
+        assert headers["User-Agent"] != BROWSER_HEADERS["User-Agent"]
+        assert headers["User-Agent"].endswith(f"aiohttp/{aiohttp.__version__}")
+        assert {key: value for key, value in headers.items() if key != "User-Agent"} == {
+            key: value for key, value in BROWSER_HEADERS.items() if key != "User-Agent"
+        }
+
+    @pytest.mark.parametrize("host", ["wikipedia.org.example.com", "notwikipedia.org", "example.com"])
+    def test_other_hosts_keep_the_measured_browser_headers(self, host: str) -> None:
+        assert not is_wikimedia_host(host)
+        assert headers_for_host(host) == BROWSER_HEADERS
 
 
 class TestBuildSession:

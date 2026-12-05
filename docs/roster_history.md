@@ -20,7 +20,7 @@ Last verified against the code on 2026-09-04.
 
 ## Roster-change history
 
-**2026-12-03 (agent forecaster, `agent-forecaster-2026-12`):** Opus 5.5 at medium drives
+**2026-12-03 (agent forecaster, `agent-forecaster-2026-12`):** Opus 5.5 drives
 one research loop and continues to forecast; Astra 6.2 and Sol 6.1 at high read its
 transcript. Mantic normally uses the Opus agent alone. Binary and multiple choice use the
 mean, as do CDFs. The change removes gap-fill v1 and the Google forecaster slot. The era
@@ -30,6 +30,8 @@ showed agent scores above single-prompt scores for seven models; the aggregation
 `scratch/aggregation_replay_2026-12-03/report.md` was neutral for binary and multiple choice.
 The structural case for mean is that one member has more information. See backlog decisions
 41 through 45 and section 2 of `scratch_docs_and_planning/agent_forecaster_plan_2026-12-03.md`.
+Opus ran at medium effort until the pre-merge smoke (run 47547060644) showed it barely reasoning; the operator moved
+the loop driver and the Opus forecaster to high on 2026-12-05, before the merge, so the era has one setting.
 
 **2026-11-24 (four forecasters; Sol and Opus at high, Fable 5.2 and Argon at medium):** Fall triage adds
 Fable 5.2 as a fourth member on the shared key and moves Sol and Opus from xhigh to high. The reasoning-effort

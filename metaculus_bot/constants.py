@@ -283,6 +283,8 @@ ASKNEWS_MAX_RPS: float = max(0.1, _float_env("ASKNEWS_MAX_RPS", 0.8))
 
 ASKNEWS_MAX_TRIES: int = max(1, _int_env("ASKNEWS_MAX_TRIES", 3))
 ASKNEWS_BACKOFF_SECS: float = max(0.0, _float_env("ASKNEWS_BACKOFF_SECS", 2.0))
+# The SDK's APIError.code for an empty monthly wallet. Receipt: docs/constants.md "ASKNEWS_OUT_OF_CREDITS_CODE".
+ASKNEWS_OUT_OF_CREDITS_CODE: int = 402001
 # Above the whole two-phase retry envelope. Receipt: docs/constants.md "ASKNEWS_WALL_TIMEOUT".
 ASKNEWS_WALL_TIMEOUT: int = 300
 
@@ -560,8 +562,9 @@ GAP_FILL_IMAGE_MAX_EDGE: int = 2048
 GAP_FILL_IMAGE_MAX_PIXELS: int = 2_000_000
 GAP_FILL_IMAGE_MAX_BYTES: int = 2 * 1024 * 1024
 GAP_FILL_IMAGE_MAX_VIEWS: int = 4
-GAP_FILL_IMAGE_MAX_LEADS: int = 3
-GAP_FILL_IMAGE_LEADS_MAX_CHARS: int = 1000
+GAP_FILL_INITIAL_RESOLUTION_IMAGE_MAX: int = 3
+GAP_FILL_IMAGE_MAX_LEADS: int = 8
+GAP_FILL_IMAGE_LEADS_MAX_CHARS: int = 8007
 GAP_FILL_IMAGE_METADATA_MAX_CHARS: int = 160
 GAP_FILL_V2_TOOL_BUDGET_LINE_RESERVE_CHARS: int = 512
 GAP_FILL_V2_EVIDENCE_PASSAGE_MAX_CHARS: int = 1600
@@ -579,7 +582,7 @@ GAP_FILL_V2_RESEARCH_MARGIN_S = 5.0
 GAP_FILL_V2_FALLBACK_CONFIG = GapFillDriverConfig("openai/gpt-6.1-terra", "low", 30, 540.0)
 GAP_FILL_V2_DEFAULT_CONFIG = GapFillDriverConfig(
     os.getenv("GAP_FILL_V2_DRIVER_MODEL") or "anthropic/claude-opus-5.5",
-    os.getenv("GAP_FILL_V2_DRIVER_EFFORT") or "medium",
+    os.getenv("GAP_FILL_V2_DRIVER_EFFORT") or "high",
     _int_env("GAP_FILL_V2_MAX_TOOL_CALLS", 50),
     _float_env("GAP_FILL_V2_WALL_DEADLINE", 540.0),
 )
@@ -614,6 +617,11 @@ FINANCIAL_VARIANCE_RATIO_MIN_RETURNS: int = 120
 FINANCIAL_FRED_VINTAGE_PRINTS: int = 4
 # Unbounded before, and the executor is shared. Receipt: docs/constants.md "MAX_FINANCIAL_IDENTIFIERS".
 MAX_FINANCIAL_IDENTIFIERS: int = 12
+
+# Wikimedia asks automated clients to identify themselves and their HTTP library. Receipt: docs/constants.md "WIKIMEDIA_USER_AGENT".
+WIKIMEDIA_USER_AGENT: str = (
+    "nostreambot-metaculus-bot/1.0 (https://github.com/No-Stream/nostreambot-metaculus-bot) aiohttp"
+)
 
 # --- SEC EDGAR client (research/sec_edgar.py; standalone, not yet a ladder rung) ---
 

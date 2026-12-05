@@ -59,7 +59,11 @@ from metaculus_bot.research.agentic.gates import (
     _finding_content_key,
     _FindingsValidation,
 )
-from metaculus_bot.research.agentic.image_messages import bind_image_materialization
+from metaculus_bot.research.agentic.image_messages import (
+    bind_image_materialization,
+    image_reference_message,
+    image_source_urls,
+)
 from metaculus_bot.research.agentic.llm import DefaultLlmCall, LlmCall, build_default_llm_call
 from metaculus_bot.research.agentic.loop_state import (
     _budget_line,
@@ -80,7 +84,7 @@ from metaculus_bot.research.agentic.provenance import (
     _iter_normalized_urls,
     _method_to_tier,  # noqa: F401  # re-export: tests/test_agentic_tools.py imports it from this module
     _normalize_quote_text,  # noqa: F401  # re-export: tests/test_agentic_gates.py imports it from this module
-    _normalize_url,  # noqa: F401  # re-export: tests/test_agentic_loop.py imports it from this module
+    _normalize_url,
 )
 from metaculus_bot.research.agentic.tool_schemas import (
     _INTERNAL_TOOL_NAMES,
@@ -99,6 +103,7 @@ from metaculus_bot.research.agentic.types import (
     ToolOutcome,
     ToolSpec,
 )
+from metaculus_bot.research.image_assets import ImageView
 from metaculus_bot.structured_output_schema import (
     BinaryStructured,
     DateStructured,
@@ -670,6 +675,7 @@ async def run_agentic_loop(
     log_prefix: str = "",
     fallback_config: bool = False,
     now: Callable[[], float] | None = None,
+    initial_images: list[ImageView] | None = None,
 ) -> LoopResult:
     now_fn = now or time.monotonic
     base_call = llm_call or build_default_llm_call(config)
@@ -684,6 +690,14 @@ async def run_agentic_loop(
         fallback_config=fallback_config,
     )
     state.telemetry.model = config.model
+    for view in initial_images or []:
+        state.image_views_by_id.setdefault(view.image_id, view)
+        state.image_sources_by_id.setdefault(view.image_id, set()).update(image_source_urls(view))
+        state.image_observations_by_id.setdefault(view.image_id, []).append(view.metadata())
+    if state.image_views_by_id:
+        state.delivered_image_ids.update(state.image_views_by_id)
+        image_message = image_reference_message(state.image_views_by_id, label="Resolution-source images follow.")
+        state.messages[1]["content"] = [{"type": "text", "text": user_brief}, *image_message["content"]]
     call = bind_image_materialization(base_call, state.image_views_by_id, state.image_sources_by_id)
     continuation_base = base_call.single_attempt if isinstance(base_call, DefaultLlmCall) else base_call
     continuation_call = bind_image_materialization(
@@ -691,6 +705,8 @@ async def run_agentic_loop(
     )
     # Briefing URLs ground non-discrepancy findings only: docs/agentic_gap_fill.md "The findings gates".
     state.briefing_urls = set(_iter_normalized_urls(user_brief))
+    for sources in state.image_sources_by_id.values():
+        state.briefing_urls.update(url for source in sources if (url := _normalize_url(source)) is not None)
 
     temporary_directory = tempfile.TemporaryDirectory(prefix="agentic-python-")
 

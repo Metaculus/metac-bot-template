@@ -36,10 +36,13 @@ from pathlib import Path
 from time import monotonic
 from urllib.parse import urlparse
 
+from asknews_sdk.errors import APIError
+
 from metaculus_bot.constants import (
     ASKNEWS_BACKOFF_SECS,  # noqa: F401  # re-export: tests read the AskNews retry ladder's constants off this module
     ASKNEWS_CLIENT_ID_ENV,
     ASKNEWS_MAX_TRIES,  # noqa: F401  # re-export: see ASKNEWS_BACKOFF_SECS above
+    ASKNEWS_OUT_OF_CREDITS_CODE,
     ASKNEWS_SECRET_ENV,
     DOCUMENT_DIGEST_TOP_K,
     EXA_API_KEY_ENV,
@@ -47,7 +50,15 @@ from metaculus_bot.constants import (
     GOOGLE_API_KEY_ENV,
     RESOLUTION_SOURCE_URL_CONTEXT_MAX_ATTEMPTS,
 )
-from metaculus_bot.research import document_cache, document_text, fetch_markers, source_presentation
+from metaculus_bot.research import (
+    document_cache,
+    document_text,
+    fetch_markers,
+    source_presentation,
+)
+from metaculus_bot.research import (
+    providers as research_providers,
+)
 from metaculus_bot.research.agentic import ladder_adapter, local_document, python_tool
 from metaculus_bot.research.agentic.dispatch import tool_content_body_budget
 from metaculus_bot.research.agentic.fetch_outcomes import (
@@ -596,7 +607,16 @@ def _log_ladder_markers(result: FetchResult) -> None:
         logger.info(line)
 
 
+def _asknews_disabled_outcome() -> ToolOutcome:
+    return ToolOutcome(
+        content_markdown="AskNews is out of credits for this month. search_news is disabled for the rest of the run; use search_web.",
+        method="news",
+    )
+
+
 async def search_news(query: str) -> ToolOutcome:
+    if research_providers.asknews_out_of_credits():
+        return _asknews_disabled_outcome()
     client_id = os.getenv(ASKNEWS_CLIENT_ID_ENV)
     secret = os.getenv(ASKNEWS_SECRET_ENV)
     if not client_id or not secret:
@@ -606,6 +626,13 @@ async def search_news(query: str) -> ToolOutcome:
         )
     try:
         articles = await _call_asknews_search(query)
+        if research_providers.asknews_out_of_credits():
+            return _asknews_disabled_outcome()
+    except APIError as exc:
+        if exc.code == ASKNEWS_OUT_OF_CREDITS_CODE:
+            research_providers.mark_asknews_out_of_credits()
+            return _asknews_disabled_outcome()
+        return _format_fetch_error(f"AskNews search failed: {type(exc).__name__}: {exc}", method="news")
     except Exception as exc:  # noqa: BLE001  # HARNESS-SCAN-EXEMPT-broad-except  # tool-handler soft-fail boundary: a dead provider becomes a tool result the driver can read, never a loop crash
         return _format_fetch_error(f"AskNews search failed: {type(exc).__name__}: {exc}", method="news")
     return ToolOutcome(
@@ -1377,6 +1404,9 @@ def build_gap_fill_tools(question_topic: str, *, ctx: LadderContext | None = Non
             timeout_s=70,
         ),
     ]
+
+    if research_providers.asknews_out_of_credits():
+        tools = [tool for tool in tools if tool.name != "search_news"]
 
     # Importing known_api.tools at module scope would complete the agentic package import through
     # agentic.types while agentic.__init__ is still importing this module.

@@ -836,7 +836,8 @@ Which BRANCH a body takes. The fetcher routes on the Content-Type header, with t
 inside the fallback document branch, so a body labelled `text/html` is read as HTML whatever its
 bytes say. The driver routes on the bytes first, because a mislabeled document is common on the
 hosts it reaches: PDF magic or a declared PDF goes to the document branch, while image magic or a
-declared image is retained for gap-fill's local image viewer and is not read as text. Image
+declared image is retained for gap-fill's local image viewer. Resolution-source images use the same
+normalizer and the page digest extractor to describe the pixels for the resolution question. Image
 `fetch(image_url)` and `read_document(image_url, ask)` immediately deliver pixels through the same
 local viewer path as `view_image`; none returns navigation instructions or uses the paid
 document-reader fallback. An `<html` substring anywhere in the body routes to HTML even under an
@@ -901,9 +902,11 @@ refuses the source rather than returning a partial extraction. A local parser re
 in gap-fill: it does not invoke the paid `read_document` reader. Unsupported archive members are
 listed in the inventory and left unread.
 
-The classifier also extracts a small inventory of likely useful HTML image URLs from `<figure>`
-captions and descriptive `alt` text. Those leads carry untrusted page metadata only, not pixels or
-evidence; a `fetch` result labels them “pixels not read.” `view_image(url, crop=None)` fetches the
+The classifier also extracts up to eight likely useful HTML image URLs, ranked by figure captions,
+descriptive `alt` text, then large unlabelled images with informative filenames. Responsive `srcset`
+widths and declared image dimensions are page metadata only; the scanner never fetches an image to
+measure it. Those leads carry untrusted page metadata only, not pixels or evidence; a `fetch` result
+labels them “pixels not read.” `view_image(url, crop=None)` fetches the
 selected image through the shared transport, then normalizes supported static PNG, JPEG, WebP,
 BMP, or GIF bytes to a metadata-free PNG. Direct `fetch(image_url)` and
 `read_document(image_url, ask)` calls deliver pixels immediately through that same view path; they

@@ -207,7 +207,9 @@ def _store_complete_read(url: str, result: FetchResult, ctx: context.LadderConte
     capture = ctx.read_capture_for(result)
     if capture is None or result.route == "url_context":
         return
-    complete_source = isinstance(capture.artifact, run_cache.SourceRead)
+    complete_source = isinstance(capture.artifact, run_cache.SourceRead) or (
+        isinstance(capture.artifact, run_cache.ImageRead) and result.status_reason == "image_reader_failed"
+    )
     if (result.status == "success" or complete_source) and run_cache.cacheable(capture.artifact):
         run_cache.put(url, capture.artifact, route=capture.route)
 

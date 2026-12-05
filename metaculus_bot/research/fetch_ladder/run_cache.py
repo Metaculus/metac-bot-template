@@ -18,7 +18,9 @@ from metaculus_bot.research.fetch_ladder.policy import LadderPolicy
 from metaculus_bot.research.fetch_ladder.throttle import matched_throttle_phrase
 from metaculus_bot.research.fetch_ladder.verdict import HtmlVerdict, PageExtraction
 from metaculus_bot.research.http_fetch import DatawrapperChartRef, pdf_parse_semaphore
+from metaculus_bot.research.image_assets import ImageReadError, normalize_image
 from metaculus_bot.research.image_leads import ImageLead
+from metaculus_bot.research.page_digest import digest_image
 from metaculus_bot.research.resolution_body_text import _truncate_with_marker
 from metaculus_bot.research.resolution_fetch_result import FetchResult, FetchRoute
 from metaculus_bot.research.source_documents import ParsedSource
@@ -490,6 +492,47 @@ class ImageRead:
             navigation_only=True,
         )
 
+    async def present_image(
+        self, policy: LadderPolicy, *, query: str, route: FetchRoute, now: datetime, budget_seconds: float
+    ) -> FetchResult:
+        if policy.caller == "gap_fill_v2":
+            return self.present(policy, query=query, route=route, now=now)
+        started = monotonic()
+        try:
+            image = await asyncio.to_thread(normalize_image, self.source.body, source_url=self.url, final_url=self.url)
+        except ImageReadError:
+            return FetchResult(
+                url=self.url,
+                status="unreadable_document",
+                text="",
+                http_status=self.http_status,
+                content_type=self.source.content_type,
+                status_reason="malformed",
+                route=route,
+            )
+        text = await digest_image(image.png_bytes, query, budget_seconds=budget_seconds - (monotonic() - started))
+        if not text:
+            return FetchResult(
+                url=self.url,
+                status="error",
+                text="",
+                http_status=self.http_status,
+                content_type=self.source.content_type,
+                status_reason="image_reader_failed",
+                route=route,
+            )
+        capped_text = (
+            _truncate_with_marker(text, policy.per_url_max_chars, self.url) if policy.per_url_max_chars else text
+        )
+        return FetchResult(
+            url=self.url,
+            status="success",
+            text=capped_text,
+            http_status=self.http_status,
+            content_type=self.source.content_type,
+            route=route,
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class WaybackRead:
@@ -614,6 +657,10 @@ async def get(url: str, *, policy: LadderPolicy, query: str, now: datetime, budg
     if isinstance(entry.artifact, SourceRead):
         presentation = _present_source(
             entry.artifact, policy, query=query, route=entry.route, now=now, budget_s=budget_s
+        )
+    elif isinstance(entry.artifact, ImageRead):
+        presentation = entry.artifact.present_image(
+            policy, query=query, route=entry.route, now=now, budget_seconds=budget_s
         )
     elif isinstance(entry.artifact, (HtmlRead, WaybackRead)):
         presentation = entry.artifact.present_html(

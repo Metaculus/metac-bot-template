@@ -866,21 +866,13 @@ async def _classify_body(
             local_kind=_local_kind(content_type, body),
         )
     if route == "image":
-        if ctx.policy.caller != "gap_fill_v2":
-            return FetchResult(
-                url=current_url,
-                status="unsupported_type",
-                text="",
-                http_status=http_status,
-                content_type=content_type or None,
-                status_reason="image_needs_reader",
-                local_read_refused=True,
-            )
         artifact = run_cache.ImageRead(
             source=run_cache.ImageSource(url=current_url, body=body, content_type=content_type or None),
             http_status=http_status,
         )
-        result = artifact.present(ctx.policy, query=ctx.query, route="direct", now=ctx.now)
+        result = await artifact.present_image(
+            ctx.policy, query=ctx.query, route="direct", now=ctx.now, budget_seconds=ctx.rung_budget_s()
+        )
         ctx.capture_read(result, artifact)
         return result
     if route == "svg":

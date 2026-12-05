@@ -39,6 +39,7 @@ def test_run_status_serializes_counts_by_unit_without_error_text(tmp_path) -> No
     assert payload == {
         "schema_version": 1,
         "outcome": "degraded",
+        "expected": [],
         "causes": [
             {
                 "component": "models",

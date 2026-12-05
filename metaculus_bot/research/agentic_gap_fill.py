@@ -6,6 +6,7 @@ returned section. The pass returns an empty result when disabled, benchmarking,
 given an unsupported question type, or on failure.
 """
 
+import asyncio
 import dataclasses
 import logging
 import os
@@ -17,6 +18,7 @@ from typing import Any
 from forecasting_tools.data_models.questions import MetaculusQuestion
 
 from metaculus_bot.constants import (
+    GAP_FILL_INITIAL_RESOLUTION_IMAGE_MAX,
     GAP_FILL_V2_CONCLUDE_THRESHOLD,
     GAP_FILL_V2_DEFAULT_CONFIG,
     GAP_FILL_V2_ENABLED_ENV,
@@ -45,12 +47,33 @@ from metaculus_bot.research.agentic.driver_prompt import (
 from metaculus_bot.research.agentic.peer_transcript import render_peer_transcript
 from metaculus_bot.research.agentic.tools import question_ladder_context
 from metaculus_bot.research.agentic.types import LoopResult, LoopTelemetry, ResearchLoopResult, ToolSpec
-from metaculus_bot.research.fetch_ladder import guard
+from metaculus_bot.research.fetch_ladder import guard, run_cache
+from metaculus_bot.research.image_assets import ImageReadError, ImageView, normalize_image
 from metaculus_bot.research.image_persistence import persist_image_views
 
 __all__ = ["run_gap_fill_v2"]
 
 logger = logging.getLogger(__name__)
+
+
+async def _resolution_image_views(urls: list[str]) -> list[ImageView]:
+    views: list[ImageView] = []
+    seen: set[str] = set()
+    for url in urls:
+        source = run_cache.image_source_for(url)
+        if source is None or url in seen or source.url in seen:
+            continue
+        seen.update((url, source.url))
+        try:
+            view = await asyncio.to_thread(normalize_image, source.body, source_url=url, final_url=source.url)
+        except ImageReadError:
+            logger.warning("Resolution-source image could not be normalized: %s", url)
+            continue
+        views.append(view)
+        if len(views) >= GAP_FILL_INITIAL_RESOLUTION_IMAGE_MAX:
+            break
+    return views
+
 
 # Broad by design, v1's policy (targeted.py _GAP_FILL_SOFT_FAIL_EXCEPTIONS): an enrichment layer never costs the forecast.
 _GAP_FILL_V2_SOFT_FAIL_EXCEPTIONS: tuple[type[BaseException], ...] = (Exception,)
@@ -101,6 +124,7 @@ async def _run_with_fallback(
     is_mantic: bool,
     remaining_research_s: Callable[[], float] | None,
     on_error: Callable[[BaseException], None] | None,
+    initial_images: list[ImageView],
 ) -> tuple[LoopResult, LoopConfig, GapFillDriverConfig]:
     async def run_driver(driver: GapFillDriverConfig) -> tuple[LoopResult, LoopConfig]:
         remaining = remaining_research_s() if remaining_research_s is not None else float("inf")
@@ -126,6 +150,7 @@ async def _run_with_fallback(
             config,
             log_prefix=f"question={question_ref} ",
             fallback_config=driver == GAP_FILL_V2_FALLBACK_CONFIG,
+            initial_images=initial_images,
         )
         return result, config
 
@@ -166,6 +191,7 @@ async def run_gap_fill_v2(
     on_error: Callable[[BaseException], None] | None = None,
     image_output_dir: Path | str = "research_outputs",
     remaining_research_s: Callable[[], float] | None = None,
+    resolution_image_urls: list[str] | None = None,
 ) -> GapFillResult:
     """Run the agentic gap-fill v2 loop and return its findings and trace.
 
@@ -192,6 +218,7 @@ async def run_gap_fill_v2(
         today = datetime.now(UTC).strftime("%Y-%m-%d")
         system_prompt = build_system_prompt(today)
         user_brief = build_user_brief(question, bundle_markdown)
+        initial_images = await _resolution_image_views(resolution_image_urls or [])
         # ONE fetch-ladder session and context per question, so known-API tools and rung 0 share
         # both the connector and the Kalshi detail-GET budget across the driver's tool calls.
         async with guard._get_session() as session:
@@ -208,6 +235,7 @@ async def run_gap_fill_v2(
                 is_mantic=question_platform(question) == PLATFORM_MANTIC,
                 remaining_research_s=remaining_research_s,
                 on_error=on_error,
+                initial_images=initial_images,
             )
         archive_payload: dict[str, Any] = {
             "transcript": result.transcript,
