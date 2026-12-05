@@ -17,7 +17,7 @@ ordinal: 76000
 Branch prompt-cleanup-ablations-bench carries the agent-forecaster change (plan: `scratch_docs_and_planning/agent_forecaster_plan_2026-12-03.md`; build ledger: `.superpowers/sdd/agent_forecaster_plan_2026-12-03/progress.md`). Built and committed; the offline suite passed (10,783 tests, 2026-12-04). Remaining before merge:
 
 1. The operator must dispatch the paid GitHub Actions smoke (`test_bot.yaml`) across all question types. It replaces the plan's section-9 checks 2 and 3. Read the logs for Astra service and key/model attribution; per-question all-in cost against about $3; `GAP_FILL_V2` wall time, tool calls and cache-read tokens on at least one binary and one multiple-choice question; peer-transcript size; any `RESEARCH_LOOP_FALLBACK` or continuation-fallback reasons; and `forecast_method=continuation` for the Opus member.
-2. The Actions smoke runs Metaculus only and does not exercise Mantic's direct Anthropic route. A separate cents-level Mantic check must verify the direct route, including thinking-block replay and continuation cache reads. The operator must approve this spend before it runs.
+2. Dropped 2026-12-05: the operator declined a separate paid Mantic check of the direct Anthropic route (Mantic prizes are small; it is paid per question). The first scheduled Mantic run exercises that route.
 3. Push the branch (operator authorization) and get CI green.
 4. Add the era label `agent-forecaster-2026-12` to `metaculus_bot/performance_analysis/eras.py` at the merge-to-main committer timestamp.
 5. Optional `/review`: WI-2 (`run_python`), WI-5 parts 2-3, WI-7 and the telemetry job were verified by gates, not line-read.
