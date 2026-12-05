@@ -5,6 +5,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+import metaculus_bot.research.providers as research_providers
+
 
 def _make_q(text: str) -> MagicMock:
     """Build a minimal MetaculusQuestion-shaped mock for the new ResearchCallable
@@ -22,7 +24,8 @@ async def test_native_search_provider_constructs_correct_model_name(
 ) -> None:
     """Verify native search provider constructs model name correctly via NATIVE_SEARCH_MODEL env override."""
     monkeypatch.setenv("NATIVE_SEARCH_ENABLED", "true")
-    monkeypatch.setenv("NATIVE_SEARCH_MODEL", "openai/gpt-5.5")
+    model_slug = "openai/gpt-5.5"
+    monkeypatch.setenv("NATIVE_SEARCH_MODEL", model_slug)
 
     captured_model: str | None = None
     captured_kwargs: dict | None = None
@@ -43,19 +46,10 @@ async def test_native_search_provider_constructs_correct_model_name(
         provider = native_search_provider()
         await provider(_make_q("Will X happen?"))
 
-    assert captured_model == "openrouter/openai/gpt-5.5"
-    # Default reasoning effort + verbosity should be plumbed through.
-    # `verbosity` is now top-level (canonical OpenRouter / litellm form);
-    # `extra_body` is no longer used to smuggle it.
+    assert captured_model == f"openrouter/{model_slug}"
     assert captured_kwargs is not None
-    # Default reasoning effort dropped medium→low on 2026-05-20; see
-    # NATIVE_SEARCH_REASONING_EFFORT_DEFAULT in constants.py for rationale.
-    assert captured_kwargs.get("reasoning") == {"effort": "low"}
-    assert captured_kwargs.get("verbosity") == "low"
     assert "extra_body" not in captured_kwargs
-    # 2026-05-20: pinned to allowed_tries=1 for native_search; the wall-clock
-    # guard at the caller bounds the budget, retrying a malformed-whitespace
-    # response from OpenRouter doesn't help (and burns the budget).
+    # Retrying malformed provider output wastes budget without making it usable.
     assert captured_kwargs.get("allowed_tries") == 1
 
 
@@ -78,10 +72,11 @@ async def test_native_search_provider_uses_custom_model_slug(
     with patch("metaculus_bot.research.providers.build_llm_with_openrouter_fallback", MockLlm):
         from metaculus_bot.research.providers import native_search_provider
 
-        provider = native_search_provider(model_slug="openai/gpt-4o")
+        model_slug = "openai/gpt-4o"
+        provider = native_search_provider(model_slug=model_slug)
         await provider(_make_q("Will X happen?"))
 
-    assert captured_model == "openrouter/openai/gpt-4o"
+    assert captured_model == f"openrouter/{model_slug}"
 
 
 class TestStripUtmSource:
@@ -138,82 +133,25 @@ async def test_native_search_strips_utm_from_output_but_not_raw_log(
 
 
 @pytest.mark.asyncio
-async def test_native_search_provider_includes_prediction_markets_when_not_benchmarking(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("is_benchmarking", [False, True])
+async def test_native_search_provider_forwards_benchmarking_state_to_prompt_formatter(
+    is_benchmarking: bool,
 ) -> None:
-    """Verify the market/crowd-odds ask is included in the prompt when not benchmarking."""
-    captured_prompt: str | None = None
-
     class MockLlm:
         def __init__(self, **kwargs):  # type: ignore[no-untyped-def]
             self.model = kwargs.get("model", "mock")
 
         async def invoke(self, prompt: str) -> str:
-            nonlocal captured_prompt
-            captured_prompt = prompt
             return "Mock research response"
 
-    with patch("metaculus_bot.research.providers.build_llm_with_openrouter_fallback", MockLlm):
-        from metaculus_bot.research.providers import native_search_provider
+    with (
+        patch("metaculus_bot.research.providers.build_llm_with_openrouter_fallback", MockLlm),
+        patch("metaculus_bot.research.providers.web_research_prompt", return_value="research prompt") as formatter,
+    ):
+        await research_providers.native_search_provider(is_benchmarking=is_benchmarking)(_make_q("Will X happen?"))
 
-        provider = native_search_provider(is_benchmarking=False)
-        await provider(_make_q("Will X happen?"))
-
-    assert captured_prompt is not None
-    assert "Market-implied or crowd odds" in captured_prompt
-
-
-@pytest.mark.asyncio
-async def test_native_search_provider_excludes_prediction_markets_when_benchmarking(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Verify the market/crowd-odds ask is excluded from the prompt when benchmarking."""
-    captured_prompt: str | None = None
-
-    class MockLlm:
-        def __init__(self, **kwargs):  # type: ignore[no-untyped-def]
-            self.model = kwargs.get("model", "mock")
-
-        async def invoke(self, prompt: str) -> str:
-            nonlocal captured_prompt
-            captured_prompt = prompt
-            return "Mock research response"
-
-    with patch("metaculus_bot.research.providers.build_llm_with_openrouter_fallback", MockLlm):
-        from metaculus_bot.research.providers import native_search_provider
-
-        provider = native_search_provider(is_benchmarking=True)
-        await provider(_make_q("Will X happen?"))
-
-    assert captured_prompt is not None
-    assert "Market-implied or crowd odds" not in captured_prompt
-
-
-@pytest.mark.asyncio
-async def test_native_search_provider_prompt_includes_anti_hallucination_guidance(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Verify prompt includes anti-hallucination instructions."""
-    captured_prompt: str | None = None
-
-    class MockLlm:
-        def __init__(self, **kwargs):  # type: ignore[no-untyped-def]
-            self.model = kwargs.get("model", "mock")
-
-        async def invoke(self, prompt: str) -> str:
-            nonlocal captured_prompt
-            captured_prompt = prompt
-            return "Mock research response"
-
-    with patch("metaculus_bot.research.providers.build_llm_with_openrouter_fallback", MockLlm):
-        from metaculus_bot.research.providers import native_search_provider
-
-        provider = native_search_provider()
-        await provider(_make_q("Will X happen?"))
-
-    assert captured_prompt is not None
-    assert "DO NOT hallucinate" in captured_prompt
-    assert "only cite what you actually found" in captured_prompt
+    assert formatter.call_args is not None
+    assert formatter.call_args.kwargs["is_benchmarking"] is is_benchmarking
 
 
 @pytest.mark.asyncio
@@ -243,7 +181,7 @@ async def test_native_search_provider_prompt_carries_the_mc_ballot() -> None:
         await provider(question)
 
     assert captured_prompt is not None
-    assert "Options (in resolution order): Mir Kim | Hunter Feuerstein | Other" in captured_prompt
+    assert all(option in captured_prompt for option in question.options)
 
 
 @pytest.mark.asyncio

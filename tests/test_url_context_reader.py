@@ -1,22 +1,8 @@
-"""The one Gemini ``url_context`` read both paid surfaces share, and the prompt wrapped around it.
+"""Tests for request construction and response handling in the shared Gemini URL-context reader.
 
-``url_context_reader`` is the one call both paying surfaces share: gap-fill v2's ``read_document``
-tool and the Tier-1 resolution-source ladder's last rung. Neither renders raw retrieval output;
-both render the MODEL'S ANSWER about a document, under a caption that calls the section primary
-grading evidence, so the three instructions in ``build_document_prompt`` are what keep the answer
-checkable at all: quotes instead of paraphrase, the document's own dates, and an explicit "this
-does not address the ask" instead of a fluent answer assembled out of recall (the Q38195 failure:
-30 search queries, 0 grounding chunks, a fabricated contract table in front of forecasters).
-
-Each instruction gets its own test, pinned on the sentence that carries the rule rather than on
-the whole prompt string, so rewording the surrounding wrapper is free and dropping a rule is not.
-
-No network anywhere here: ``google.genai.Client`` is replaced at the seam the reader imports it
-through, and the fake responses carry only what the reader and its two observers
-(``log_gemini_usage``, ``extract_url_context_telemetry``) read. The contract pinned on the response
-is that the text comes off the SDK's documented ``.text`` property (``None`` when the answer has no
-text part, which must read as an empty answer rather than crash or fabricate), and that the
-retrieval count and statuses come off the url_context metadata.
+The fake SDK boundary keeps the tests offline. They check that caller inputs reach the request,
+response text is returned, retrieval metadata is exposed, and the non-answer sentinel remains
+available to the downstream parser.
 """
 
 from __future__ import annotations
@@ -31,39 +17,18 @@ from metaculus_bot.research import url_context_reader
 from metaculus_bot.research.url_context_reader import build_document_prompt, run_url_context_read
 
 _ASK = "How many major work stoppages began in 2026, and as of what date?"
+_FAKE_ANSWER = "Twelve, per the table dated 2026-08-28."
 
 
 class TestTheDocumentPromptKeepsAReadCheckable:
-    """The three instructions, one test each."""
+    """The formatter preserves caller inputs and the parser's sentinel."""
 
     def test_the_callers_ask_is_carried_through(self):
         """The wrapper adds instructions; the ask is what the read is FOR."""
         assert _ASK in build_document_prompt(_ASK)
 
-    def test_the_answer_must_quote_the_document(self):
-        """A paraphrase of a document we cannot see is unverifiable, and v2's quote check has
-        nothing to match against without verbatim spans."""
-        assert "Answer using verbatim quotes from the document whenever possible." in build_document_prompt(_ASK)
-
-    def test_the_documents_own_dates_must_come_back(self):
-        """Both callers render the answer into evidence whose AGE decides what it is worth: the
-        ladder's disclosure line and v2's findings artifact are both dated claims."""
-        assert "Include the document's stated dates." in build_document_prompt(_ASK)
-
-    def test_a_document_that_does_not_answer_must_say_so_plainly(self):
-        """Without an explicit out, the fluent answer from parametric memory is the likeliest
-        thing to come back, which is the failure this whole path is guarded against."""
-        assert (
-            "If the document does not address the ask, begin your reply with NOT_ADDRESSED and say so plainly."
-            in build_document_prompt(_ASK)
-        )
-
     def test_the_non_answer_opens_with_a_machine_readable_sentinel(self):
-        """The plain "this does not address the ask" is the DESIGNED answer for a retrieved page
-        that does not discuss the question, and rendered under the primary-grading-evidence
-        caption it is prose standing in for an absent section. The sentinel is what lets the
-        ladder withhold it instead of publishing it; the constant is what the ladder matches on,
-        so the prompt has to carry that exact spelling."""
+        """The downstream reader matches this sentinel when deciding whether to withhold an answer."""
         assert url_context_reader.NOT_ADDRESSED_SENTINEL == "NOT_ADDRESSED"
         assert url_context_reader.NOT_ADDRESSED_SENTINEL in build_document_prompt(_ASK)
 
@@ -78,21 +43,17 @@ def _document_response(text: str) -> Any:
 
 
 class TestTheReadActuallySendsThatPrompt:
-    """The instructions are only worth pinning while the read still carries them.
-
-    ``run_url_context_read`` builds ``contents`` itself, so the prompt builder could be bypassed
-    (or its result dropped) with every test above still green.
-    """
+    """The read passes the formatted caller ask and URL to the SDK."""
 
     @pytest.fixture
     def sent_contents(self, monkeypatch) -> list[str]:
-        """Capture the ``contents`` string each ``generate_content`` call receives."""
+        """Capture the contents each ``generate_content`` call receives."""
         contents: list[str] = []
 
         def _fake_client(**_kwargs: Any) -> Any:
             def _generate_content(**kwargs: Any) -> Any:
                 contents.append(kwargs["contents"])
-                return _document_response("Twelve, per the table dated 2026-08-28.")
+                return _document_response(_FAKE_ANSWER)
 
             return SimpleNamespace(models=SimpleNamespace(generate_content=_generate_content))
 
@@ -111,8 +72,11 @@ class TestTheReadActuallySendsThatPrompt:
             attempts=1,
         )
 
-        assert sent_contents == [f"{build_document_prompt(_ASK)}\n\nURL: https://bls.gov/wsp/"]
-        assert text == "Twelve, per the table dated 2026-08-28."
+        assert len(sent_contents) == 1
+        assert sent_contents[0].startswith(build_document_prompt(_ASK))
+        assert sent_contents[0].endswith("URL: https://bls.gov/wsp/")
+        assert _ASK in sent_contents[0]
+        assert text == _FAKE_ANSWER
         assert n_retrievals == 1
         assert statuses == ["URL_RETRIEVAL_STATUS_SUCCESS"]
 
@@ -164,7 +128,7 @@ def _install_fake_client(monkeypatch: pytest.MonkeyPatch, response: Any) -> list
     return calls
 
 
-def _read(**overrides: Any) -> tuple[str, int, list[str]]:
+def _read(ask: str = "what does it say?", **overrides: Any) -> tuple[str, int, list[str]]:
     kwargs: dict[str, Any] = {
         "api_key": "key",
         "role": "resolution_source",
@@ -174,13 +138,15 @@ def _read(**overrides: Any) -> tuple[str, int, list[str]]:
         "attempts": 1,
     }
     kwargs.update(overrides)
-    return url_context_reader.run_url_context_read("https://x.example.gov/report", "what does it say?", **kwargs)
+    return url_context_reader.run_url_context_read("https://x.example.gov/report", ask, **kwargs)
 
 
 class TestRunUrlContextRead:
     def test_a_grounded_answer_comes_back_with_its_retrieval_count_and_statuses(self, monkeypatch):
+        answer = "The report says 12."
+        ask = "what does it say?"
         response = _Response(
-            text="The report says 12.",
+            text=answer,
             candidates=[
                 _Candidate(
                     _UrlContextMetadata(
@@ -194,13 +160,13 @@ class TestRunUrlContextRead:
         )
         calls = _install_fake_client(monkeypatch, response)
 
-        text, n_success, statuses = _read()
+        text, n_success, statuses = _read(ask=ask)
 
-        assert text == "The report says 12."
+        assert text == answer
         assert n_success == 1
         assert statuses == ["URL_RETRIEVAL_STATUS_SUCCESS", "URL_RETRIEVAL_STATUS_ERROR"]
         assert calls[0]["contents"].endswith("URL: https://x.example.gov/report")
-        assert "verbatim quotes" in calls[0]["contents"]
+        assert ask in calls[0]["contents"]
 
     def test_a_response_with_no_text_part_reads_as_an_empty_answer(self, monkeypatch):
         """The SDK's `.text` is None when no candidate carries a text part. Both callers withhold

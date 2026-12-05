@@ -1174,7 +1174,6 @@ class TestNumericCombineMethodRecording:
 
         assert combined is member
         assert pipeline.numeric_combine_methods == {qid: NUMERIC_COMBINE_METHOD_SINGLE}
-        assert NUMERIC_COMBINE_METHOD_SINGLE == "single"
 
     def test_a_lone_per_bin_survivor_records_single_as_well(self) -> None:
         pipeline = _make_pipeline()
@@ -1206,7 +1205,6 @@ class TestNumericCombineMethodRecording:
         assert adopted is stacked
         assert pipeline.outcomes[qid] == "primary"
         assert pipeline.numeric_combine_methods == {qid: NUMERIC_COMBINE_METHOD_STACKED}
-        assert NUMERIC_COMBINE_METHOD_STACKED == "stacked"
 
         pipeline.register_expected_base_combine(question)
         re_entered = pipeline.base_combine([adopted], question)
@@ -1341,7 +1339,6 @@ class TestTheAggregateMarkerMethod:
         assert isinstance(aggregated, NumericDistribution), "the floor may rebuild the object; it still publishes"
         (line,) = self._aggregate_lines(caplog)
         assert line.endswith(f" method={NUMERIC_COMBINE_METHOD_UNRECORDED}")
-        assert NUMERIC_COMBINE_METHOD_UNRECORDED == "unrecorded"
 
 
 class TestConfiguredRosterFloor:

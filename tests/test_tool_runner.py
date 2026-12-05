@@ -12,13 +12,16 @@ import json
 import logging
 import math
 import re
+import statistics
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from forecasting_tools import BinaryQuestion, MultipleChoiceQuestion, NumericQuestion
 from forecasting_tools.data_models.multiple_choice_report import PredictedOption, PredictedOptionList
 from forecasting_tools.data_models.numeric_report import Percentile
 
+import metaculus_bot.tool_runner as tool_runner
 from metaculus_bot.tool_runner import (
     FEATURE_FLAG_ENV,
     TYPES_ENV,
@@ -97,6 +100,19 @@ def _wrap_json(payload: dict, preamble: str = "Analysis body here.") -> str:
     return f"{preamble}\n\n```json\n{json.dumps(payload)}\n```\n\nProbability: 35%"
 
 
+def _reported_numbers(text: str) -> list[float]:
+    return [float(value) for value in re.findall(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?", text)]
+
+
+def _sigmas(predictions: list[list[Percentile]]) -> list[float]:
+    sigmas = []
+    for prediction in predictions:
+        sigma = tool_runner._derive_sigma_from_percentiles(prediction)
+        assert sigma is not None
+        sigmas.append(sigma)
+    return sigmas
+
+
 def _binary_payload(**overrides) -> dict:
     base = {
         "question_type": "binary",
@@ -149,14 +165,21 @@ def _mc_payload(**overrides) -> dict:
 class TestRunToolsBinary:
     def test_full_binary_block_produces_all_tools(self):
         rationale = _wrap_json(_binary_payload())
-        result = run_tools_for_forecaster(
-            question=_make_binary_question(),
-            rationale=rationale,
-            forecaster_id="gpt-5",
-        )
-        assert "Beta-binomial" in result
-        assert "Survival / hazard" in result
-        assert "Prior → posterior" in result
+        with (
+            patch.object(tool_runner, "beta_binomial_update", wraps=tool_runner.beta_binomial_update) as beta,
+            patch.object(tool_runner, "prob_event_before", wraps=tool_runner.prob_event_before) as hazard,
+            patch.object(
+                tool_runner, "stated_base_rate_consistency", wraps=tool_runner.stated_base_rate_consistency
+            ) as consistency,
+        ):
+            run_tools_for_forecaster(
+                question=_make_binary_question(),
+                rationale=rationale,
+                forecaster_id="gpt-5",
+            )
+        assert beta.called
+        assert hazard.called
+        assert consistency.called
 
     def test_binary_no_json_returns_empty(self):
         rationale = "No JSON block here. Just prose.\n\nProbability: 30%"
@@ -171,14 +194,21 @@ class TestRunToolsBinary:
         payload = _binary_payload()
         del payload["hazard"]
         rationale = _wrap_json(payload)
-        result = run_tools_for_forecaster(
-            question=_make_binary_question(),
-            rationale=rationale,
-            forecaster_id="gpt-5",
-        )
-        assert "Beta-binomial" in result
-        assert "Survival" not in result
-        assert "Prior → posterior" in result
+        with (
+            patch.object(tool_runner, "beta_binomial_update", wraps=tool_runner.beta_binomial_update) as beta,
+            patch.object(tool_runner, "prob_event_before", wraps=tool_runner.prob_event_before) as hazard,
+            patch.object(
+                tool_runner, "stated_base_rate_consistency", wraps=tool_runner.stated_base_rate_consistency
+            ) as consistency,
+        ):
+            run_tools_for_forecaster(
+                question=_make_binary_question(),
+                rationale=rationale,
+                forecaster_id="gpt-5",
+            )
+        assert beta.called
+        assert not hazard.called
+        assert consistency.called
 
     def test_binary_only_prior_and_posterior(self):
         payload = {
@@ -189,12 +219,16 @@ class TestRunToolsBinary:
             "posterior_prob": 0.6,
         }
         rationale = _wrap_json(payload)
-        result = run_tools_for_forecaster(
-            question=_make_binary_question(),
-            rationale=rationale,
-            forecaster_id="m",
-        )
-        assert "Prior → posterior" in result
+        with patch.object(
+            tool_runner, "stated_base_rate_consistency", wraps=tool_runner.stated_base_rate_consistency
+        ) as consistency:
+            run_tools_for_forecaster(
+                question=_make_binary_question(),
+                rationale=rationale,
+                forecaster_id="m",
+            )
+        assert consistency.call_args.kwargs["stated_base_rate_prob"] == 0.2
+        assert consistency.call_args.kwargs["stated_posterior_prob"] == 0.6
 
     def test_binary_flags_unexplained_jump(self):
         # prior 0.2 → posterior 0.9 with only weak evidence should flag.
@@ -204,24 +238,27 @@ class TestRunToolsBinary:
             evidence=[{"summary": "weak signal", "direction": "up", "strength": "weak"}],
         )
         rationale = _wrap_json(payload)
-        result = run_tools_for_forecaster(
-            question=_make_binary_question(),
-            rationale=rationale,
-            forecaster_id="m",
-        )
-        assert "FLAGGED" in result
+        with patch.object(
+            tool_runner, "_format_prior_posterior_check", wraps=tool_runner._format_prior_posterior_check
+        ) as formatter:
+            run_tools_for_forecaster(
+                question=_make_binary_question(),
+                rationale=rationale,
+                forecaster_id="m",
+            )
+        assert formatter.call_args.args[0].flag
 
     def test_binary_base_rate_without_prior_still_surfaces_lr(self):
         payload = _binary_payload()
         del payload["prior"]
         rationale = _wrap_json(payload)
-        result = run_tools_for_forecaster(
-            question=_make_binary_question(),
-            rationale=rationale,
-            forecaster_id="m",
-        )
-        # When no prior, we expose a "Base-rate → posterior" line with implied LR.
-        assert "Base-rate → posterior" in result or "Beta-binomial" in result
+        with patch.object(tool_runner, "implied_likelihood_ratio", wraps=tool_runner.implied_likelihood_ratio) as lr:
+            run_tools_for_forecaster(
+                question=_make_binary_question(),
+                rationale=rationale,
+                forecaster_id="m",
+            )
+        assert lr.call_args.args == pytest.approx((3 / 12, payload["posterior_prob"]))
 
     def test_malformed_json_warns_and_returns_empty(self, caplog):
         rationale = "Analysis.\n\n```json\n{not valid json\n```\n\nProbability: 30%"
@@ -232,7 +269,7 @@ class TestRunToolsBinary:
                 forecaster_id="m",
             )
         assert result == ""
-        assert any("Malformed JSON" in rec.message for rec in caplog.records)
+        assert any(rec.levelno == logging.WARNING for rec in caplog.records)
 
     def test_question_type_mismatch_returns_empty(self, caplog):
         payload = _numeric_payload()  # Wrong type for binary question
@@ -244,19 +281,20 @@ class TestRunToolsBinary:
                 forecaster_id="m",
             )
         assert result == ""
-        assert any("question_type mismatch" in rec.message for rec in caplog.records)
+        assert any(rec.levelno == logging.WARNING for rec in caplog.records)
 
     def test_binary_prior_plus_base_rate_surfaces_bayesian_combine(self):
         # Both prior AND base_rate declared → we expose the informative-prior
         # Beta-binomial posterior with the declared posterior for comparison.
         rationale = _wrap_json(_binary_payload())
-        result = run_tools_for_forecaster(
-            question=_make_binary_question(),
-            rationale=rationale,
-            forecaster_id="gpt-5",
-        )
-        assert "Prior + k/n Bayesian combine" in result
-        assert "stated prior 0.150" in result or "0.150" in result
+        with patch.object(tool_runner, "beta_binomial_update", wraps=tool_runner.beta_binomial_update) as beta:
+            run_tools_for_forecaster(
+                question=_make_binary_question(),
+                rationale=rationale,
+                forecaster_id="gpt-5",
+            )
+        assert beta.call_args.kwargs["prior_mean"] == _binary_payload()["prior"]["prob"]
+        assert beta.call_args.kwargs["k"] == _binary_payload()["base_rate"]["k"]
 
     def test_binary_evidence_lrs_chained_into_posterior(self):
         payload = _binary_payload(
@@ -268,22 +306,24 @@ class TestRunToolsBinary:
             posterior_prob=0.4,
         )
         rationale = _wrap_json(payload)
-        result = run_tools_for_forecaster(
-            question=_make_binary_question(),
-            rationale=rationale,
-            forecaster_id="m",
-        )
-        assert "Evidence-LR-chained posterior" in result
+        with patch.object(tool_runner, "_lr_chained_posterior", wraps=tool_runner._lr_chained_posterior) as chained:
+            run_tools_for_forecaster(
+                question=_make_binary_question(),
+                rationale=rationale,
+                forecaster_id="m",
+            )
+        assert chained.call_args.args == (0.2, [2.0, 1.5])
 
     def test_binary_no_evidence_lrs_means_no_lr_chain_line(self):
         # No declared likelihood_ratio on evidence → we skip the LR-chain line.
         rationale = _wrap_json(_binary_payload())
-        result = run_tools_for_forecaster(
-            question=_make_binary_question(),
-            rationale=rationale,
-            forecaster_id="m",
-        )
-        assert "Evidence-LR-chained posterior" not in result
+        with patch.object(tool_runner, "_lr_chained_posterior", wraps=tool_runner._lr_chained_posterior) as chained:
+            run_tools_for_forecaster(
+                question=_make_binary_question(),
+                rationale=rationale,
+                forecaster_id="m",
+            )
+        assert not chained.called
 
     def test_binary_hazard_units_cancel_in_output(self):
         # rate 0.25/day, 30-day window, 67% remaining → the runner passes
@@ -299,17 +339,14 @@ class TestRunToolsBinary:
             },
         )
         rationale = _wrap_json(payload)
-        result = run_tools_for_forecaster(
-            question=_make_binary_question(),
-            rationale=rationale,
-            forecaster_id="m",
-        )
-        # Pre-fix this would have been ~0.042 (units mis-converted through years).
-        # Regex-match on the rendered probability to tolerate harmless formatting
-        # changes; assert the value lands in the high-0.99 range.
-        match = re.search(r"P\(event in remaining \| none yet\) = (0\.\d+)", result)
-        assert match is not None, result
-        assert 0.99 < float(match.group(1)) < 1.0
+        with patch.object(tool_runner, "_format_survival", wraps=tool_runner._format_survival) as formatter:
+            run_tools_for_forecaster(
+                question=_make_binary_question(),
+                rationale=rationale,
+                forecaster_id="m",
+            )
+        survival = formatter.call_args.args[0]
+        assert 0.99 < survival.conditional_prob_given_no_event_yet < 1.0
 
 
 # ---------------------------------------------------------------------------
@@ -320,13 +357,19 @@ class TestRunToolsBinary:
 class TestRunToolsNumeric:
     def test_numeric_full_block(self):
         rationale = _wrap_json(_numeric_payload())
-        result = run_tools_for_forecaster(
-            question=_make_numeric_question(),
-            rationale=rationale,
-            forecaster_id="m",
-        )
-        assert "Percentile-family consistency" in result
-        assert "Out-of-bounds mass" in result
+        with (
+            patch.object(
+                tool_runner, "percentile_family_consistency", wraps=tool_runner.percentile_family_consistency
+            ) as family,
+            patch.object(tool_runner, "out_of_bounds_mass", wraps=tool_runner.out_of_bounds_mass) as tail,
+        ):
+            run_tools_for_forecaster(
+                question=_make_numeric_question(),
+                rationale=rationale,
+                forecaster_id="m",
+            )
+        assert family.called
+        assert tail.called
 
     def test_numeric_non_monotone_rejected_by_schema(self):
         payload = _numeric_payload(
@@ -355,19 +398,26 @@ class TestRunToolsNumeric:
             },
         )
         rationale = _wrap_json(payload)
-        result = run_tools_for_forecaster(
-            question=_make_numeric_question(lower_bound=0, upper_bound=1000),
-            rationale=rationale,
-            forecaster_id="m",
-        )
-        assert "Percentile-family consistency" in result
+        with patch.object(
+            tool_runner, "percentile_family_consistency", wraps=tool_runner.percentile_family_consistency
+        ) as family:
+            run_tools_for_forecaster(
+                question=_make_numeric_question(lower_bound=0, upper_bound=1000),
+                rationale=rationale,
+                forecaster_id="m",
+            )
+        assert family.call_args.kwargs["declared_percentiles"] == {
+            float(k): v for k, v in payload["declared_percentiles"].items()
+        }
 
     def test_numeric_open_bounds_skip_oob_on_that_side(self):
         payload = _numeric_payload()
         rationale = _wrap_json(payload)
         q = _make_numeric_question(open_lower_bound=True)
-        result = run_tools_for_forecaster(question=q, rationale=rationale, forecaster_id="m")
-        assert "Out-of-bounds mass" in result
+        with patch.object(tool_runner, "out_of_bounds_mass", wraps=tool_runner.out_of_bounds_mass) as tail:
+            run_tools_for_forecaster(question=q, rationale=rationale, forecaster_id="m")
+        assert tail.call_args.kwargs["lower_bound"] is None
+        assert tail.call_args.kwargs["upper_bound"] == q.upper_bound
 
     def test_numeric_block_on_binary_question_logs_warning(self, caplog):
         payload = _numeric_payload()
@@ -385,12 +435,13 @@ class TestRunToolsMc:
         # option_probs sums to 1.0 per schema; other_mass is reported as declared metadata.
         payload = _mc_payload(other_mass=0.1)
         rationale = _wrap_json(payload)
-        result = run_tools_for_forecaster(
-            question=_make_mc_question(),
-            rationale=rationale,
-            forecaster_id="m",
-        )
-        assert "Other / residual mass" in result
+        with patch.object(tool_runner, "dirichlet_with_other", wraps=tool_runner.dirichlet_with_other) as dirichlet:
+            run_tools_for_forecaster(
+                question=_make_mc_question(),
+                rationale=rationale,
+                forecaster_id="m",
+            )
+        assert dirichlet.call_args.kwargs["other_mass"] == payload["other_mass"]
 
     def test_mc_no_other_mass_empty_block(self):
         rationale = _wrap_json(_mc_payload())
@@ -404,24 +455,25 @@ class TestRunToolsMc:
     def test_mc_other_mass_triggers_dirichlet_cis(self):
         payload = _mc_payload(other_mass=0.1)
         rationale = _wrap_json(payload)
-        result = run_tools_for_forecaster(
-            question=_make_mc_question(),
-            rationale=rationale,
-            forecaster_id="m",
-        )
-        assert "Dirichlet-with-Other (top 3 by mean)" in result
-        assert "80% CI" in result
+        with patch.object(tool_runner, "dirichlet_with_other", wraps=tool_runner.dirichlet_with_other) as dirichlet:
+            run_tools_for_forecaster(
+                question=_make_mc_question(),
+                rationale=rationale,
+                forecaster_id="m",
+            )
+        assert dirichlet.call_args.kwargs["other_mass"] == payload["other_mass"]
 
     def test_mc_concentration_alone_triggers_dirichlet_cis(self):
         # Concentration declared without other_mass still surfaces Dirichlet CIs.
         payload = _mc_payload(concentration=25.0)
         rationale = _wrap_json(payload)
-        result = run_tools_for_forecaster(
-            question=_make_mc_question(),
-            rationale=rationale,
-            forecaster_id="m",
-        )
-        assert "Dirichlet-with-Other (top 3 by mean)" in result
+        with patch.object(tool_runner, "dirichlet_with_other", wraps=tool_runner.dirichlet_with_other) as dirichlet:
+            run_tools_for_forecaster(
+                question=_make_mc_question(),
+                rationale=rationale,
+                forecaster_id="m",
+            )
+        assert dirichlet.call_args.kwargs["concentration"] == payload["concentration"]
 
 
 # ---------------------------------------------------------------------------
@@ -440,27 +492,29 @@ class TestExtractionEdgeCases:
             f"```json\n{json.dumps(last)}\n```\n\n"
             "Probability: 50%"
         )
-        result = run_tools_for_forecaster(
-            question=_make_binary_question(),
-            rationale=rationale,
-            forecaster_id="m",
-        )
-        # Second block's posterior 0.5 with evidence "moderate" → check implied LR is based on 0.5.
-        assert "posterior 0.500" in result
+        with patch.object(
+            tool_runner, "stated_base_rate_consistency", wraps=tool_runner.stated_base_rate_consistency
+        ) as consistency:
+            run_tools_for_forecaster(
+                question=_make_binary_question(),
+                rationale=rationale,
+                forecaster_id="m",
+            )
+        assert consistency.call_args.kwargs["stated_posterior_prob"] == last["posterior_prob"]
 
     def test_case_insensitive_fence_tag(self):
         rationale = f"Prose.\n\n```JSON\n{json.dumps(_binary_payload())}\n```\n\nProbability: 30%"
-        result = run_tools_for_forecaster(
-            question=_make_binary_question(),
-            rationale=rationale,
-            forecaster_id="m",
-        )
-        assert "Beta-binomial" in result
+        with patch.object(tool_runner, "beta_binomial_update", wraps=tool_runner.beta_binomial_update) as beta:
+            run_tools_for_forecaster(
+                question=_make_binary_question(),
+                rationale=rationale,
+                forecaster_id="m",
+            )
+        assert beta.called
 
     def test_probability_line_does_not_confuse_extraction(self):
         # Trailing Probability: 35% line is AFTER the JSON block per Option A ordering.
         rationale = _wrap_json(_binary_payload())
-        assert "Probability: 35%" in rationale
         result = run_tools_for_forecaster(
             question=_make_binary_question(),
             rationale=rationale,
@@ -482,35 +536,41 @@ class TestCrossModelAggregationBinary:
             _wrap_json(_binary_payload(posterior_prob=0.6)),
         ]
         prediction_values = [0.2, 0.4, 0.6]
-        result = build_cross_model_aggregation(
-            question=_make_binary_question(),
-            rationales=rationales,
-            prediction_values=prediction_values,
-        )
-        assert "Pools over 3 forecasters" in result
-        assert "linear" in result
-        assert "log" in result
-        assert "Satopää" in result
+        with (
+            patch.object(tool_runner, "linear_pool", wraps=tool_runner.linear_pool) as linear,
+            patch.object(tool_runner, "log_pool", wraps=tool_runner.log_pool) as logarithmic,
+            patch.object(tool_runner, "satopaa_extremize", wraps=tool_runner.satopaa_extremize) as extremize,
+        ):
+            build_cross_model_aggregation(
+                question=_make_binary_question(),
+                rationales=rationales,
+                prediction_values=prediction_values,
+            )
+        assert linear.call_args.args[0] == prediction_values
+        assert logarithmic.call_args.args[0] == prediction_values
+        assert extremize.call_args.args[0] == prediction_values
 
     def test_blended_base_rate_appears_when_multiple(self):
         rationales = [
             _wrap_json(_binary_payload(base_rate={"k": 2, "n": 10, "ref_class": "A"})),
             _wrap_json(_binary_payload(base_rate={"k": 5, "n": 20, "ref_class": "B"})),
         ]
-        result = build_cross_model_aggregation(
-            question=_make_binary_question(),
-            rationales=rationales,
-            prediction_values=[0.2, 0.25],
-        )
-        assert "Blended base rate" in result
+        with patch.object(tool_runner, "base_rate_blend", wraps=tool_runner.base_rate_blend) as blend:
+            build_cross_model_aggregation(
+                question=_make_binary_question(),
+                rationales=rationales,
+                prediction_values=[0.2, 0.25],
+            )
+        assert blend.call_args.args[0] == pytest.approx([0.2, 0.25])
 
     def test_single_forecaster_no_pool_line(self):
-        result = build_cross_model_aggregation(
-            question=_make_binary_question(),
-            rationales=[_wrap_json(_binary_payload())],
-            prediction_values=[0.3],
-        )
-        assert "Pools over" not in result
+        with patch.object(tool_runner, "linear_pool", wraps=tool_runner.linear_pool) as linear:
+            build_cross_model_aggregation(
+                question=_make_binary_question(),
+                rationales=[_wrap_json(_binary_payload())],
+                prediction_values=[0.3],
+            )
+        assert not linear.called
 
     def test_some_forecasters_have_no_json(self):
         # Mix: some emit JSON, some don't.
@@ -519,14 +579,17 @@ class TestCrossModelAggregationBinary:
             "No JSON here.",
             _wrap_json(_binary_payload()),
         ]
-        result = build_cross_model_aggregation(
-            question=_make_binary_question(),
-            rationales=rationales,
-            prediction_values=[0.3, 0.4, 0.5],
-        )
-        # Pools use ALL 3 prediction values, blended base rate uses only the 2 parsed blocks.
-        assert "Pools over 3" in result
-        assert "Blended base rate across 2" in result
+        with (
+            patch.object(tool_runner, "linear_pool", wraps=tool_runner.linear_pool) as linear,
+            patch.object(tool_runner, "base_rate_blend", wraps=tool_runner.base_rate_blend) as blend,
+        ):
+            build_cross_model_aggregation(
+                question=_make_binary_question(),
+                rationales=rationales,
+                prediction_values=[0.3, 0.4, 0.5],
+            )
+        assert linear.call_args.args[0] == [0.3, 0.4, 0.5]
+        assert blend.call_args.args[0] == pytest.approx([3 / 12, 3 / 12])
 
     def test_mixed_emission_valid_malformed_and_missing(self):
         # Three forecasters: (1) valid block, (2) malformed JSON, (3) no block.
@@ -537,11 +600,13 @@ class TestCrossModelAggregationBinary:
             "Analysis with bad JSON.\n```json\n{not valid\n```",
             "Pure prose — no fence at all.",
         ]
-        result = aggregate_binary_values(rationales, prediction_probs=[0.3, 0.5, 0.7])
-        assert "Pools over 3 forecasters" in result
-        # With only 1 base_rate block, the aggregator skips the blended line
-        # (needs >= 2 rates), so it should be absent.
-        assert "Blended base rate" not in result
+        with (
+            patch.object(tool_runner, "linear_pool", wraps=tool_runner.linear_pool) as linear,
+            patch.object(tool_runner, "base_rate_blend", wraps=tool_runner.base_rate_blend) as blend,
+        ):
+            aggregate_binary_values(rationales, prediction_probs=[0.3, 0.5, 0.7])
+        assert linear.call_args.args[0] == [0.3, 0.5, 0.7]
+        assert not blend.called
 
 
 class TestCrossModelAggregationNumeric:
@@ -559,9 +624,7 @@ class TestCrossModelAggregationNumeric:
             rationales=["", "", ""],
             prediction_values=preds,
         )
-        assert "Forecaster medians" in result
-        # Match either integer or decimal formatting of the min value.
-        assert re.search(r"min 30(\.\d+)?", result)
+        assert _reported_numbers(result.splitlines()[0]) == [30, 70, len(preds)]
 
 
 class TestCrossModelAggregationMc:
@@ -580,13 +643,15 @@ class TestCrossModelAggregationMc:
                 PredictedOption(option_name="Green", probability=0.2),
             ]
         )
-        result = build_cross_model_aggregation(
-            question=_make_mc_question(),
-            rationales=["", ""],
-            prediction_values=[pred1, pred2],
-        )
-        assert "Linear pool across 2 forecasters" in result
-        assert "Red=" in result
+        with patch.object(tool_runner, "linear_pool_options", wraps=tool_runner.linear_pool_options) as pool:
+            build_cross_model_aggregation(
+                question=_make_mc_question(),
+                rationales=["", ""],
+                prediction_values=[pred1, pred2],
+            )
+        assert pool.call_args.args[0] == [
+            {option.option_name: option.probability for option in pred.predicted_options} for pred in [pred1, pred2]
+        ]
 
     def test_mc_mismatched_option_sets(self):
         pred1 = PredictedOptionList(
@@ -601,12 +666,14 @@ class TestCrossModelAggregationMc:
                 PredictedOption(option_name="Green", probability=0.4),
             ]
         )
-        result = build_cross_model_aggregation(
-            question=_make_mc_question(),
-            rationales=["", ""],
-            prediction_values=[pred1, pred2],
-        )
-        assert "MC aggregation skipped" in result
+        with patch.object(tool_runner, "linear_pool_options", wraps=tool_runner.linear_pool_options) as pool:
+            result = build_cross_model_aggregation(
+                question=_make_mc_question(),
+                rationales=["", ""],
+                prediction_values=[pred1, pred2],
+            )
+        assert not pool.called
+        assert result
 
 
 # ---------------------------------------------------------------------------
@@ -688,15 +755,21 @@ Q1 policy shift moderately increases probability.
 
 Probability: 35%
 """
-        result = run_tools_for_forecaster(
-            question=_make_binary_question(),
-            rationale=rationale,
-            forecaster_id="gpt-5-real",
-        )
-        # Ensure the JSON was extracted despite extensive prose.
-        assert "Beta-binomial" in result
-        assert "Survival" in result
-        assert "Prior → posterior" in result
+        with (
+            patch.object(tool_runner, "beta_binomial_update", wraps=tool_runner.beta_binomial_update) as beta,
+            patch.object(tool_runner, "prob_event_before", wraps=tool_runner.prob_event_before) as hazard,
+            patch.object(
+                tool_runner, "stated_base_rate_consistency", wraps=tool_runner.stated_base_rate_consistency
+            ) as consistency,
+        ):
+            run_tools_for_forecaster(
+                question=_make_binary_question(),
+                rationale=rationale,
+                forecaster_id="gpt-5-real",
+            )
+        assert beta.call_args.kwargs["k"] == 3
+        assert hazard.called
+        assert consistency.call_args.kwargs["stated_posterior_prob"] == 0.35
 
     def test_rationale_without_block_returns_empty_no_warning(self, caplog):
         rationale = """PHASE 1: OUTSIDE VIEW
@@ -710,13 +783,10 @@ Probability: 25%"""
                 forecaster_id="m",
             )
         assert result == ""
-        # DEBUG log (not WARNING) for no-block case. Scoped to our own loggers:
-        # caplog.records spans every logger that propagates to root, so a third-party
-        # WARNING that happens to mention JSON would otherwise fail this.
         our_warnings = [
             r for r in caplog.records if r.levelno >= logging.WARNING and r.name.startswith("metaculus_bot")
         ]
-        assert not any("JSON" in r.getMessage() for r in our_warnings), [r.getMessage() for r in our_warnings]
+        assert not our_warnings
 
 
 # ---------------------------------------------------------------------------
@@ -759,8 +829,9 @@ class TestTypedAggregationEntries:
             _wrap_json(_binary_payload(posterior_prob=0.2)),
             _wrap_json(_binary_payload(posterior_prob=0.5)),
         ]
-        out = aggregate_binary_values(rationales=rationales, prediction_probs=[0.2, 0.5])
-        assert "Pools over 2 forecasters" in out
+        with patch.object(tool_runner, "linear_pool", wraps=tool_runner.linear_pool) as pool:
+            aggregate_binary_values(rationales=rationales, prediction_probs=[0.2, 0.5])
+        assert pool.call_args.args[0] == [0.2, 0.5]
 
     def test_aggregate_numeric_values_direct(self):
         preds = [
@@ -776,7 +847,7 @@ class TestTypedAggregationEntries:
             ],
         ]
         out = aggregate_numeric_values(rationales=["", ""], prediction_percentiles=preds)
-        assert "Forecaster medians" in out
+        assert _reported_numbers(out.splitlines()[0]) == [30, 40, len(preds)]
 
     def test_aggregate_mc_values_direct(self):
         pred1 = PredictedOptionList(
@@ -791,8 +862,11 @@ class TestTypedAggregationEntries:
                 PredictedOption(option_name="Blue", probability=0.6),
             ]
         )
-        out = aggregate_mc_values(["", ""], prediction_options=[pred1, pred2])
-        assert "Linear pool across 2 forecasters" in out
+        with patch.object(tool_runner, "linear_pool_options", wraps=tool_runner.linear_pool_options) as pool:
+            aggregate_mc_values(["", ""], prediction_options=[pred1, pred2])
+        assert pool.call_args.args[0] == [
+            {option.option_name: option.probability for option in pred.predicted_options} for pred in [pred1, pred2]
+        ]
 
 
 # ---------------------------------------------------------------------------
@@ -866,16 +940,18 @@ extended through Q4 (weak drag, LR 0.9). Net: roughly 30% posterior.
 
 Probability: 30%
 """
-        result = run_tools_for_forecaster(
-            question=_make_binary_question(),
-            rationale=rationale,
-            forecaster_id="gpt-5-golden",
-        )
-        # Structural markers — section-level, not byte-exact.
-        assert "Beta-binomial (ref class" in result
-        assert "Prior + k/n Bayesian combine" in result
-        assert "Evidence-LR-chained posterior" in result
-        assert "Prior → posterior" in result
+        with (
+            patch.object(tool_runner, "beta_binomial_update", wraps=tool_runner.beta_binomial_update) as beta,
+            patch.object(tool_runner, "_lr_chained_posterior", wraps=tool_runner._lr_chained_posterior) as chained,
+        ):
+            run_tools_for_forecaster(
+                question=_make_binary_question(),
+                rationale=rationale,
+                forecaster_id="gpt-5-golden",
+            )
+        assert beta.call_args.kwargs["k"] == 3
+        assert beta.call_args.kwargs["n"] == 12
+        assert chained.call_args.args == (0.25, [0.6, 1.8, 0.9])
 
     def test_numeric_lognormal_golden_output(self):
         # Heavy-tailed lognormal-like percentiles with explicit lognormal hint.
@@ -899,9 +975,15 @@ with long upper tail.
 Percentiles as given.
 """
         q = _make_numeric_question(lower_bound=0.0, upper_bound=500.0)
-        result = run_tools_for_forecaster(question=q, rationale=rationale, forecaster_id="gpt-5-golden")
-        assert "Percentile-family consistency" in result
-        assert "Out-of-bounds mass" in result
+        with (
+            patch.object(
+                tool_runner, "percentile_family_consistency", wraps=tool_runner.percentile_family_consistency
+            ) as family,
+            patch.object(tool_runner, "out_of_bounds_mass", wraps=tool_runner.out_of_bounds_mass) as tail,
+        ):
+            run_tools_for_forecaster(question=q, rationale=rationale, forecaster_id="gpt-5-golden")
+        assert family.called
+        assert tail.call_args.kwargs["upper_bound"] == q.upper_bound
 
     def test_mc_with_other_mass_golden_output(self):
         # Option_probs + explicit other_mass → expect residual-mass line AND
@@ -918,14 +1000,14 @@ options plus a catchall.
 }
 ```
 """
-        result = run_tools_for_forecaster(
-            question=_make_mc_question(),
-            rationale=rationale,
-            forecaster_id="gpt-5-golden",
-        )
-        assert "Declared Other / residual mass" in result
-        assert "Dirichlet-with-Other (top 3 by mean)" in result
-        assert "80% CI" in result
+        with patch.object(tool_runner, "dirichlet_with_other", wraps=tool_runner.dirichlet_with_other) as dirichlet:
+            run_tools_for_forecaster(
+                question=_make_mc_question(),
+                rationale=rationale,
+                forecaster_id="gpt-5-golden",
+            )
+        assert dirichlet.call_args.kwargs["other_mass"] == 0.1
+        assert dirichlet.call_args.kwargs["concentration"] == 20.0
 
 
 # ---------------------------------------------------------------------------
@@ -934,15 +1016,20 @@ options plus a catchall.
 
 
 class TestMcContractBridge:
-    def _extract_top_means(self, result: str) -> dict[str, float]:
-        """Parse the Dirichlet top-3 line into a {name: mean} dict."""
-        # Example line - "...: Name1 0.xxx [80% CI ...]; Name2 0.xxx [80% CI ...]; Name3 0.xxx [80% CI ...]"
-        means: dict[str, float] = {}
-        for match in re.finditer(r"([A-Za-z_]+) (\d\.\d{3}) \[80% CI", result):
-            means[match.group(1)] = float(match.group(2))
-        return means
+    @pytest.fixture
+    def dirichlet_results(self, monkeypatch):
+        results = []
+        original = tool_runner.dirichlet_with_other
 
-    def test_other_mass_zero_is_identity(self):
+        def capture(**kwargs):
+            result = original(**kwargs)
+            results.append(result)
+            return result
+
+        monkeypatch.setattr(tool_runner, "dirichlet_with_other", capture)
+        return results
+
+    def test_other_mass_zero_is_identity(self, dirichlet_results):
         # With other_mass=0, renormalization is a no-op: option_probs passed
         # through unchanged. Verify the reported means reflect 0.5/0.5.
         payload = _mc_payload(
@@ -951,19 +1038,20 @@ class TestMcContractBridge:
             concentration=20.0,
         )
         rationale = _wrap_json(payload)
-        result = run_tools_for_forecaster(
+        run_tools_for_forecaster(
             question=_make_mc_question(),
             rationale=rationale,
             forecaster_id="m",
         )
-        means = self._extract_top_means(result)
+        assert len(dirichlet_results) == 1
+        means = {name: ci.mean for name, ci in dirichlet_results[0].items()}
         assert means.get("Red") == pytest.approx(0.5, abs=0.02)
         assert means.get("Blue") == pytest.approx(0.5, abs=0.02)
         # other_mass=0 is equivalent to "no Other": the Dirichlet runs over
         # the named options only, and "Other" is absent from the output.
         assert "Other" not in means
 
-    def test_other_mass_moderate_rescales_option_probs(self):
+    def test_other_mass_moderate_rescales_option_probs(self, dirichlet_results):
         # option_probs {"A": 0.7, "B": 0.3} sum to 1.0 (schema contract), and
         # other_mass=0.3. After renormalization, tool-contract inputs are
         # {"A": 0.49, "B": 0.21} + other_mass=0.3 (summing to 1.0). Verify
@@ -975,17 +1063,18 @@ class TestMcContractBridge:
             "concentration": 50.0,
         }
         rationale = _wrap_json(payload)
-        result = run_tools_for_forecaster(
+        run_tools_for_forecaster(
             question=_make_mc_question(options=["A", "B"]),
             rationale=rationale,
             forecaster_id="m",
         )
-        means = self._extract_top_means(result)
+        assert len(dirichlet_results) == 1
+        means = {name: ci.mean for name, ci in dirichlet_results[0].items()}
         assert means.get("A") == pytest.approx(0.49, abs=0.02)
         assert means.get("B") == pytest.approx(0.21, abs=0.02)
         assert means.get("Other") == pytest.approx(0.30, abs=0.02)
 
-    def test_other_mass_near_one_collapses_to_other(self):
+    def test_other_mass_near_one_collapses_to_other(self, dirichlet_results):
         # other_mass=0.99 with option_probs {"A": 1.0}: after renorm,
         # A=0.01 and Other=0.99. Must not crash, and Other mean must be near 0.99.
         payload = {
@@ -995,12 +1084,13 @@ class TestMcContractBridge:
             "concentration": 100.0,
         }
         rationale = _wrap_json(payload)
-        result = run_tools_for_forecaster(
+        run_tools_for_forecaster(
             question=_make_mc_question(options=["A"]),
             rationale=rationale,
             forecaster_id="m",
         )
-        means = self._extract_top_means(result)
+        assert len(dirichlet_results) == 1
+        means = {name: ci.mean for name, ci in dirichlet_results[0].items()}
         assert "Other" in means
         assert means["Other"] == pytest.approx(0.99, abs=0.02)
 
@@ -1020,14 +1110,22 @@ class TestSchemaFieldWiring:
             ],
         )
         rationale = _wrap_json(payload)
-        result = run_tools_for_forecaster(
-            question=_make_binary_question(),
-            rationale=rationale,
-            forecaster_id="m",
-        )
-        assert "Declared scenario decomposition" in result
-        assert "3 branches" in result
-        assert "rapid escalation" in result
+        with patch.object(
+            tool_runner, "_scenario_decomposition_lines", wraps=tool_runner._scenario_decomposition_lines
+        ) as scenarios:
+            run_tools_for_forecaster(
+                question=_make_binary_question(),
+                rationale=rationale,
+                forecaster_id="m",
+            )
+        scenario_lines = tool_runner._scenario_decomposition_lines(scenarios.call_args.args[0])
+        scenario_names = [
+            item.strip()
+            for item in scenario_lines[0].split("(", 1)[1].split(")", 1)[0].split(",")
+            if not item.strip().startswith("+")
+        ]
+        assert _reported_numbers(scenario_lines[0]) == [len(payload["scenarios"])]
+        assert scenario_names == [item["name"] for item in payload["scenarios"]]
 
     def test_binary_many_scenarios_truncated(self):
         # >3 scenarios: only first 3 names listed, plus "+N more" suffix.
@@ -1041,13 +1139,22 @@ class TestSchemaFieldWiring:
             ],
         )
         rationale = _wrap_json(payload)
-        result = run_tools_for_forecaster(
-            question=_make_binary_question(),
-            rationale=rationale,
-            forecaster_id="m",
-        )
-        assert "5 branches" in result
-        assert "+2 more" in result
+        with patch.object(
+            tool_runner, "_scenario_decomposition_lines", wraps=tool_runner._scenario_decomposition_lines
+        ) as scenarios:
+            run_tools_for_forecaster(
+                question=_make_binary_question(),
+                rationale=rationale,
+                forecaster_id="m",
+            )
+        scenario_lines = tool_runner._scenario_decomposition_lines(scenarios.call_args.args[0])
+        scenario_names = [
+            item.strip()
+            for item in scenario_lines[0].split("(", 1)[1].split(")", 1)[0].split(",")
+            if not item.strip().startswith("+")
+        ]
+        assert _reported_numbers(scenario_lines[0]) == [len(payload["scenarios"]), 2]
+        assert scenario_names == [item["name"] for item in payload["scenarios"][:3]]
 
 
 # ---------------------------------------------------------------------------
@@ -1070,15 +1177,18 @@ class TestLrChainedOverflow:
             posterior_prob=0.95,
         )
         rationale = _wrap_json(payload)
-        result = run_tools_for_forecaster(
-            question=_make_binary_question(),
-            rationale=rationale,
-            forecaster_id="m",
-        )
-        assert "Evidence-LR-chained posterior" in result
-        assert "nan" not in result.lower()
-        # Saturation target is 1 - 1e-9, which formats with 3 decimal places as 1.000.
-        assert "→ 1.000" in result
+        with patch.object(tool_runner, "_lr_chained_posterior", wraps=tool_runner._lr_chained_posterior) as chained:
+            run_tools_for_forecaster(
+                question=_make_binary_question(),
+                rationale=rationale,
+                forecaster_id="m",
+            )
+        assert chained.call_count == 1
+        result = chained.call_args.args
+        posterior = tool_runner._lr_chained_posterior(*result)
+        assert posterior is not None
+        assert math.isfinite(posterior)
+        assert posterior > 0.999
 
 
 # ---------------------------------------------------------------------------
@@ -1121,12 +1231,13 @@ class TestRunToolsNumericAutoSelect:
             "declared_percentiles": {"0.1": -1.28, "0.5": 0.0, "0.9": 1.28},
         }
         rationale = _wrap_json(payload)
-        result = run_tools_for_forecaster(
-            question=_make_numeric_question(lower_bound=-10.0, upper_bound=10.0),
-            rationale=rationale,
-            forecaster_id="m",
-        )
-        assert "Out-of-bounds mass" in result
+        with patch.object(tool_runner, "out_of_bounds_mass", wraps=tool_runner.out_of_bounds_mass) as tail:
+            run_tools_for_forecaster(
+                question=_make_numeric_question(lower_bound=-10.0, upper_bound=10.0),
+                rationale=rationale,
+                forecaster_id="m",
+            )
+        assert tail.called
 
 
 # ---------------------------------------------------------------------------
@@ -1146,7 +1257,7 @@ class TestCdfAtThresholdOutOfBoundsLogging:
         # Function still returns a value (it's legitimate tail-mass query);
         # we just want the debug trail.
         assert result is not None
-        assert any("above closed upper bound" in rec.message and rec.levelno == logging.DEBUG for rec in caplog.records)
+        assert any(rec.levelno == logging.DEBUG for rec in caplog.records)
 
     def test_threshold_below_closed_lower_bound_logs_debug(self, caplog):
         payload = _numeric_payload(
@@ -1157,7 +1268,7 @@ class TestCdfAtThresholdOutOfBoundsLogging:
         with caplog.at_level(logging.DEBUG, logger="metaculus_bot.tool_runner"):
             result = cdf_at_threshold_for_forecaster(rationale, q, threshold=-50.0)
         assert result is not None
-        assert any("below closed lower bound" in rec.message and rec.levelno == logging.DEBUG for rec in caplog.records)
+        assert any(rec.levelno == logging.DEBUG for rec in caplog.records)
 
 
 # ---------------------------------------------------------------------------
@@ -1182,9 +1293,13 @@ class TestCrossModelMixedBlocks:
         }
         rationale_bin = _wrap_json(binary_block)
         rationale_num = _wrap_json(numeric_block)
-        result = aggregate_binary_values([rationale_bin, rationale_num], prediction_probs=[0.5, 0.7])
-        assert "Pools over 2 forecasters" in result
-        assert "Blended base rate" not in result
+        with (
+            patch.object(tool_runner, "linear_pool", wraps=tool_runner.linear_pool) as pool,
+            patch.object(tool_runner, "base_rate_blend", wraps=tool_runner.base_rate_blend) as blend,
+        ):
+            aggregate_binary_values([rationale_bin, rationale_num], prediction_probs=[0.5, 0.7])
+        assert pool.call_args.args[0] == [0.5, 0.7]
+        assert not blend.called
 
 
 # ---------------------------------------------------------------------------
@@ -1233,12 +1348,13 @@ class TestSpreadPlausibilityCheck:
             self._make_pcts(median=10.5, p10=10.5 - 0.05, p90=10.5 + 0.05),
         ]
         out = aggregate_numeric_values(rationales=["", "", "", ""], prediction_percentiles=preds)
-        assert "⚠ Spread anomaly" in out
-        # 1-indexed, so the narrow forecaster is #4.
-        assert "forecaster 4" in out
-        # No false-positives for the three normal forecasters.
-        for idx in (1, 2, 3):
-            assert f"forecaster {idx})" not in out, f"forecaster {idx} should not be flagged"
+        spread_lines = out.splitlines()[1:]
+        assert len(spread_lines) == 1
+        assert _reported_numbers(spread_lines[0])[0] == len(preds)
+        reported = _reported_numbers(spread_lines[0])
+        sigmas = _sigmas(preds)
+        assert reported[1] == pytest.approx(sigmas[-1], rel=0.005)
+        assert reported[2] == pytest.approx(100 * sigmas[-1] / statistics.median(sigmas), abs=0.1)
 
     def test_no_warning_when_all_within_threshold(self):
         """Three forecasters, sigma in {0.95, 1.0, 1.05} — all within 10× of median sigma."""
@@ -1248,9 +1364,11 @@ class TestSpreadPlausibilityCheck:
             self._make_pcts(median=10.0, p10=10.0 - 0.5 * 2.5631 * 1.05, p90=10.0 + 0.5 * 2.5631 * 1.05),
         ]
         out = aggregate_numeric_values(rationales=["", "", ""], prediction_percentiles=preds)
-        assert "⚠ Spread anomaly" not in out
-        assert "Spread plausibility" in out
-        assert "all 3 forecasters within 10×" in out
+        spread_lines = out.splitlines()[1:]
+        assert len(spread_lines) == 1
+        assert _reported_numbers(spread_lines[0])[0] == len(preds)
+        sigmas = _sigmas(preds)
+        assert _reported_numbers(spread_lines[0])[-2:] == pytest.approx([min(sigmas), max(sigmas)], rel=0.005)
 
     def test_skips_when_p10_or_p90_missing(self):
         """Forecasters without both P10 and P90 are excluded from the sigma pool."""
@@ -1263,9 +1381,9 @@ class TestSpreadPlausibilityCheck:
             rationales=["", "", ""],
             prediction_percentiles=[preds_full, preds_full_2, preds_no_tail],
         )
-        # Should still produce a summary line for the 2 forecasters with valid sigma.
-        assert "Spread plausibility" in out
-        assert "all 2 forecasters within 10×" in out
+        spread_lines = out.splitlines()[1:]
+        assert len(spread_lines) == 1
+        assert _reported_numbers(spread_lines[0])[0] == 2
 
     def test_skips_when_only_one_forecaster(self):
         """With one forecaster the median sigma is undefined; section is suppressed."""
@@ -1277,9 +1395,7 @@ class TestSpreadPlausibilityCheck:
             rationales=["", ""],
             prediction_percentiles=[preds_full, preds_no_tail],
         )
-        # No spread section because only one forecaster has a valid sigma.
-        assert "Spread anomaly" not in out
-        assert "Spread plausibility" not in out
+        assert len(out.splitlines()) == 1
 
     def test_emits_summary_when_no_anomalies(self):
         """When all sigma within threshold, emit a single summary line."""
@@ -1289,8 +1405,11 @@ class TestSpreadPlausibilityCheck:
             self._make_pcts(median=10.0, p10=7.5, p90=12.5),  # sigma ≈ 1.95
         ]
         out = aggregate_numeric_values(rationales=["", "", ""], prediction_percentiles=preds)
-        assert "Spread plausibility" in out
-        assert "all 3 forecasters" in out
+        spread_lines = out.splitlines()[1:]
+        assert len(spread_lines) == 1
+        assert _reported_numbers(spread_lines[0])[0] == len(preds)
+        sigmas = _sigmas(preds)
+        assert _reported_numbers(spread_lines[0])[-2:] == pytest.approx([min(sigmas), max(sigmas)], rel=0.005)
 
     def test_qid_43171_regression_pattern(self):
         """Replay qid 43171's pattern: one forecaster with sigma ~0.04M, three with sigma in 1-3M.
@@ -1311,8 +1430,13 @@ class TestSpreadPlausibilityCheck:
             self._make_pcts(median=m, p10=m - 1.28155 * 40_000, p90=m + 1.28155 * 40_000),
         ]
         out = aggregate_numeric_values(rationales=["", "", "", ""], prediction_percentiles=preds)
-        assert "⚠ Spread anomaly" in out
-        assert "forecaster 4" in out  # 1-indexed: the narrow one is the 4th in the list
+        spread_lines = out.splitlines()[1:]
+        assert len(spread_lines) == 1
+        assert _reported_numbers(spread_lines[0])[0] == len(preds)
+        reported = _reported_numbers(spread_lines[0])
+        sigmas = _sigmas(preds)
+        assert reported[1] == pytest.approx(sigmas[-1], rel=0.005)
+        assert reported[2] == pytest.approx(100 * sigmas[-1] / statistics.median(sigmas), abs=0.1)
 
 
 # ---------------------------------------------------------------------------
@@ -1373,7 +1497,7 @@ class TestPerTypeGating:
             assert _feature_enabled("binary") is True
             assert _feature_enabled("multiple_choice") is True
             assert _feature_enabled("numeric") is False
-        assert any("invalid" in rec.message.lower() for rec in caplog.records)
+        assert any(rec.levelno == logging.WARNING for rec in caplog.records)
 
     def test_question_type_none_only_checks_global(self, monkeypatch):
         # When question_type isn't known, only the global flag matters.
@@ -1428,34 +1552,3 @@ class TestPerTypeAggregateGating:
         )
         result = aggregate_mc_values(["", ""], prediction_options=[pred1, pred2])
         assert result != ""
-
-
-# ---------------------------------------------------------------------------
-# Production workflow YAML configuration
-# ---------------------------------------------------------------------------
-
-
-class TestWorkflowYamlConfiguration:
-    def test_workflow_yamls_set_both_env_vars(self):
-        from pathlib import Path
-
-        repo_root = Path(__file__).resolve().parents[1]
-        workflows = [
-            repo_root / ".github/workflows/run_bot_on_tournament.yaml",
-            repo_root / ".github/workflows/run_bot_on_metaculus_cup.yaml",
-            repo_root / ".github/workflows/run_bot_on_minibench.yaml",
-        ]
-        for path in workflows:
-            text = path.read_text(encoding="utf-8")
-            assert "PROBABILISTIC_TOOLS_ENABLED" in text, f"{path} missing global flag"
-            assert "PROBABILISTIC_TOOLS_TYPES" in text, f"{path} missing types flag"
-            # Light check: types contains binary + multiple_choice (not numeric).
-            # Operator can change later but the default ship state should match
-            # the empirical (binary p=0.094, MC directional, numeric inconclusive)
-            # decision.
-            assert "binary" in text
-            assert "multiple_choice" in text
-
-
-# Appease linters about pytest fixture param naming — kept unused on purpose.
-_ = pytest

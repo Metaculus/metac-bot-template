@@ -3,14 +3,30 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
+from metaculus_bot.research.agentic import loop
 from metaculus_bot.research.agentic.loop import run_agentic_loop
-from metaculus_bot.research.agentic.types import EvidencePassage, ToolOutcome
+from metaculus_bot.research.agentic.types import EvidencePassage, Finding, ToolOutcome
 from tests.agentic_fakes import FakeLlm, plan_call, response, tool_call, tool_messages, tool_spec
 from tests.agentic_fakes import loop_config as config
 
 
+@pytest.fixture
+def rendered_findings(monkeypatch: pytest.MonkeyPatch) -> list[Finding]:
+    findings: list[Finding] = []
+    render = loop.render_findings
+
+    def capture(records: list[Finding], pending_leads: list[str]) -> str:
+        findings.extend(records)
+        return render(records, pending_leads)
+
+    monkeypatch.setattr(loop, "render_findings", capture)
+    return findings
+
+
 @pytest.mark.asyncio
-async def test_delivered_reference_binds_excerpt_to_adapter_source_and_cannot_be_restamped() -> None:
+async def test_delivered_reference_binds_excerpt_to_adapter_source_and_cannot_be_restamped(
+    rendered_findings: list[Finding],
+) -> None:
     source_a = "https://agency.example/a.pdf"
     source_b = "https://agency.example/b"
 
@@ -79,10 +95,12 @@ async def test_delivered_reference_binds_excerpt_to_adapter_source_and_cannot_be
 
     assert len(result.delivered_evidence) == 1
     assert result.delivered_evidence[0].text == "The rate was 5.2% in 2025."
-    assert "provider summary" in result.findings_markdown.lower()
-    assert result.findings_markdown.count("Claim: The rate was 5.2%.") == 1
-    assert "Cookies only" not in result.findings_markdown
-    assert "source_url disagrees" in tool_messages(result)[2]["content"]
+    assert len(rendered_findings) == 1
+    assert rendered_findings[0].evidence_refs == ["ev_1"]
+    support = rendered_findings[0].supports[0]
+    assert support.source_url == source_a
+    assert support.content_origin == "provider_summary"
+    assert result.telemetry.findings_count == 1
 
 
 @pytest.mark.asyncio
@@ -121,11 +139,12 @@ async def test_unknown_and_oversize_references_are_rejected() -> None:
         "system", "briefing", [tool_spec("fetch", fetch)], config(max_conclude_gate_rejections=0), llm_call=driver
     )
     assert result.telemetry.findings_count == 0
-    assert "unknown or undelivered" in tool_messages(result)[2]["content"]
 
 
 @pytest.mark.asyncio
-async def test_multisource_support_and_explicit_replacement_preserve_origin_and_identity() -> None:
+async def test_multisource_support_and_explicit_replacement_preserve_origin_and_identity(
+    rendered_findings: list[Finding],
+) -> None:
     source_a = "https://agency.example/report"
     source_b = "https://publisher.example/article"
     source_c = "https://archive.example/reader"
@@ -239,21 +258,18 @@ async def test_multisource_support_and_explicit_replacement_preserve_origin_and_
         llm_call=driver,
     )
     assert result.telemetry.findings_count == 2
-    assert result.findings_markdown.count("Claim: A confirmed 121.") == 1
-    assert "A reported 120." not in result.findings_markdown
-    assert "A: confirmed count 121." in result.findings_markdown
-    assert "B: reported count 100." in result.findings_markdown
-    assert "Reader answer: year 2025." in result.findings_markdown
-    assert source_a in result.findings_markdown
-    assert source_b in result.findings_markdown
-    assert "provider summary" in result.findings_markdown
-    assert "source text" in result.findings_markdown
-    assert "clipped visible excerpt" in result.findings_markdown
+    assert [finding.finding_id for finding in rendered_findings] == ["finding_1", "finding_2"]
+    assert rendered_findings[0].evidence_refs == ["ev_3"]
+    assert rendered_findings[1].evidence_refs == ["ev_3", "ev_2", "ev_4"]
+    assert [support.source_url for support in rendered_findings[1].supports] == [source_a, source_b, source_c]
+    assert [support.content_origin for support in rendered_findings[1].supports] == [
+        "source_text",
+        "provider_summary",
+        "generated_answer",
+    ]
+    assert rendered_findings[1].supports[0].clipped is True
+    assert rendered_findings[1].discrepancy is True
     assert result.delivered_evidence[2].clipped is True
-    assert "generated answer" in result.findings_markdown
-    assert "limited evidence" in result.findings_markdown.lower()
-    assert "supersede the corresponding briefing" not in result.findings_markdown
-    assert "A reported 120." in str(result.transcript)
 
 
 @pytest.mark.asyncio
@@ -342,11 +358,12 @@ async def test_combined_cited_support_over_limit_is_rejected_without_shortening(
     )
     assert result.telemetry.findings_count == 0
     assert len(result.delivered_evidence) == 2
-    assert "choose a smaller adequate set" in tool_messages(result)[2]["content"]
 
 
 @pytest.mark.asyncio
-async def test_replacement_cannot_take_another_current_findings_content_identity() -> None:
+async def test_replacement_cannot_take_another_current_findings_content_identity(
+    rendered_findings: list[Finding],
+) -> None:
     async def search_web(query: str) -> ToolOutcome:
         return ToolOutcome(
             content_markdown=query,
@@ -395,14 +412,14 @@ async def test_replacement_cannot_take_another_current_findings_content_identity
         llm_call=driver,
     )
     assert result.telemetry.findings_count == 2
-    assert result.findings_markdown.count("Claim: Alpha count.") == 1
-    assert result.findings_markdown.count("Claim: Beta count.") == 1
-    assert "replacement content already belongs" in tool_messages(result)[3]["content"]
-    assert "replaces_finding_id" in str(result.transcript)
+    assert [finding.evidence_refs for finding in rendered_findings] == [["ev_1"], ["ev_2"]]
+    assert [finding.finding_id for finding in rendered_findings] == ["finding_1", "finding_2"]
 
 
 @pytest.mark.asyncio
-async def test_two_replacements_in_one_batch_cannot_claim_the_same_content_identity() -> None:
+async def test_two_replacements_in_one_batch_cannot_claim_the_same_content_identity(
+    rendered_findings: list[Finding],
+) -> None:
     async def search_web(query: str) -> ToolOutcome:
         return ToolOutcome(
             content_markdown=query,
@@ -453,6 +470,5 @@ async def test_two_replacements_in_one_batch_cannot_claim_the_same_content_ident
         llm_call=driver,
     )
     assert result.telemetry.findings_count == 2
-    assert result.findings_markdown.count("Claim: Beta count.") == 1
-    assert result.findings_markdown.count("Claim: Gamma count.") == 1
-    assert "replacement content already belongs" in tool_messages(result)[3]["content"]
+    assert [finding.evidence_refs for finding in rendered_findings] == [["ev_2"], ["ev_3"]]
+    assert [finding.finding_id for finding in rendered_findings] == ["finding_1", "finding_2"]

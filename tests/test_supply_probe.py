@@ -809,8 +809,22 @@ class TestDefaults:
         assert METACULUS_CUP_ID in DEFAULT_SLUGS
         assert len(set(DEFAULT_SLUGS)) == len(DEFAULT_SLUGS)
 
-    def test_closed_is_a_default_status(self):
-        assert "closed" in supply_probe.DEFAULT_STATUSES
+    def test_cli_passes_configured_statuses_by_default(self, monkeypatch, capsys):
+        seen: list[tuple[str, ...]] = []
+
+        def _probe(slugs, statuses, token, **_kwargs):
+            seen.append(tuple(statuses))
+            return []
+
+        monkeypatch.setenv("METACULUS_TOKEN", "token")
+        monkeypatch.setattr(supply_probe, "verify_api_identity", lambda _base_url: None)
+        monkeypatch.setattr(supply_probe, "probe_slugs", _probe)
+        monkeypatch.setattr("sys.argv", ["supply_probe", "--slugs", "slug"])
+
+        supply_probe.main()
+        capsys.readouterr()
+
+        assert seen == [tuple(supply_probe.DEFAULT_STATUSES)]
 
     def test_probe_url_shares_the_host_the_preflight_vets(self):
         """The identity guard's promise is that the vetted host is the host the token goes

@@ -76,6 +76,16 @@ forecast_job\tRun forecasts\t2026-05-22T14:10:00.0000000Z 2026-05-22 14:10:00,00
 """
 
 
+def _research_section_payloads(research_text: str) -> tuple[tuple[str, ...], ...]:
+    sections: list[list[str]] = []
+    for line in research_text.splitlines():
+        if line.startswith("#"):
+            sections.append([])
+        elif line and sections:
+            sections[-1].append(line)
+    return tuple(tuple(section) for section in sections)
+
+
 class TestWritePathE2E:
     """Test that the orchestrator's research_sink callback produces valid JSONL via the writer."""
 
@@ -236,8 +246,11 @@ class TestBackfillE2E:
         assert "asknews" in r1["providers_used"]
         assert "native_search" in r1["providers_used"]
         assert r1["gap_fill_used"] is True
-        assert "Climate summit reached agreement" in r1["research_text"]
-        assert "Enforcement mechanisms" in r1["research_text"]
+        assert _research_section_payloads(r1["research_text"]) == (
+            ("Climate summit reached agreement on emissions targets.",),
+            ("Historical compliance rates suggest 60-75% probability.",),
+            ("Enforcement mechanisms are stronger than Paris Accord.",),
+        )
 
         r2 = records[1]
         assert r2["qid"] == 50001
@@ -245,6 +258,10 @@ class TestBackfillE2E:
         assert "asknews" in r2["providers_used"]
         assert "gemini_search" in r2["providers_used"]
         assert r2["gap_fill_used"] is False
+        assert _research_section_payloads(r2["research_text"]) == (
+            ("Leading AI labs report breakthrough in reasoning.",),
+            ("Expert surveys show wide disagreement on timelines.",),
+        )
 
     def test_dedup_with_existing_records(self, tmp_path: Path) -> None:
         """A second parse of the same log produces no new records when checked against existing."""

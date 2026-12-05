@@ -530,7 +530,9 @@ class _ImageEvidenceLlm:
             page_result = next(message["content"] for message in messages if message.get("tool_call_id") == "page")
             assert self.image_url in page_result
             return _response(
-                tool_calls=[_tool_call("view", "view_image", {"url": self.image_url, "crop": [6, 0, 12, 8]})]
+                tool_calls=[
+                    _tool_call("view", "view_image", {"images": [{"url": self.image_url, "crop": [6, 0, 12, 8]}]})
+                ]
             )
         if step == 3:
             view_result = next(message["content"] for message in messages if message.get("tool_call_id") == "view")
@@ -590,7 +592,7 @@ class _DirectImageLlm:
         if step == 1:
             return _response(tool_calls=[_tool_call("fetch_direct", "fetch", {"url": self.image_urls[0]})])
 
-        expected_views = min(step - 1, 4)
+        expected_views = min(step - 1, len(self.image_urls) - 1)
         assert len(_image_blocks(self.calls[-1])) == expected_views
         if step <= 5:
             assert self.image_urls[step - 2] in repr(messages)
@@ -605,7 +607,9 @@ class _DirectImageLlm:
                 ]
             )
         if step == 3:
-            return _response(tool_calls=[_tool_call("view_explicit", "view_image", {"url": self.image_urls[2]})])
+            return _response(
+                tool_calls=[_tool_call("view_explicit", "view_image", {"images": [{"url": self.image_urls[2]}]})]
+            )
         if step == 4:
             return _response(tool_calls=[_tool_call("fetch_fourth", "fetch", {"url": self.image_urls[3]})])
         if step == 5:
@@ -622,7 +626,7 @@ class _DirectImageLlm:
 
 
 @pytest.mark.asyncio
-async def test_direct_image_tools_deliver_pixels_next_turn_and_share_four_view_budget(
+async def test_direct_image_tools_deliver_pixels_next_turn_and_share_view_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(guard, "is_public_http_url", lambda _url: _async_true())
@@ -630,6 +634,7 @@ async def test_direct_image_tools_deliver_pixels_next_turn_and_share_four_view_b
     monkeypatch.setattr(agentic_tools, "_run_document_read_sync", paid_reader)
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     colors = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0), (255, 0, 255)]
+    monkeypatch.setattr("metaculus_bot.research.agentic.image_tools.GAP_FILL_IMAGE_MAX_VIEWS", len(colors) - 1)
     routes = {
         f"/chart-{index}.png": (_solid_png_bytes(color), "image/png") for index, color in enumerate(colors, start=1)
     }
@@ -655,8 +660,7 @@ async def test_direct_image_tools_deliver_pixels_next_turn_and_share_four_view_b
     refused = _tool_content(result, "over_limit")
     assert "status: error" in refused
     assert "method: image_local" in refused
-    assert "already used its 4 distinct image views" in refused
-    assert len(result.image_views) == 4
+    assert len(result.image_views) == len(colors) - 1
     assert [len(_image_blocks(call)) for call in llm.calls[2:7]] == [1, 2, 3, 4, 4]
     assert hits == Counter(dict.fromkeys(routes, 1))
     paid_reader.assert_not_called()
@@ -777,7 +781,10 @@ async def test_real_litellm_openrouter_boundary_accepts_materialized_pixels_on_c
                 {
                     "id": "view1",
                     "type": "function",
-                    "function": {"name": "view_image", "arguments": '{"url":"https://charts.example/chart.png"}'},
+                    "function": {
+                        "name": "view_image",
+                        "arguments": '{"images":[{"url":"https://charts.example/chart.png"}]}',
+                    },
                 }
             ],
         },

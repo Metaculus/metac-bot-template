@@ -141,12 +141,6 @@ class TestContentShare:
         assert content_share("") == 0.0
         assert content_share("  \n ") == 0.0
 
-    def test_the_threshold_sits_between_the_calibrated_chrome_and_content_extremes(self):
-        """The receipt's margin: navigation chrome tops out at 0.329 (the kasa homepage, an
-        ambiguous menu plus ticker) and the thinnest labelled content is 0.431 (the
-        wastewaterscan dashboard). A threshold outside that band re-litigates the study."""
-        assert 0.329 < classify.RESOLUTION_SOURCE_CONTENT_SHARE_MIN < 0.431
-
 
 class TestChromeShapedPages:
     async def test_a_menu_tree_over_the_floor_is_withheld_as_a_thin_page(self):

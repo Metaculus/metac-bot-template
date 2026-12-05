@@ -147,8 +147,8 @@ class TestAtomicWrite:
 
     def test_crash_mid_write_leaves_original_intact(self, tmp_path: Path):
         path = tmp_path / "500.jsonl"
-        _write_jsonl_atomic(path, [_rec(1, "asknews", "hot")])
-        original = path.read_text()
+        original = [_rec(1, "asknews", "hot")]
+        _write_jsonl_atomic(path, original)
 
         class _Unserializable:
             pass
@@ -158,5 +158,5 @@ class TestAtomicWrite:
         with pytest.raises(TypeError):
             _write_jsonl_atomic(path, [_rec(2, "asknews", "hot"), {"bad": _Unserializable()}])
 
-        assert path.read_text() == original, "a mid-write crash must not truncate the run's archive"
+        assert [json.loads(line) for line in path.read_text().splitlines()] == original
         assert {p.name for p in tmp_path.iterdir()} == {"500.jsonl"}, "temp file must be cleaned up on failure"

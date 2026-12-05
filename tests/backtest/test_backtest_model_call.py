@@ -131,15 +131,17 @@ async def test_the_deepseek_body_carries_no_marker(openrouter_stub: OpenRouterSt
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("model", CHEAP_MODELS, ids=lambda model: model.label)
-async def test_body_pins_provider_session_and_reasoning(openrouter_stub: OpenRouterStub, model: BacktestModel) -> None:
+async def test_body_forwards_provider_session_and_model_settings(
+    openrouter_stub: OpenRouterStub, model: BacktestModel
+) -> None:
     await call_stub(openrouter_stub, model, request.first_messages(PROMPT), session=f"xpoll-101-{model.label}")
     body = openrouter_stub.requests[0][0]
     assert body["provider"] == {"only": [model.provider_only]}
     assert body["session_id"] == f"xpoll-101-{model.label}"
-    assert body["reasoning"] == {"effort": "medium"}
+    assert body["reasoning"] == model.reasoning
     assert "reasoning_effort" not in body
     assert body["model"] == model.slug
-    assert body["max_tokens"] == 64_000
+    assert body["max_tokens"] == model.max_tokens
     assert "tools" not in body
     assert "temperature" not in body
 

@@ -74,13 +74,14 @@ class TestKwargsPassthrough:
     async def test_prefix_added_and_call_kwargs(self, acompletion: AsyncMock, monkeypatch: pytest.MonkeyPatch) -> None:
         _set_keys(monkeypatch, donated=None, personal=_PERSONAL)
         monkeypatch.setattr(agentic_llm, "should_route_via_donated_key", lambda model: False)
-        call = agentic_llm.build_default_llm_call(_config(effort="high"))
+        config = _config(effort="high")
+        call = agentic_llm.build_default_llm_call(config)
         tools = [{"type": "function", "function": {"name": "fetch"}}]
 
         await call(_messages(), tools)
 
         kwargs = _last_kwargs(acompletion)
-        assert kwargs["model"] == "openrouter/openai/gpt-5.6-luna"
+        assert kwargs["model"] == f"openrouter/{config.model}"
         assert kwargs["parallel_tool_calls"] is True
         assert kwargs["reasoning_effort"] == "high"
         # Without the whitelist, forecasting_tools' global litellm.drop_params=True silently strips the effort.
@@ -94,11 +95,12 @@ class TestKwargsPassthrough:
     async def test_existing_prefix_not_doubled(self, acompletion: AsyncMock, monkeypatch: pytest.MonkeyPatch) -> None:
         _set_keys(monkeypatch, donated=None, personal=_PERSONAL)
         monkeypatch.setattr(agentic_llm, "should_route_via_donated_key", lambda model: False)
-        call = agentic_llm.build_default_llm_call(_config(model="openrouter/openai/gpt-5.6-luna"))
+        config = _config(model="openrouter/openai/gpt-5.6-luna")
+        call = agentic_llm.build_default_llm_call(config)
 
         await call(_messages(), None)
 
-        assert _last_kwargs(acompletion)["model"] == "openrouter/openai/gpt-5.6-luna"
+        assert _last_kwargs(acompletion)["model"] == config.model
         assert "tools" not in _last_kwargs(acompletion)
 
     @pytest.mark.asyncio

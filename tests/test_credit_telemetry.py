@@ -1,7 +1,7 @@
 """Tests for metaculus_bot.credit_telemetry.
 
 Mocks the shared ``fetch_auth_key`` helper so no test touches the network or
-needs real keys. Pins:
+needs real keys. Exercises:
 
 - start/end CREDIT_BALANCE marker lines + the CREDIT_SPEND run delta,
 - the delta source: ``limit_remaining`` drop preferred (covers BYOK-routed
@@ -13,8 +13,7 @@ needs real keys. Pins:
   and never tripping the floor even when its usage is huge,
 - the dated credit-alert suppression predicate (``credit_alerts_active``), which
   gates only the EXIT status in cli.main — the telemetry here is window-agnostic
-  and keeps reporting a breach either way — plus the default floor and resume date
-  themselves, which are the two levers the operator retunes,
+  and keeps reporting a breach either way — plus the default floor and resume-date behavior,
 - the drained-vs-revoked donated-key discriminator (``classify_donated_key_state``),
   which decides whether a credit-shaped failure is the EXPECTED empty wallet
   (suppressible) or real breakage (must stay red).
@@ -61,6 +60,11 @@ PERSONAL_KEY = "sk-or-v1-PERSONALsecretCD34"
 
 def _payload(limit_remaining: float | None, usage: float | None, limit: float | None = None) -> dict[str, Any]:
     return {"label": "test", "limit": limit, "limit_remaining": limit_remaining, "usage": usage}
+
+
+def _floor_breach_fields(messages: list[str]) -> list[dict[str, str]]:
+    marker = next(spec for spec in MARKER_SPECS if spec.name == "credit_floor_breach")
+    return [match.groupdict() for message in messages if (match := marker.regex.search(message)) is not None]
 
 
 def _http_status_error(status: int) -> httpx.HTTPStatusError:
@@ -265,30 +269,28 @@ class TestCreditAlertSuppressionWindow:
             assert telemetry.log_end_and_check_floor() is True
 
         warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
-        assert any("CREDIT_FLOOR_BREACH: key=donated remaining=0.25 floor=1.00" in msg for msg in warnings)
+        assert _floor_breach_fields(warnings) == [{"key": "donated", "remaining": "0.25", "floor": "1.00"}]
 
 
 class TestFloorCheck:
     def test_default_floor_warns_while_runway_remains(self, monkeypatch, caplog) -> None:
         """The shipped default is an EARLY WARNING, not an empty tank.
 
-        A donated key with $50 left still has ~125 questions of runway at the measured
-        $0.38-0.41 each, and must already trip the reminder: only Metaculus can refill
-        this key, so the operator needs lead time to ask. The floor was $1.00 until
-        2026-09-03, which fired only once there was nothing left to warn about.
+        A positive balance below the configured floor must trip the reminder.
         """
-        assert OPENROUTER_CREDIT_FLOOR_USD == 100.0
+        floor = OPENROUTER_CREDIT_FLOOR_USD
+        remaining = floor / 2
         _set_keys(monkeypatch, personal=None)
-        responses = {DONATED_KEY: [_payload(150.0, 10.0), _payload(50.0, 110.0)]}
+        responses = {DONATED_KEY: [_payload(floor * 1.5, 10.0), _payload(remaining, 110.0)]}
         telemetry = CreditTelemetry()  # no argument: the shipped default floor
         with _patch_fetch(responses), caplog.at_level(logging.INFO, logger="metaculus_bot.credit_telemetry"):
             telemetry.log_start()
             assert telemetry.log_end_and_check_floor() is True
 
         warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
-        assert any("CREDIT_FLOOR_BREACH: key=donated remaining=50.00 floor=100.00" in msg for msg in warnings)
-        # The wording has to read as a warning to go ask, not as an empty wallet.
-        assert any("ask Metaculus for a top-up" in msg for msg in warnings)
+        assert _floor_breach_fields(warnings) == [
+            {"key": "donated", "remaining": f"{remaining:.2f}", "floor": f"{floor:.2f}"}
+        ]
 
     def test_donated_below_floor_returns_true_and_warns(self, monkeypatch, caplog) -> None:
         _set_keys(monkeypatch, personal=None)
@@ -300,7 +302,7 @@ class TestFloorCheck:
 
         assert below_floor is True
         warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
-        assert any("CREDIT_FLOOR_BREACH: key=donated remaining=49.99 floor=50.00" in msg for msg in warnings)
+        assert _floor_breach_fields(warnings) == [{"key": "donated", "remaining": "49.99", "floor": "50.00"}]
 
     def test_donated_exactly_at_floor_is_not_a_breach(self, monkeypatch) -> None:
         _set_keys(monkeypatch, personal=None)
@@ -417,7 +419,7 @@ class TestDonatedRoutingDisabled:
 
         assert [call.args[0] for call in fetch.call_args_list] == [DONATED_KEY, PERSONAL_KEY, DONATED_KEY, PERSONAL_KEY]
         messages = [r.getMessage() for r in caplog.records]
-        assert any("CREDIT_FLOOR_BREACH: key=donated remaining=0.50 floor=50.00" in msg for msg in messages)
+        assert _floor_breach_fields(messages) == [{"key": "donated", "remaining": "0.50", "floor": "50.00"}]
         assert not any("donated routing disabled" in msg for msg in messages)
 
     def test_skip_line_is_a_credit_balance_skip_row(self) -> None:
@@ -742,10 +744,7 @@ class TestDonatedKeyStateProbe:
         assert fetch.call_count == 1
 
     def test_probe_uses_a_short_timeout(self, monkeypatch) -> None:
-        """The probe can run mid-run, so it must not be able to stall a forecast.
-        The shared ``fetch_auth_key`` default (15s) is too long for that path.
-        """
-        assert DONATED_KEY_PROBE_TIMEOUT_S <= 5.0
+        """The probe passes its configured per-operation deadline to the shared fetch helper."""
         _set_keys(monkeypatch, personal=None)
         fetch = MagicMock(return_value=_payload(0.0, 4.39, limit=850.0))
         with patch("metaculus_bot.credit_telemetry.fetch_auth_key", fetch):

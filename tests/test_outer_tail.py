@@ -145,14 +145,6 @@ class TestStarvedOuterTail:
         just_over = _high_side(_rig_count_record(band_bin_multiple=STARVED_OUTER_TAIL_FLOOR_MULTIPLE * 1.01))
         assert just_under.starved
         assert not just_over.starved
-        # Calibrated over the archived performance dataset (271 numeric/discrete records, 417
-        # measurable open-bound sides; receipts in scratch/next_season_bundle_2026-09/item19/):
-        # q45218 reads 1.12 on both sides and q44182 1.46 high / 1.13 low, so both fire, while
-        # q44842 is not measurable on either side because its declaration routes the tail past
-        # the ceiling. The measured distribution is bimodal — 44 sides at [1.00, 1.25), then
-        # ~8 per 0.25 bucket to 3.0, median 10.3 — so the cut is not load-bearing, and 2.0
-        # keeps margin over q44182's 1.46.
-        assert STARVED_OUTER_TAIL_FLOOR_MULTIPLE == 2.0
 
     def test_an_explicit_floor_multiple_overrides_the_default(self):
         record = _rig_count_record(band_bin_multiple=3.0)

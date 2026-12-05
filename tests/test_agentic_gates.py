@@ -27,6 +27,7 @@ from metaculus_bot.constants import (
     GAP_FILL_V2_EVIDENCE_FINDING_MAX_CHARS,
     GAP_FILL_V2_EVIDENCE_PASSAGE_MAX_CHARS,
 )
+from metaculus_bot.research.agentic import loop
 from metaculus_bot.research.agentic.loop import _bank_findings, _LoopState, run_agentic_loop
 from metaculus_bot.research.agentic.provenance import (
     _SPAN_JOINER_MAX_CHARS,
@@ -42,6 +43,18 @@ from tests.agentic_fakes import response as _response
 from tests.agentic_fakes import tool_call as _tool_call
 from tests.agentic_fakes import tool_messages as _tool_messages
 from tests.agentic_fakes import tool_spec as _tool_spec
+
+
+def _capture_findings(monkeypatch: pytest.MonkeyPatch) -> list[Finding]:
+    captured: list[Finding] = []
+    render = loop.render_findings
+
+    def capture(findings: list[Finding], pending_leads: list[str]) -> str:
+        captured.extend(findings)
+        return render(findings, pending_leads)
+
+    monkeypatch.setattr(loop, "render_findings", capture)
+    return captured
 
 
 def _finding(
@@ -161,7 +174,6 @@ class TestProvenanceGate:
 
         assert result.telemetry.findings_count == 0
         assert result.telemetry.provenance_rejections == 1
-        assert "unknown or undelivered evidence_ref" in _tool_messages(result)[2]["content"]
         assert result.delivered_evidence == []
 
     @pytest.mark.asyncio
@@ -219,7 +231,6 @@ class TestProvenanceGate:
 
         assert result.telemetry.findings_count == 0
         assert result.telemetry.provenance_rejections == 1
-        assert "source evidence fields are code-owned: quote, retrieved_how" in _tool_messages(result)[2]["content"]
         assert result.telemetry.quote_mismatch_warnings == 0
 
     @pytest.mark.asyncio
@@ -245,11 +256,6 @@ class TestProvenanceGate:
         assert result.telemetry.quote_mismatch_warnings == 0
         assert source_url in result.findings_markdown
         assert expected_quote in result.findings_markdown
-        assert "containsn" in result.findings_markdown
-        assert "sex-\nspecific" not in result.findings_markdown
-        assert "sex-\n> specific" in result.findings_markdown
-        assert "10²" in result.findings_markdown
-        assert "10^2" not in result.findings_markdown
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -327,7 +333,6 @@ class TestProvenanceGate:
 
         assert result.telemetry.findings_count == 0
         assert result.telemetry.provenance_rejections == 1
-        assert "source_url disagrees with cited evidence_ref source" in _tool_messages(result)[2]["content"]
 
     @pytest.mark.asyncio
     async def test_adapter_source_url_is_rendered_exactly(self) -> None:
@@ -404,7 +409,6 @@ class TestProvenanceGate:
 
         assert result.telemetry.findings_count == 0
         assert result.telemetry.provenance_rejections == 1
-        assert "unknown or undelivered evidence_ref" in _tool_messages(result)[0]["content"]
 
     @pytest.mark.asyncio
     async def test_multiple_sources_keep_each_passage_and_origin_attached(self) -> None:
@@ -436,10 +440,10 @@ class TestProvenanceGate:
         assert result.telemetry.findings_count == 1
         assert source_a in result.findings_markdown
         assert source_b in result.findings_markdown
-        assert "Evidence (source text; read_document; ev_1)" in result.findings_markdown
-        assert "Evidence (generated answer; read_document; ev_2)" in result.findings_markdown
-        assert "The report states the rate was 5.2%." in result.findings_markdown
-        assert "The reader answer reports the same figure." in result.findings_markdown
+        assert [(e.ref, e.source_url, e.content_origin) for e in result.delivered_evidence] == [
+            ("ev_1", source_a, "source_text"),
+            ("ev_2", source_b, "generated_answer"),
+        ]
 
     @pytest.mark.asyncio
     async def test_oversize_passage_is_not_delivered_or_citable(self) -> None:
@@ -460,8 +464,6 @@ class TestProvenanceGate:
 
         assert result.telemetry.findings_count == 0
         assert result.delivered_evidence == []
-        assert "unknown or undelivered evidence_ref" in _tool_messages(result)[2]["content"]
-        assert "No citable passage was delivered" in _tool_messages(result)[1]["content"]
 
     @pytest.mark.asyncio
     async def test_combined_passages_over_finding_limit_are_rejected(self) -> None:
@@ -647,8 +649,8 @@ class TestEvidenceRetrievalMetadata:
         )
 
         assert result.telemetry.findings_count == 1
-        assert "Evidence (source text; plain; ev_1)" in result.findings_markdown
-        assert "The report body." in result.findings_markdown
+        assert result.delivered_evidence[0].retrieval_method == "plain"
+        assert result.delivered_evidence[0].content_origin == "source_text"
 
     @pytest.mark.asyncio
     async def test_search_summary_is_shown_with_its_origin_and_method(self) -> None:
@@ -667,8 +669,8 @@ class TestEvidenceRetrievalMetadata:
         )
 
         assert result.telemetry.findings_count == 1
-        assert "Evidence (provider summary; search; ev_1)" in result.findings_markdown
-        assert "See https://agency.example/report for the figures." in result.findings_markdown
+        assert result.delivered_evidence[0].retrieval_method == "search"
+        assert result.delivered_evidence[0].content_origin == "provider_summary"
 
     @pytest.mark.asyncio
     async def test_search_then_fetch_finding_cites_the_fetched_passage(self) -> None:
@@ -698,12 +700,13 @@ class TestEvidenceRetrievalMetadata:
         )
 
         assert result.telemetry.findings_count == 1
-        assert "Evidence (source text; plain; ev_2)" in result.findings_markdown
-        assert "The full report body." in result.findings_markdown
-        assert "Evidence (provider summary; search; ev_1)" not in result.findings_markdown
+        assert [e.ref for e in result.delivered_evidence] == ["ev_1", "ev_2"]
+        assert result.delivered_evidence[1].retrieval_method == "plain"
+        assert result.delivered_evidence[1].text in result.findings_markdown
+        assert result.delivered_evidence[0].text not in result.findings_markdown
 
     @pytest.mark.asyncio
-    async def test_failed_fetch_then_snippet_leaves_discrepancy_demoted(self) -> None:
+    async def test_failed_fetch_then_snippet_leaves_discrepancy_demoted(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """The 131.3 scenario end-to-end: the direct fetch 403s (no tier), a
         search snippet then surfaces the contradicting figure, and the discrepancy
         banked on that URL is snippet-tier — so it renders in the DEMOTED block,
@@ -727,6 +730,7 @@ class TestEvidenceRetrievalMetadata:
         )
         # The direct fetch is blocked (403) — grants no tier but still marks the
         # URL tool-seen, so the discrepancy clears the provenance gate.
+        findings = _capture_findings(monkeypatch)
         blocked_fetch = _returns_method("403 Forbidden", method="plain", status="blocked")
         # The search snippet surfaces the contradicting figure at the same URL.
         snippet_search = _returns_method("https://gov.example/figure says the figure is 131.3.", method="news")
@@ -740,12 +744,9 @@ class TestEvidenceRetrievalMetadata:
         )
 
         assert result.telemetry.findings_count == 1
-        md = result.findings_markdown
-        assert "### ⚠ Driver-reported corrections (limited evidence)" in md
-        assert "### ⚠ Driver-reported corrections to the briefing" not in md
-        assert "recheck the underlying sources" in md
-        assert "Evidence (provider summary; news; ev_1)" in md
-        assert "supersede" not in md.lower()
+        assert result.delivered_evidence[0].content_origin == "provider_summary"
+        assert findings[0].discrepancy is True
+        assert findings[0].verification_tier == "snippet"
 
     @pytest.mark.asyncio
     async def test_driver_supplied_tier_is_rejected_as_code_owned(self) -> None:
@@ -784,7 +785,7 @@ class TestEvidenceRetrievalMetadata:
         assert "verification_tier" in _tool_messages(result)[2]["content"]
 
     @pytest.mark.asyncio
-    async def test_explicit_replacement_uses_the_newly_fetched_evidence(self) -> None:
+    async def test_explicit_replacement_uses_the_newly_fetched_evidence(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A changed evidence reference replaces the earlier finding explicitly.
 
         The finding keeps one stable identity, and the rendered correction remains
@@ -822,6 +823,7 @@ class TestEvidenceRetrievalMetadata:
                 ),
             ]
         )
+        findings = _capture_findings(monkeypatch)
         snippet_search = _returns_method("https://gov.example/figure says the figure is 131.3.", method="news")
         fetch = _returns_method("The full primary-source page.", method="plain")
 
@@ -836,15 +838,12 @@ class TestEvidenceRetrievalMetadata:
         )
 
         assert result.telemetry.findings_count == 1
-        md = result.findings_markdown
-        assert "### ⚠ Driver-reported corrections to the briefing" in md
-        assert "### ⚠ Driver-reported corrections (limited evidence)" not in md
-        assert "The full primary-source page." in md
-        assert "supersede" not in md.lower()
-        assert "Finding ID: finding_1" in md
-        conclude_message = _tool_messages(result)[-1]
-        assert "Concluded with 1 final finding(s)" in conclude_message["content"]
-        assert "Skipped 1 final finding(s)" not in conclude_message["content"]
+        assert result.delivered_evidence[-1].content_origin == "source_text"
+        assert result.delivered_evidence[-1].text in result.findings_markdown
+        assert len(findings) == 1
+        assert findings[0].finding_id == "finding_1"
+        assert findings[0].verification_tier == "fetched"
+        assert findings[0].evidence_refs == [result.delivered_evidence[-1].ref]
 
     def test_duplicate_keeps_tier_bound_to_its_cited_support(self) -> None:
         """A later fetch does not restamp a finding that still cites a snippet."""
@@ -921,8 +920,6 @@ class TestResearchPlanGate:
         assert invoked == ["now allowed"]
         early_message = _tool_messages(result)[0]
         assert early_message["tool_call_id"] == "early"
-        assert "status: error" in early_message["content"]
-        assert "call set_research_plan first" in early_message["content"]
         # A rejected pre-plan call is NOT counted against the tool-call budget.
         assert result.telemetry.per_tool_counts.get("search_web") == 1
         assert result.telemetry.plan_skipped is False
@@ -1214,11 +1211,8 @@ class TestResearchPlanGate:
         assert invoked == ["now allowed"]
         plan_reject = _tool_messages(result)[0]
         assert plan_reject["tool_call_id"] == "p0"
-        assert "status: error" in plan_reject["content"]
-        assert "Research plan rejected" in plan_reject["content"]
         early_search = _tool_messages(result)[1]
         assert early_search["tool_call_id"] == "s1"
-        assert "call set_research_plan first" in early_search["content"]
         assert result.telemetry.plan_gaps == 1
         assert result.telemetry.plan_skipped is False
 
@@ -1239,8 +1233,6 @@ class TestResearchPlanGate:
         )
 
         assert result.telemetry.plan_gaps == 1
-        replan = _tool_messages(result)[1]
-        assert "Research plan rejected" in replan["content"]
 
 
 class TestConcludeGate:
@@ -1283,9 +1275,6 @@ class TestConcludeGate:
         )
 
         assert result.telemetry.conclude_gate_rejections == 1
-        first_conclude = _tool_messages(result)[-2]
-        assert "Conclude rejected" in first_conclude["content"]
-        assert "missing entries for gap(s): g2" in first_conclude["content"]
         # The accepted conclude actually stopped the loop.
         assert result.telemetry.concluded_early is True
 
@@ -1318,8 +1307,6 @@ class TestConcludeGate:
         )
 
         assert result.telemetry.conclude_gate_rejections == 1
-        conclude_message = _tool_messages(result)[-1]
-        assert "only 1 external tool call(s) made for 2 plan gap(s)" in conclude_message["content"]
         # Rejected -> the loop did not conclude early; it soft-failed on exhaustion.
         assert result.telemetry.concluded_early is False
 
@@ -1356,8 +1343,6 @@ class TestConcludeGate:
         )
 
         assert result.telemetry.conclude_gate_rejections == 1
-        conclude_message = _tool_messages(result)[-1]
-        assert "fetch floor unmet" in conclude_message["content"]
 
     @pytest.mark.asyncio
     async def test_accept_via_per_gap_fetch_clause(self) -> None:
@@ -1475,11 +1460,8 @@ class TestConcludeGate:
         )
 
         assert result.telemetry.conclude_gate_rejections == 1
-        conclude_message = _tool_messages(result)[-1]
-        assert "fetch floor unmet" in conclude_message["content"]
         # made 0 — both fetches 403'd, so no primary source was reached even though
         # the per-gap accounting narrates a fetch/read for each top gap.
-        assert "made 0" in conclude_message["content"]
         assert result.telemetry.concluded_early is False
 
     @pytest.mark.asyncio
@@ -1691,9 +1673,6 @@ class TestConcludeGate:
         )
 
         assert result.telemetry.conclude_gate_rejections == 1
-        first_conclude = _tool_messages(result)[0]
-        assert "Conclude rejected" in first_conclude["content"]
-        assert "no research plan was set" in first_conclude["content"]
         # The cap accepted the second conclude — no wedge.
         assert result.telemetry.concluded_early is True
 
@@ -1733,9 +1712,6 @@ class TestConcludeGate:
         # The gate re-armed: the first post-plan conclude was rejected on the
         # missing gap accounting, not waved through by the stale plan_skipped.
         assert result.telemetry.conclude_gate_rejections == 1
-        rejected_conclude = _tool_messages(result)[-2]
-        assert "Conclude rejected" in rejected_conclude["content"]
-        assert "missing entries for gap(s): g1" in rejected_conclude["content"]
         assert result.telemetry.concluded_early is True
 
     @pytest.mark.asyncio

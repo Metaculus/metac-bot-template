@@ -126,7 +126,7 @@ async def test_provider_uses_default_model(monkeypatch: pytest.MonkeyPatch) -> N
 
     assert fake_client.aio.models.generate_content.await_count == 1
     call_kwargs = fake_client.aio.models.generate_content.await_args.kwargs
-    assert call_kwargs["model"] == "gemini-4-hydrogen"
+    assert call_kwargs["model"] == gemini_search.GEMINI_SEARCH_DEFAULT_MODEL
     assert "Will X happen?" in call_kwargs["contents"]
 
 
@@ -169,29 +169,33 @@ async def test_provider_attaches_google_search_and_url_context_tools(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_benchmarking_carve_out(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_benchmarking_mode_reaches_the_prompt_formatter(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GOOGLE_API_KEY", "fake-key")
     fake_client = _make_client_with_response(_make_response("research text"))
 
-    with patch("metaculus_bot.research.gemini_search.genai.Client", return_value=fake_client):
+    with (
+        patch("metaculus_bot.research.gemini_search.genai.Client", return_value=fake_client),
+        patch.object(gemini_search, "web_research_prompt", wraps=gemini_search.web_research_prompt) as format_prompt,
+    ):
         await gemini_search.gemini_search_provider(is_benchmarking=True)(_make_q("Will X happen?"))
 
-    prompt = fake_client.aio.models.generate_content.await_args.kwargs["contents"]
-    assert "benchmarking run" in prompt
-    assert "Market-implied or crowd odds" not in prompt
+    format_prompt.assert_called_once()
+    assert format_prompt.call_args.kwargs["is_benchmarking"] is True
 
 
 @pytest.mark.asyncio
-async def test_non_benchmarking_includes_prediction_markets(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_live_mode_reaches_the_prompt_formatter(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GOOGLE_API_KEY", "fake-key")
     fake_client = _make_client_with_response(_make_response("research text"))
 
-    with patch("metaculus_bot.research.gemini_search.genai.Client", return_value=fake_client):
+    with (
+        patch("metaculus_bot.research.gemini_search.genai.Client", return_value=fake_client),
+        patch.object(gemini_search, "web_research_prompt", wraps=gemini_search.web_research_prompt) as format_prompt,
+    ):
         await gemini_search.gemini_search_provider(is_benchmarking=False)(_make_q("Will X happen?"))
 
-    prompt = fake_client.aio.models.generate_content.await_args.kwargs["contents"]
-    assert "Market-implied or crowd odds" in prompt
-    assert "benchmarking run" not in prompt
+    format_prompt.assert_called_once()
+    assert format_prompt.call_args.kwargs["is_benchmarking"] is False
 
 
 @pytest.mark.asyncio
@@ -201,11 +205,14 @@ async def test_prompt_carries_the_mc_ballot(monkeypatch: pytest.MonkeyPatch) -> 
     question = _make_q("Who will win the World Yo-Yo Contest?")
     question.options = ["Mir Kim", "Hunter Feuerstein", "Other"]
 
-    with patch("metaculus_bot.research.gemini_search.genai.Client", return_value=fake_client):
+    with (
+        patch("metaculus_bot.research.gemini_search.genai.Client", return_value=fake_client),
+        patch.object(gemini_search, "web_research_prompt", wraps=gemini_search.web_research_prompt) as format_prompt,
+    ):
         await gemini_search.gemini_search_provider(is_benchmarking=False)(question)
 
-    prompt = fake_client.aio.models.generate_content.await_args.kwargs["contents"]
-    assert "Options (in resolution order): Mir Kim | Hunter Feuerstein | Other" in prompt
+    format_prompt.assert_called_once()
+    assert format_prompt.call_args.kwargs["options"] == question.options
 
 
 @pytest.mark.asyncio
@@ -218,12 +225,16 @@ async def test_prompt_carries_resolution_criteria(monkeypatch: pytest.MonkeyPatc
     question.resolution_criteria = "The highest cumulative count of confirmed cases reported by Rospotrebnadzor."
     question.fine_print = "Source: https://www.rospotrebnadzor.ru/ press releases."
 
-    with patch("metaculus_bot.research.gemini_search.genai.Client", return_value=fake_client):
+    with (
+        patch("metaculus_bot.research.gemini_search.genai.Client", return_value=fake_client),
+        patch.object(gemini_search, "web_research_prompt", wraps=gemini_search.web_research_prompt) as format_prompt,
+    ):
         await gemini_search.gemini_search_provider(is_benchmarking=False)(question)
 
-    prompt = fake_client.aio.models.generate_content.await_args.kwargs["contents"]
-    assert "The highest cumulative count of confirmed cases reported by Rospotrebnadzor." in prompt
-    assert "https://www.rospotrebnadzor.ru/" in prompt
+    format_prompt.assert_called_once()
+    assert format_prompt.call_args.args[0] == question.question_text
+    assert format_prompt.call_args.kwargs["resolution_criteria"] == question.resolution_criteria
+    assert format_prompt.call_args.kwargs["fine_print"] == question.fine_print
 
 
 # ---------------------------------------------------------------------------

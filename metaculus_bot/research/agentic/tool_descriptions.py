@@ -11,7 +11,7 @@ description + schema with its handler.
 
 from __future__ import annotations
 
-from metaculus_bot.constants import MANTIC_HOST, METACULUS_HOST
+from metaculus_bot.constants import GAP_FILL_IMAGE_MAX_PER_CALL, MANTIC_HOST, METACULUS_HOST
 
 SEARCH_NEWS_DESCRIPTION = (
     "Search recent and historical NEWS coverage (AskNews). Use for: events,\n"
@@ -76,13 +76,13 @@ READ_DOCUMENT_DESCRIPTION = (
 )
 
 VIEW_IMAGE_DESCRIPTION = (
-    "View a supported raster image using bytes fetched and retained by the shared\n"
+    "View supported raster images using bytes fetched and retained by the shared\n"
     "fetch ladder. Returns bounded normalized pixels to your next turn plus an\n"
     "image_id and metadata. Optional crop is [left, top, right, bottom] in the\n"
     "displayed orientation of the original image. Use the image_id when recording\n"
     "visual evidence. SVG and animated images are unsupported.\n"
-    'Example: view_image(url="https://example.gov/chart.png")\n'
-    'Example: view_image(url="https://example.gov/chart.png", crop=[100, 40, 900, 640])'
+    f"Supply up to {GAP_FILL_IMAGE_MAX_PER_CALL} images as a list of URLs and optional crops.\n"
+    'Example: view_image(images=[{"url":"https://example.gov/chart.png"}])'
 )
 
 _SEARCH_NEWS_PARAMETERS = {
@@ -129,15 +129,22 @@ _READ_DOCUMENT_PARAMETERS = {
 _VIEW_IMAGE_PARAMETERS = {
     "type": "object",
     "properties": {
-        "url": {"type": "string"},
-        "crop": {
-            "type": ["array", "null"],
-            "items": {"type": "integer"},
-            "minItems": 4,
-            "maxItems": 4,
+        "images": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": GAP_FILL_IMAGE_MAX_PER_CALL,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string"},
+                    "crop": {"type": ["array", "null"], "items": {"type": "integer"}, "minItems": 4, "maxItems": 4},
+                },
+                "required": ["url"],
+                "additionalProperties": False,
+            },
         },
     },
-    "required": ["url"],
+    "required": ["images"],
     "additionalProperties": False,
 }
 

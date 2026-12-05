@@ -32,6 +32,43 @@ from metaculus_bot.research.fred_rendering import (
 from scripts.telemetry.markers import MARKER_SPECS
 from tests.financial_fakes import _BENCH_OPEN_TIME, _make_q, _monthly_fred
 
+_NUMBER_RE = re.compile(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?")
+_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _markdown_fields(markdown: str) -> dict[str, str]:
+    fields = {}
+    for line in markdown.splitlines():
+        bullet = line.strip()
+        if bullet.startswith("- ") and ": " in bullet:
+            key, value = bullet[2:].split(": ", maxsplit=1)
+            fields[key] = value
+    return fields
+
+
+def _latest_observation(markdown: str) -> tuple[float, str]:
+    value = _markdown_fields(markdown)["Latest value"]
+    match = re.fullmatch(r"(?P<value>-?\d+(?:\.\d+)?) \((?P<date>\d{4}-\d{2}-\d{2})\)", value)
+    assert match is not None
+    return float(match["value"]), match["date"]
+
+
+def _numeric_values(value: str) -> list[float]:
+    return [float(number) for number in _NUMBER_RE.findall(value)]
+
+
+def _vintage_rows(markdown: str) -> list[tuple[str, float, float, float]]:
+    rows = []
+    for line in markdown.splitlines():
+        date_match = _DATE_RE.search(line)
+        if date_match is None:
+            continue
+        numbers = _NUMBER_RE.findall(line[date_match.end() :])
+        if len(numbers) >= 2:
+            first_release, current = map(float, numbers[:2])
+            rows.append((date_match.group(), first_release, current, current - first_release))
+    return rows
+
 
 class TestFetchFredData:
     """Tests for _fetch_fred_data."""
@@ -53,9 +90,9 @@ class TestFetchFredData:
             result = _fetch_fred_data("UNRATE", "fake_api_key")
 
         assert result != ""
-        assert "UNRATE" in result
-        # Should contain the latest value
-        assert "4.2" in result or "4.20" in result
+        latest_value, latest_date = _latest_observation(result)
+        assert latest_value == pytest.approx(values[-1])
+        assert latest_date == dates[-1].date().isoformat()
 
     def test_fredapi_request_carries_the_client_timeout(self, monkeypatch: pytest.MonkeyPatch) -> None:
         calls: list[float | None] = []
@@ -126,10 +163,8 @@ class TestFetchFredData:
     ) -> None:
         monkeypatch.setattr(fred_rendering, "_http_get_response", lambda _url, _params: (status, body))
         fred = fred_rendering.Fred(api_key="fake_api_key")
-        with pytest.raises(error) as caught:
+        with pytest.raises(error):
             fred.get_series_info("INVALID")
-        if error is ValueError:
-            assert "The series does not exist." in str(caught.value)
 
 
 class TestUnknownFredSeries:
@@ -256,7 +291,7 @@ class TestRenderFredSeriesYoY:
 
         markdown = _render_fred_series("UNRATE", data, "unemployment rate")
 
-        assert "Year-over-year change" not in markdown
+        assert "Year-over-year change" not in _markdown_fields(markdown)
 
 
 class TestRenderFredSeriesZeroBasePercent:
@@ -272,10 +307,8 @@ class TestRenderFredSeriesZeroBasePercent:
         data = pd.Series([0.5, 0.0, 0.31], index=dates, name="T10Y2Y")
 
         markdown = _render_fred_series("T10Y2Y", data, "10Y-2Y spread")
-        change_line = next(line for line in markdown.splitlines() if line.startswith("- Change from previous:"))
-
-        assert change_line == "- Change from previous: +0.31"
-        assert "0.00%" not in markdown
+        change = _markdown_fields(markdown)["Change from previous"]
+        assert _numeric_values(change) == pytest.approx([0.31])
 
     def test_zero_year_ago_observation_omits_only_the_yoy_percent(self) -> None:
         # 25 monthly observations so the ~365-day lookup lands on a real row, which is
@@ -288,11 +321,9 @@ class TestRenderFredSeriesZeroBasePercent:
         data.iloc[-2] = 0.2
 
         markdown = _render_fred_series("T10Y3M", data, "10Y-3M spread")
-        yoy_line = next(line for line in markdown.splitlines() if line.startswith("- Year-over-year change:"))
-        mom_line = next(line for line in markdown.splitlines() if line.startswith("- Change from previous:"))
-
-        assert yoy_line == "- Year-over-year change: +0.4"
-        assert "(+100.00%)" in mom_line
+        fields = _markdown_fields(markdown)
+        assert _numeric_values(fields["Year-over-year change"]) == pytest.approx([0.4])
+        assert _numeric_values(fields["Change from previous"]) == pytest.approx([0.2, 100.0])
 
     def test_a_nonzero_base_still_renders_its_percent(self) -> None:
         dates = pd.date_range(end="2026-03-01", periods=2, freq="MS")
@@ -300,7 +331,7 @@ class TestRenderFredSeriesZeroBasePercent:
 
         markdown = _render_fred_series("UNRATE", data, "unemployment rate")
 
-        assert "- Change from previous: +1 (+50.00%)" in markdown
+        assert _numeric_values(_markdown_fields(markdown)["Change from previous"]) == pytest.approx([1, 50])
 
 
 class TestFredValuePrecision:
@@ -318,35 +349,40 @@ class TestFredValuePrecision:
 
         markdown = _render_fred_series("CSUSHPISA", data, "Case-Shiller home price index")
 
-        assert "- Latest value: 331.893 (2026-06-01)" in markdown
-        assert "- Previous value: 331.02" in markdown
-        assert "  - 2026-05-01: 331.02" in markdown
-        assert "331.9\n" not in markdown, "the `:.4g` rounding must be gone from every line"
+        latest_value, latest_date = _latest_observation(markdown)
+        assert latest_value == pytest.approx(data.iloc[-1])
+        assert latest_date == data.index[-1].date().isoformat()
+        fields = _markdown_fields(markdown)
+        assert _numeric_values(fields["Previous value"]) == pytest.approx([data.iloc[-2]])
+        assert _numeric_values(fields[data.index[-2].date().isoformat()]) == pytest.approx([data.iloc[-2]])
 
     def test_the_change_line_keeps_its_precision_and_loses_float_noise(self) -> None:
         data = _monthly_fred([331.020, 331.893])
 
         markdown = _render_fred_series("CSUSHPISA", data, "Case-Shiller home price index")
 
-        # 331.893 - 331.02 is 0.8729999999999905 in binary floating point.
-        assert "- Change from previous: +0.873 (+0.26%)" in markdown
+        assert _numeric_values(_markdown_fields(markdown)["Change from previous"]) == pytest.approx([0.873, 0.26])
 
-    def test_a_large_level_never_renders_in_scientific_notation(self) -> None:
+    def test_a_large_level_preserves_its_numeric_value(self) -> None:
         """WALCL (the Fed balance sheet, in millions) went out as "6.7e+06" under `:.4g`."""
         data = _monthly_fred([6_698_123.0, 6_699_580.0], name="WALCL")
 
         markdown = _render_fred_series("WALCL", data, "Fed balance sheet")
 
-        assert "- Latest value: 6699580 (2026-06-01)" in markdown
-        assert "e+0" not in markdown
+        latest_value, latest_date = _latest_observation(markdown)
+        assert latest_value == pytest.approx(data.iloc[-1])
+        assert latest_date == data.index[-1].date().isoformat()
 
     def test_a_rate_still_renders_without_trailing_zeros(self) -> None:
         data = _monthly_fred([4.15, 4.2], name="DGS10")
 
         markdown = _render_fred_series("DGS10", data, "10Y Treasury rate")
 
-        assert "- Latest value: 4.2 (2026-06-01)" in markdown
-        assert "- Change from previous: +0.05" in markdown
+        latest_value, latest_date = _latest_observation(markdown)
+        assert latest_value == pytest.approx(data.iloc[-1])
+        assert latest_date == data.index[-1].date().isoformat()
+        change = _numeric_values(_markdown_fields(markdown)["Change from previous"])
+        assert change[0] == pytest.approx(0.05)
 
 
 class TestFredFirstReleaseTable:
@@ -409,19 +445,19 @@ class TestFredFirstReleaseTable:
             markdown = _fetch_fred_data("CSUSHPISA", "fake_key", is_resolving_source=is_resolving_source)
         return markdown, instance
 
-    def test_a_resolving_series_renders_the_table_with_the_double_count_guard(self) -> None:
+    def test_a_resolving_series_renders_dated_revision_values(self) -> None:
         markdown, instance = self._fetch(is_resolving_source=True)
 
-        assert "- First release vs current vintage" in markdown
-        assert "  - 2026-06-01: first release 331.02 → current vintage 331.893 (revised +0.873)" in markdown
-        assert "  - 2026-05-01: first release 330.59 → current vintage 331.02 (revised +0.43)" in markdown
-        # An unrevised print says so rather than rendering "revised +0".
-        assert "  - 2026-04-01: first release 331.359 → current vintage 331.359 (unrevised)" in markdown
-        # 4 prints: +0.873, +0.43, 0.0 (331.359 unrevised), -0.749.
-        assert "Of these 4 prints, 2 were revised up, 1 down and 1 not at all" in markdown
-        assert "mean revision +0.1385" in markdown
-        assert "⚠ Do not double-count" in markdown
-        assert "Apply one of them, not both" in markdown
+        rows = _vintage_rows(markdown)
+        first_releases = _monthly_fred(self._FIRST).tail(4)
+        current = _monthly_fred(self._CURRENT).tail(4)
+        expected_dates = [date.strftime("%Y-%m-%d") for date in first_releases.index]
+        expected_values = [
+            (float(first), float(current_value), float(current_value - first))
+            for first, current_value in zip(first_releases, current, strict=True)
+        ]
+        assert [row[0] for row in rows] == expected_dates
+        assert [row[1:] for row in rows] == pytest.approx(expected_values)
         assert len(instance.first_release_calls) == 1
 
     def test_the_initial_release_request_opens_the_full_real_time_window(self) -> None:
@@ -454,20 +490,23 @@ class TestFredFirstReleaseTable:
             fred_class.latest_realtime_end = "9999-12-31"
             markdown = _fetch_fred_data("CSUSHPISA", "fake_key", is_resolving_source=True)
 
-        assert markdown != "", "an out-of-order response must not soft-fail the whole block"
-        # The same four rows, in the same order, as the already-sorted fixture renders.
-        assert "- Latest value: 331.893 (2026-06-01)" in markdown
-        row_dates = re.findall(r"^ {2}- (\d{4}-\d{2}-\d{2}): first release", markdown, flags=re.MULTILINE)
+        assert markdown != ""
+        latest_value, latest_date = _latest_observation(markdown)
+        assert latest_value == pytest.approx(self._CURRENT[-1])
+        assert latest_date == _monthly_fred(self._CURRENT).index[-1].date().isoformat()
+        row_dates = [row[0] for row in _vintage_rows(markdown)]
         assert row_dates == sorted(row_dates), f"table rows are not date-ascending: {row_dates}"
-        assert row_dates == ["2026-03-01", "2026-04-01", "2026-05-01", "2026-06-01"]
+        assert row_dates == [date.strftime("%Y-%m-%d") for date in _monthly_fred(self._FIRST).tail(4).index]
 
     def test_a_classifier_only_series_makes_no_vintage_request(self) -> None:
         """The revision channel matters for the series a question GRADES against; every
         other identifier would just be another HTTP round trip inside the fetch thread."""
         markdown, instance = self._fetch(is_resolving_source=False)
 
-        assert "### CSUSHPISA" in markdown
-        assert "First release vs current vintage" not in markdown
+        latest_value, latest_date = _latest_observation(markdown)
+        assert latest_value == pytest.approx(self._CURRENT[-1])
+        assert latest_date == _monthly_fred(self._CURRENT).index[-1].date().isoformat()
+        assert not _vintage_rows(markdown)
         assert instance.first_release_calls == []
 
     def test_a_non_revising_series_makes_no_vintage_request(self) -> None:
@@ -478,7 +517,9 @@ class TestFredFirstReleaseTable:
         with patch("metaculus_bot.research.fred_rendering.Fred", return_value=instance):
             markdown = _fetch_fred_data("DGS10", "fake_key", is_resolving_source=True)
 
-        assert "### DGS10" in markdown
+        latest_value, latest_date = _latest_observation(markdown)
+        assert latest_value == pytest.approx(current.iloc[-1])
+        assert latest_date == current.index[-1].date().isoformat()
         assert instance.first_release_calls == []
 
     @pytest.mark.parametrize(
@@ -499,8 +540,10 @@ class TestFredFirstReleaseTable:
         the extra call may take it down."""
         markdown, instance = self._fetch(is_resolving_source=True, vintage_error=vintage_error)
 
-        assert "- Latest value: 331.893 (2026-06-01)" in markdown
-        assert "First release vs current vintage" not in markdown
+        latest_value, latest_date = _latest_observation(markdown)
+        assert latest_value == pytest.approx(self._CURRENT[-1])
+        assert latest_date == _monthly_fred(self._CURRENT).index[-1].date().isoformat()
+        assert not _vintage_rows(markdown)
         assert len(instance.first_release_calls) == 1
 
     def test_a_response_missing_the_latest_print_drops_the_table(self) -> None:
@@ -511,8 +554,10 @@ class TestFredFirstReleaseTable:
         stale_releases = _monthly_fred(self._FIRST[:-1], end="2026-05-01")
         markdown, _instance = self._fetch(is_resolving_source=True, first_releases=stale_releases)
 
-        assert "- Latest value: 331.893 (2026-06-01)" in markdown
-        assert "First release vs current vintage" not in markdown
+        latest_value, latest_date = _latest_observation(markdown)
+        assert latest_value == pytest.approx(self._CURRENT[-1])
+        assert latest_date == _monthly_fred(self._CURRENT).index[-1].date().isoformat()
+        assert not _vintage_rows(markdown)
 
     def test_the_benchmarking_path_renders_the_same_shape_without_a_table(self) -> None:
         """One renderer for both paths. The keyless ALFRED CSV serves a series AS OF a
@@ -522,8 +567,10 @@ class TestFredFirstReleaseTable:
         with patch("metaculus_bot.research.fred_rendering.fetch_series", return_value=current):
             markdown = _fetch_fred_data_ceiling("CSUSHPISA", _BENCH_OPEN_TIME)
 
-        assert "- Latest value: 331.893 (2026-06-01)" in markdown
-        assert "First release vs current vintage" not in markdown
+        latest_value, latest_date = _latest_observation(markdown)
+        assert latest_value == pytest.approx(self._CURRENT[-1])
+        assert latest_date == _monthly_fred(self._CURRENT).index[-1].date().isoformat()
+        assert not _vintage_rows(markdown)
 
     @pytest.mark.asyncio
     async def test_the_provider_marks_url_extracted_series_as_resolving(self) -> None:

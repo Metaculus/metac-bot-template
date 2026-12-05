@@ -111,6 +111,10 @@ def _parse_line_ts(line: str) -> str | None:
 # Why: question= leads on gap-fill v2/ghost, trails elsewhere. Receipt: docs/telemetry_markers.md "Parsing notes".
 MARKER_SPECS: list[MarkerSpec] = [
     MarkerSpec(
+        "resolution_image_cache_miss",
+        re.compile(r"RESOLUTION_IMAGE_CACHE_MISS:\s*url=(?P<url>\S+)"),
+    ),
+    MarkerSpec(
         "research_loop_fallback",
         re.compile(
             r"RESEARCH_LOOP_FALLBACK:\s*question=(?P<question>\S+)\s+reason=(?P<reason>\S+)\s+outcome=(?P<outcome>\S+)"

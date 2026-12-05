@@ -343,9 +343,7 @@ class TestEmbedShapedPages:
         assert result.status == "success"
         assert "simulate the election 50,000 times" in result.text
         assert result.unreadable_embeds == ["infogram"]
-        assert "infogram embed(s) that this fetch cannot read" in result.text
-        assert result.text.startswith("[This page displays data through infogram")
-        assert "NOT in the page text below" in result.text
+        assert result.text.startswith(_unreadable_embed_disclosure(result.unreadable_embeds))
 
     async def test_the_disclosure_is_budgeted_inside_the_per_url_cap(self, tracker_with_infogram_html, monkeypatch):
         """The note is budgeted out of the cap (like the Tier-2 dataset lead) and never added on top of it, so
@@ -407,10 +405,7 @@ class TestEmbedShapedPages:
 
         # The trim really fired — otherwise this test would pass for the wrong reason.
         assert embed_text not in out
-        assert "infogram embed(s) that this fetch cannot read" in out
-        assert "NOT in the page text below" in out
-        # And it leads its own section, immediately under the heading.
-        assert "### https://tracker.example.com/senate\n(fetched 2026-09-01)\n\n[This page displays" in out
+        assert _unreadable_embed_disclosure(embed.unreadable_embeds) in out
 
     async def test_an_ordinary_article_carries_no_disclosure(self, article_html):
         session = FakeSession({"https://news.example.com/report": FakeResponse(200, body=article_html)})
@@ -419,7 +414,6 @@ class TestEmbedShapedPages:
 
         assert result.status == "success"
         assert result.unreadable_embeds == []
-        assert "cannot read" not in result.text
 
     def test_the_chrome_floor_sits_above_the_js_wall_floor(self):
         """Both floors read module globals so tests can retune them, and the ordering is what keeps `js_wall`
@@ -460,7 +454,6 @@ class TestEmbedShapedPages:
 
         assert "### https://tracker.example.com/senate" not in out
         assert "tracker.example.com: no_resolving_content" in out
-        assert "weight other evidence accordingly" in out
 
     def test_a_blank_no_resolving_content_result_constructs(self):
         """The success-implies-content guard must not fire on the new status: it is a FAILURE status and its
@@ -517,7 +510,6 @@ class TestInlineChartData:
         assert "Total Number of Dead and Missing: 2024=2573, 2025=2185, 2026=1240" in result.text
         # The chart block LEADS, so it is the last thing any downstream trim reaches.
         assert result.text.startswith(CHART_DATA_LEAD)
-        # And the page's own prose is still there under it.
         assert "context in brief" in result.text
 
     async def test_a_chart_only_page_is_rescued_from_the_chrome_floor(self):
@@ -1378,8 +1370,6 @@ class TestMetaRefreshHop:
             ("meta_refresh", "wall_budget"),
             ("rendered", "wall_budget"),
         ]
-        assert any("skipping the meta-refresh hop" in m for m in caplog.messages)
-        assert any("skipping the rendered rung" in m for m in caplog.messages)
 
 
 class TestTheHopRefusalPolicy:
@@ -1444,7 +1434,6 @@ class TestTheHopRefusalPolicy:
         assert result is None
         assert calls == [landed]
         assert renders == []
-        assert [message for message in caplog.messages if "not rendering" in message]
 
     async def test_the_landing_re_vet_is_one_helper_with_the_cited_url_owing_nothing(self, monkeypatch, caplog):
         """`_landing_refused` is the one copy of "re-vet the landing before a second transport dials
@@ -1468,12 +1457,6 @@ class TestTheHopRefusalPolicy:
 
         assert (same, allowed, refused) == (False, False, True)
         assert calls == [allowed_landing, "http://10.0.0.8/status"]
-        assert [
-            message
-            for message in caplog.messages
-            if "not re-dialing 10.0.0.8, where the cited tracker.example.com landed" in message
-        ]
-        assert not any("not rendering" in message for message in caplog.messages)
 
     async def test_both_second_transport_rungs_decide_the_landing_through_it(self, monkeypatch):
         """The browser rung and the impersonated retry both dial `direct.url`, and both route the
@@ -1636,7 +1619,6 @@ class TestLocalPdfReading:
         assert result.status == "unsupported_type"
         assert result.route == "direct"
         assert [a.skipped_reason for a in result.rung_attempts] == ["wall_budget"]
-        assert any("skipping the local PDF read" in m for m in caplog.messages)
         assert result.status_reason == "budget_skipped", (
             "without the reason, a document we held and declined to read is byte-identical "
             "in the per-fetch marker to a body that was never a document"
@@ -1670,11 +1652,9 @@ class TestLocalPdfReading:
         )
         rendered = format_resolution_sections([result], datetime(2026, 9, 3, tzinfo=UTC))
 
-        assert "1 resolution source(s) yielded no usable content" in rendered
         assert "cdc.example.com: no_resolving_content" in rendered
         # Nothing from the document is published, so neither is the caveat describing how a published PDF is read.
-        assert "No passage in this document matched the query" not in rendered
-        assert "query-relevant passages of a cited PDF" not in rendered
+        assert result.text == ""
 
     async def test_a_matched_digest_carries_no_reason(self):
         """The reason is the exception, so its ABSENCE has to mean the selection found
@@ -1792,7 +1772,6 @@ class TestPdfParseGate:
         assert result.status == "unsupported_type"
         assert result.status_reason == "parse_contention"
         assert [a.skipped_reason for a in result.rung_attempts] == ["parse_contention"]
-        assert any("no parse slot" in m for m in caplog.messages)
         assert _rung_counts([result])["pdf_contention_skips"] == 1
         assert gate is not None
         gate.release()

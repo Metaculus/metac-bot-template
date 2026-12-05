@@ -28,6 +28,7 @@ incidents behind the design.
 | `RESEARCH_LOOP_FALLBACK` | `research/agentic_gap_fill.py` | The primary loop failed and the fallback ran or was skipped for budget. |
 | `MANTIC_SOLO_FALLBACK` | `forecaster.py` | The sole Mantic member failed and the substitute was invoked. |
 | `GAP_FILL_V2` | `research/agentic/loop.py:_log_completion` | Per-question gap-fill v2 agentic loop completion counters, including image tool calls in `tool_calls`. |
+| `RESOLUTION_IMAGE_CACHE_MISS` | `research/agentic_gap_fill.py:_resolution_image_views` | A resolution-source image could not be attached because its bytes were absent from the run cache; `url` identifies the source. |
 | `GHOST_PRE` / `GHOST_PRE_JSON` | `research/agentic/loop.py:_set_research_plan_tool` | Pre-research ghost snapshot (the counterpart to `GHOST_FORECAST` taken before research starts) and its JSON companion. |
 | `GHOST_FORECAST` / `GHOST_FORECAST_JSON` | `research/agentic/loop.py:_run_ghost_phase` | Historical concluding ghost-forecast summary and its full-fidelity JSON companion (retired). |
 | `GHOST_FORECAST_V1` / `GHOST_FORECAST_V1_JSON` | `research/agentic/loop.py:run_ghost_v1`, issued from `research/gap_fill_stages.py` | Historical v1 ghost with the plain ghost shapes under a `_V1` token (retired). |

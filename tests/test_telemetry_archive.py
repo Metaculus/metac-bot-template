@@ -1,8 +1,7 @@
 """Tests for the telemetry archive writer (scripts/telemetry/archive.py).
 
 The archive is idempotent by REPLACE-BY-RUN: re-harvesting a run replaces exactly
-that run's records (a run's uploaded log is immutable, so a re-parse is byte-identical),
-while runs not in the new harvest — including ones whose GHA artifact has since
+that run's records, while runs not in the new harvest — including ones whose GHA artifact has since
 expired — are preserved. That's what makes ``make sync_telemetry`` safe to run on a
 schedule without duplicating or losing records.
 """
@@ -132,7 +131,7 @@ class TestAtomicWrite:
     def test_crash_mid_write_leaves_original_intact(self, tmp_path: Path):
         path = tmp_path / "x.jsonl"
         _write_jsonl(path, [{"good": 1}])
-        original = path.read_text()
+        original_records = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
 
         class _Unserializable:
             pass
@@ -143,7 +142,8 @@ class TestAtomicWrite:
         with pytest.raises(TypeError):
             _write_jsonl(path, [{"good": 2}, {"bad": _Unserializable()}])
 
-        assert path.read_text() == original, "a mid-write crash must not truncate the durable archive"
+        current_records = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+        assert current_records == original_records, "a mid-write crash must preserve the durable records"
         assert {p.name for p in tmp_path.iterdir()} == {"x.jsonl"}, "temp file must be cleaned up on failure"
 
 

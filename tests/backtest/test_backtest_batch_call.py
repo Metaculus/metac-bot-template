@@ -202,7 +202,6 @@ async def test_request_count_splits(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
 
 async def test_batch_byte_limit_splits_requests(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    assert batch_api.MAX_BATCH_BYTES == 190_000_000
     monkeypatch.setattr(batch_api, "MAX_BATCH_BYTES", 5300)
     server = FakeBatchServer()
     await invoke_many(coordinator(tmp_path, server), 1, 2)

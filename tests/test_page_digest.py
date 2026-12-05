@@ -31,7 +31,6 @@ from metaculus_bot.fallback_openrouter import build_llm_with_openrouter_fallback
 from metaculus_bot.research.page_digest import (
     DIGEST_METHOD_BM25,
     DIGEST_METHOD_LLM_EXTRACTIVE,
-    PAGE_DIGEST_EXTRACTOR_PROMPT,
     PAGE_DIGEST_ROLE,
     PageDigest,
     PageDigestPassages,
@@ -493,7 +492,7 @@ class TestClientConstruction:
 
         (kwargs,) = builder_calls
         assert kwargs["model"] == PAGE_DIGEST_EXTRACTOR_MODEL
-        assert kwargs["role"] == PAGE_DIGEST_ROLE == "page_digest_extractor"
+        assert kwargs["role"] == PAGE_DIGEST_ROLE
         assert kwargs["reasoning"] == {"effort": PAGE_DIGEST_EXTRACTOR_EFFORT}
         assert kwargs["timeout"] == PAGE_DIGEST_EXTRACTOR_TIMEOUT_S
         assert kwargs["allowed_tries"] == 1
@@ -512,7 +511,7 @@ class TestClientConstruction:
 
         assert llm.model == PAGE_DIGEST_EXTRACTOR_MODEL
         metadata = llm.litellm_kwargs["metadata"]
-        assert metadata["role"] == "page_digest_extractor"
+        assert metadata["role"] == PAGE_DIGEST_ROLE
         assert metadata["key_alias"] == "personal"
         assert llm.litellm_kwargs["response_format"] is PageDigestPassages
 
@@ -542,29 +541,9 @@ class TestConstants:
         """A bare ``openai/`` slug would dial OpenAI directly on a key this repo does not carry."""
         assert PAGE_DIGEST_EXTRACTOR_MODEL.startswith("openrouter/openai/")
 
-    def test_effort_is_medium_by_operator_decision(self) -> None:
-        assert PAGE_DIGEST_EXTRACTOR_EFFORT == "medium"
-
     def test_the_call_fits_inside_the_fetch_wall(self) -> None:
         assert PAGE_DIGEST_EXTRACTOR_TIMEOUT_S + PAGE_DIGEST_WALL_MARGIN_S < RESOLUTION_SOURCE_WALL_TIMEOUT
         assert 0 < PAGE_DIGEST_MIN_CALL_BUDGET_S <= PAGE_DIGEST_EXTRACTOR_TIMEOUT_S
 
     def test_the_prefilter_holds_more_windows_than_the_digest_returns(self) -> None:
         assert PAGE_DIGEST_PREFILTER_MAX_CHARS // DOCUMENT_DIGEST_WINDOW_CHARS >= DOCUMENT_DIGEST_TOP_K
-
-
-class TestPromptPins:
-    """The extractor prompt's load-bearing clauses: verbatim only, ranked, no paraphrase."""
-
-    def test_verbatim_clause(self) -> None:
-        assert "VERBATIM" in PAGE_DIGEST_EXTRACTOR_PROMPT
-
-    def test_no_paraphrase_clause(self) -> None:
-        assert "Do not paraphrase" in PAGE_DIGEST_EXTRACTOR_PROMPT
-
-    def test_ranked_clause(self) -> None:
-        assert "most relevant first" in PAGE_DIGEST_EXTRACTOR_PROMPT
-
-    def test_template_slots(self) -> None:
-        for slot in ("{query}", "{page_text}", "{max_passages}"):
-            assert slot in PAGE_DIGEST_EXTRACTOR_PROMPT

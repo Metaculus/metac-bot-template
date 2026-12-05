@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from asknews_sdk.errors import APIError
 
+from metaculus_bot.constants import ASKNEWS_OUT_OF_CREDITS_CODE
 from metaculus_bot.research import providers
 from metaculus_bot.research.agentic import tools
 from metaculus_bot.research.provider_diagnostics import pop_provider_detail
@@ -15,7 +16,7 @@ async def test_wallet_exhaustion_disables_provider_and_loop(monkeypatch, caplog)
     monkeypatch.setattr(providers, "_ASKNEWS_OUT_OF_CREDITS", False)
     monkeypatch.setenv("ASKNEWS_CLIENT_ID", "id")
     monkeypatch.setenv("ASKNEWS_SECRET", "secret")
-    error = APIError(MagicMock(), code=402001)
+    error = APIError(MagicMock(), code=ASKNEWS_OUT_OF_CREDITS_CODE)
     question = MagicMock(question_text="question", id_of_question=123)
     with patch("asknews_sdk.AsyncAskNewsSDK") as sdk_class, patch.object(providers.asyncio, "sleep", new=AsyncMock()):
         sdk = AsyncMock()
@@ -42,7 +43,11 @@ async def test_loop_marks_wallet_error_but_other_api_errors_remain_errors(monkey
         result = await tools.search_news("query")
         assert result.status != "ok"
         assert not providers.asknews_out_of_credits()
-    with patch.object(tools, "_call_asknews_search", new=AsyncMock(side_effect=APIError(MagicMock(), code=402001))):
+    with patch.object(
+        tools,
+        "_call_asknews_search",
+        new=AsyncMock(side_effect=APIError(MagicMock(), code=ASKNEWS_OUT_OF_CREDITS_CODE)),
+    ):
         result = await tools.search_news("query")
         assert result.status == "ok"
         assert providers.asknews_out_of_credits()

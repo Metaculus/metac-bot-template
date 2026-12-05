@@ -147,22 +147,28 @@ class TestTabulation:
 
 
 class TestRendering:
-    def test_the_report_names_each_workflow_and_its_flags(self):
+    def test_the_report_displays_workflow_and_tabulated_fields(self):
         runs = TestTabulation()._runs()
         table = tabulate_delivery(runs, FAKE_SPEC, now=NOW, days=3, expected_dispatch_per_hour=2)
         text = render_report([(FAKE_SPEC, table)], now=NOW, expected_dispatch_per_hour=2)
-        assert "=== run_bot_on_fake (Forecast on Fake tournament) ===" in text
-        assert "2 cron entries" in text
-        assert "2026-09-08" in text
-        assert "dispatch 0/48 below expectation" in text
-        assert "success=19 failure=1" in text
+        assert f"=== {FAKE_SPEC.stem} ({FAKE_SPEC.display_name}) ===" in text
 
-    def test_a_workflow_with_no_runs_gets_one_line_not_a_table(self):
+        row = table[1]
+        rendered_row = next(line for line in text.splitlines() if line.lstrip().startswith(row.day.isoformat()))
+        assert tuple(rendered_row.split()[:5]) == (
+            row.day.isoformat(),
+            str(row.scheduled_total),
+            str(row.expected_scheduled),
+            str(row.dispatched_total),
+            str(row.expected_dispatched),
+        )
+
+    def test_a_workflow_with_no_runs_has_no_rendered_day_rows(self):
         idle = WorkflowSpec(stem="run_bot_on_minibench", display_name="Minibench", cron_entries=("8 * * * *",))
         table = tabulate_delivery([], idle, now=NOW, days=3, expected_dispatch_per_hour=2)
         text = render_report([(idle, table)], now=NOW, expected_dispatch_per_hour=2)
-        assert "no runs in the window (workflow disabled, or never triggered)" in text
-        assert "2026-09-08" not in text
+        rendered_fields = [line.lstrip().split(maxsplit=1)[0] for line in text.splitlines() if line.lstrip()]
+        assert not {row.day.isoformat() for row in table} & set(rendered_fields)
 
     def test_truncation_is_reported_when_the_oldest_run_is_inside_the_window(self):
         runs = _runs("2026-09-08", "schedule", 5)

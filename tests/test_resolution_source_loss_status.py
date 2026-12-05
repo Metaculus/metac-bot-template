@@ -1,6 +1,6 @@
 from metaculus_bot.research.resolution_fetch_result import FetchResult, _fetch_result_sources
 from metaculus_bot.run_status import RunStatus
-from scripts.forecast_run_summary import _parse_status, _summary
+from scripts.forecast_run_summary import _parse_status
 
 
 def test_expected_source_losses_are_notes_and_unknown_losses_are_causes():
@@ -26,9 +26,9 @@ def test_expected_source_losses_are_notes_and_unknown_losses_are_causes():
     payload = status.payload()
     assert sum(item["affected"] for item in payload["expected"]) == 8
     assert sum(item["affected"] for item in payload["causes"]) == 4
-    rendered = _summary(_parse_status(payload), None)
-    assert rendered.count("- Expected:") == 1
-    assert rendered.count("- Cause:") == len(payload["causes"])
+    parsed = _parse_status(payload)
+    assert [item.affected for item in parsed.expected] == [item["affected"] for item in payload["expected"]]
+    assert [item.affected for item in parsed.causes] == [item["affected"] for item in payload["causes"]]
 
 
 def test_resolution_source_rate_limit_remains_a_cause():

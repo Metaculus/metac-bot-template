@@ -36,7 +36,6 @@ from metaculus_bot.research.market_retrieval.queries import (
     MAX_FRAMINGS,
     MAX_QUERY_CHARS,
     MAX_SYNONYMS,
-    QUERY_AUTHOR_PROMPT,
     QUERY_AUTHOR_RC_CHARS,
     build_query_author_prompt,
     deterministic_queries,
@@ -290,30 +289,8 @@ class TestQueryAuthorPrompt:
     ``parse_query_author`` — the code is the guarantee, since a model that ignores the
     instruction would otherwise zero a Manifold conjunction."""
 
-    def test_the_additive_framing_and_the_date_ban_are_stated(self):
-        prompt = build_query_author_prompt("Will unemployment exceed 4.5%?", "Resolves per BLS.")
-
-        assert "Recall is the objective" in prompt
-        assert "Your queries are ADDED to a deterministic query set" in prompt
-        assert "Do NOT include dates, years, or standalone numbers in any string" in prompt
-        assert '"synonyms"' in prompt
-        assert '"framings"' in prompt
-
-    def test_the_ban_is_scoped_to_dates_and_invites_name_internal_digits(self):
-        """The prompt's ban has to be scoped exactly as `has_date_like_token` scopes it. A prompt
-        banning digits outright — which this one did until the rule learned to tell a ticker from a
-        date — suppresses the series codes the parser now keeps, which is the same silent drift as
-        a ceiling raised in code while the prompt still asks for the old one."""
-        assert "Digits INSIDE a name are wanted" in QUERY_AUTHOR_PROMPT
-        assert "numbers in any string" in QUERY_AUTHOR_PROMPT
-        assert "Do NOT include dates, years, or numbers" not in QUERY_AUTHOR_PROMPT
-
     @pytest.mark.parametrize("example", ["U-3", "S&P 500", "10-K"])
     def test_every_series_code_the_prompt_names_survives_the_parser(self, example: str):
-        """Closes the loop the other way: each example the prompt holds out as wanted is asserted
-        to be in the prompt AND to survive parsing. Tightening the rule or editing the examples
-        without the other reddens here rather than silently discarding what was asked for."""
-        assert f'"{example}"' in QUERY_AUTHOR_PROMPT
         assert parse_query_author(json.dumps({"synonyms": [example], "framings": []})) == (example,)
 
     def test_the_question_is_substituted_and_the_criteria_capped(self):
@@ -342,13 +319,6 @@ class TestQueryAuthorPrompt:
         assert "title: Will the {rc} field be dropped?" in prompt
         assert "resolution criteria: Resolves per BLS." in prompt
         assert prompt.count("Resolves per BLS.") == 1
-
-    def test_the_stated_ceilings_match_the_enforced_ones(self):
-        """The prompt asks for the ceilings in prose and the parser enforces them in code, so the
-        two can drift apart silently — raising ``MAX_SYNONYMS`` alone wastes the extra slots the
-        model was never invited to fill, and lowering it alone discards strings it was."""
-        assert f"Up to {MAX_SYNONYMS} short strings" in QUERY_AUTHOR_PROMPT
-        assert f"{MAX_FRAMINGS} alternate short phrasings" in QUERY_AUTHOR_PROMPT
 
 
 class TestFuzzyBest:

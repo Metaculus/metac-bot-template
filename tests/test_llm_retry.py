@@ -230,7 +230,7 @@ async def test_exhausting_backoffs_reraises_last_and_calls_n_plus_one_times() ->
 
 @pytest.mark.asyncio
 async def test_backoff_sequence_in_order(no_real_sleep: AsyncMock) -> None:
-    """Backoff sleeps happen in order: 1.0, 10.0, 30.0 (the default sequence)."""
+    """Backoff sleeps follow the configured sequence."""
     awaitable = AsyncMock(
         side_effect=litellm_exc.InternalServerError(message="500", model="m", llm_provider="openrouter")
     )
@@ -240,7 +240,6 @@ async def test_backoff_sequence_in_order(no_real_sleep: AsyncMock) -> None:
 
     actual = [c.args[0] for c in no_real_sleep.await_args_list]
     assert actual == list(DEFAULT_TRANSIENT_BACKOFFS)
-    assert actual == [1.0, 10.0, 30.0]
 
 
 @pytest.mark.asyncio
@@ -312,17 +311,6 @@ async def test_warning_logged_on_each_retry(caplog: pytest.LogCaptureFixture) ->
     retry_warnings = [r for r in caplog.records if "my_label" in r.message]
     # One warning per retry = len(backoffs) (the final attempt does not warn).
     assert len(retry_warnings) == len(DEFAULT_TRANSIENT_BACKOFFS)
-
-
-def test_elapsed_gate_default_is_30s() -> None:
-    """Canary: the universal "no retry after 30s" deadline-safety rule (Round-2).
-
-    The gate measures the failed attempt's own duration; a 5-min reasoning attempt
-    that then times out must never spawn another call (it would miss the question
-    submission deadline). 30s sits above any genuine transient blip and far below
-    every real per-call timeout (120/300/360/420/480/500s).
-    """
-    assert TRANSIENT_RETRY_MAX_ELAPSED_S == 30.0
 
 
 def test_wall_timeout_is_per_attempt_not_a_total_budget() -> None:
@@ -410,7 +398,6 @@ def test_market_retrieval_stage_budgets_fit_the_snapshot_timeout() -> None:
         PLATFORM_HTTP_TIMEOUT * max_venue_attempts
         + sum(HTTP_RETRY_BACKOFFS_SECS[: max_venue_attempts - 1]) * HTTP_RETRY_JITTER_BOUNDS[1]
     )
-    assert MANIFOLD_DETAIL_WALL_S == 10.0
     author = _stage_worst(MARKET_QUERY_AUTHOR_WALL_TIMEOUT, MARKET_QUERY_AUTHOR_BACKOFFS)
     ranker = _stage_worst(MARKET_RANKER_WALL_TIMEOUT, MARKET_RANKER_BACKOFFS)
     chain = max(author, KALSHI_CATALOGUE_WALL_TIMEOUT, http_stage) + http_stage + MANIFOLD_DETAIL_WALL_S + ranker
@@ -427,16 +414,27 @@ def test_market_retrieval_stage_budgets_fit_the_snapshot_timeout() -> None:
     )
 
 
-def test_the_ranker_gets_no_retry() -> None:
-    """One attempt for the ranking call, by design rather than by omission.
+@pytest.mark.asyncio
+async def test_market_stage_backoffs_control_attempt_counts() -> None:
+    ranker_call = AsyncMock(side_effect=_timeout("ranker blip"))
+    with pytest.raises(litellm_exc.Timeout):
+        await invoke_with_transient_retry(
+            ranker_call,
+            wall_timeout=_BIG_WALL,
+            label="market_ranker",
+            backoffs=MARKET_RANKER_BACKOFFS,
+        )
+    assert ranker_call.await_count == 1
 
-    36 of 36 measured calls parsed on the first try, a retry on a ~36k-token prompt is expensive
-    latency, and there is a good deterministic fallback sitting right there (the pool-order
-    fail-open slate). The query author DOES get one retry, because its worst case is cheap and
-    its output is additive.
-    """
-    assert MARKET_RANKER_BACKOFFS == ()
-    assert len(MARKET_QUERY_AUTHOR_BACKOFFS) == 1
+    author_call = AsyncMock(side_effect=[_timeout("author blip"), "ok"])
+    result = await invoke_with_transient_retry(
+        author_call,
+        wall_timeout=_BIG_WALL,
+        label="market_query_author",
+        backoffs=MARKET_QUERY_AUTHOR_BACKOFFS,
+    )
+    assert result == "ok"
+    assert author_call.await_count == 2
 
 
 # ---------------------------------------------------------------------------
@@ -1023,8 +1021,6 @@ def test_broad_predicate_retries_zero_output_statuses() -> None:
     production case, 500 in the repo fixture. Neither may appear in the non-retryable
     set, or the carve-out that recovered a dropped forecaster silently dies.
     """
-    assert 200 not in NON_RETRYABLE_HTTP_STATUS_CODES
-    assert 500 not in NON_RETRYABLE_HTTP_STATUS_CODES
     assert is_broadly_retryable(_api_error_with_status(200, _PROD_WHITESPACE_BODY_MESSAGE)) is True
     assert is_broadly_retryable(_api_error(_PROD_WHITESPACE_BODY_MESSAGE)) is True
 

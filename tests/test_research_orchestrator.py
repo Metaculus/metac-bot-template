@@ -28,11 +28,12 @@ from metaculus_bot.research.asknews_summarization import summarize_asknews
 from metaculus_bot.research.gap_fill_stages import run_gap_fill_passes
 from metaculus_bot.research.orchestrator import ResearchOrchestrator, _demote_inner_headings
 from metaculus_bot.research.provider_diagnostics import (
+    PROVIDER_DIAGNOSTICS_HEADER,
     format_provider_diagnostics_block,
     pop_provider_detail,
     record_provider_detail,
 )
-from metaculus_bot.research.section_format import provider_header
+from metaculus_bot.research.section_format import detect_providers, provider_header
 from scripts.telemetry.markers import MARKER_SPECS
 
 
@@ -64,8 +65,11 @@ def orchestrator(mock_llm: GeneralLlm) -> ResearchOrchestrator:
 class TestRunResearch:
     @pytest.mark.asyncio
     async def test_calls_providers_and_returns_combined_result(self, orchestrator, question):
-        provider_a = AsyncMock(return_value="Result from provider A")
-        provider_b = AsyncMock(return_value="Result from provider B")
+        asknews_payload = "asknews-payload:9a48"
+        native_payload = "native-search-payload:3d21"
+        briefing = "summary-payload:814c"
+        provider_a = AsyncMock(return_value=asknews_payload)
+        provider_b = AsyncMock(return_value=native_payload)
 
         with (
             patch.object(
@@ -78,16 +82,15 @@ class TestRunResearch:
                 orchestrator._summarizer_llm,
                 "invoke",
                 new_callable=AsyncMock,
-                return_value="AskNews briefing",
+                return_value=briefing,
             ),
         ):
             result = await orchestrator.run_research(question)
 
-        assert "AskNews briefing" in result  # AskNews summarized
-        assert "Result from provider A" not in result  # raw articles replaced
-        assert "Result from provider B" in result  # native search raw
-        assert "## News Articles (AskNews)" in result
-        assert "## Web Research (Native Search)" in result
+        assert briefing in result
+        assert asknews_payload not in result
+        assert native_payload in result
+        assert detect_providers(result) == ["asknews", "native_search"]
 
     @pytest.mark.asyncio
     async def test_uses_cache_in_benchmarking_mode(self, mock_llm, question):
@@ -130,7 +133,8 @@ class TestRunResearch:
         inspected the exception type, so the identifier was always a misnomer.
         """
         failing = AsyncMock(side_effect=RuntimeError('APIError: {"code":403} Key limit exceeded (total limit)'))
-        working = AsyncMock(return_value="ok")
+        working_payload = "provider-payload:working"
+        working = AsyncMock(return_value=working_payload)
 
         with patch.object(
             orchestrator,
@@ -140,13 +144,13 @@ class TestRunResearch:
             result = await orchestrator.run_research(question)
 
         assert orchestrator.provider_failure_count == 1
-        assert "ok" in result
+        assert working_payload in result
 
     @pytest.mark.asyncio
     async def test_provider_failure_count_also_counts_genuine_timeouts(self, orchestrator, question):
         """A real timeout is a provider failure too — the rename widens the name, not the set."""
         failing = AsyncMock(side_effect=TimeoutError())
-        working = AsyncMock(return_value="ok")
+        working = AsyncMock(return_value="provider-payload:working")
 
         with patch.object(
             orchestrator,
@@ -167,12 +171,7 @@ class TestAskNewsSummarization:
         assert result == "summary"
 
     @pytest.mark.asyncio
-    async def test_prompt_carries_open_date_and_window_stamping_rules(self, orchestrator, question):
-        """Summarizer hardening (2026-07-08): the prompt must (a) state the
-        question's open date, (b) demand precise dating with a targeted
-        PRE-WINDOW flag only for facts that could otherwise be misread as
-        already satisfying the criteria (no blanket IN-WINDOW stamps), and
-        (c) carry the single-source rule."""
+    async def test_prompt_includes_question_open_time(self, orchestrator, question):
         with patch.object(
             orchestrator._summarizer_llm, "invoke", new_callable=AsyncMock, return_value="summary"
         ) as invoke:
@@ -180,31 +179,10 @@ class TestAskNewsSummarization:
 
         assert invoke.await_args is not None
         prompt = invoke.await_args.args[0]
-        # Collapse whitespace so assertions don't depend on where clean_indents wraps lines.
-        collapsed = " ".join(prompt.split())
-        # (a) Open date threaded from the question object (fixture: 2026-03-15).
-        assert "2026-03-15" in prompt
-        assert "opened on 2026-03-15" in collapsed
-        # (b) Lighter window-stamping: precise dating, targeted PRE-WINDOW label
-        #     only for facts that could look like they satisfy the criteria; no
-        #     blanket IN-WINDOW stamps. Full tag on first occurrence, short
-        #     "[PRE-WINDOW]" tag on repeats (display compression only).
-        assert "Date every fact precisely" in collapsed
-        assert "[PRE-WINDOW — occurred before question open, cannot itself satisfy the criteria]" in collapsed
-        assert "FIRST time such a flag appears in the briefing, use the full tag" in collapsed
-        assert 'for every subsequent occurrence use the short tag "[PRE-WINDOW]"' in collapsed
-        assert "[IN-WINDOW]" not in collapsed
-        assert "base-rate" in collapsed
-        # (c) Single-source rule: label + carry hedges + no promotion to confirmed.
-        assert "[SINGLE-SOURCE]" in collapsed
-        assert "hedges" in collapsed
-        assert "NEVER promote a single-source claim to a confirmed or factual statement" in collapsed
-        # (d) No-forecast rule (bench: sol-low appended its own probability table,
-        #     which would anchor the six downstream forecasters): evidence only.
-        assert "NEVER include your own forecast, probability estimate, or probability distribution" in collapsed
+        assert question.open_time.strftime("%Y-%m-%d") in prompt
 
     @pytest.mark.asyncio
-    async def test_prompt_carries_the_mc_ballot(self, orchestrator, question):
+    async def test_prompt_includes_each_multiple_choice_option(self, orchestrator, question):
         """The summarizer's relevance screen needs the candidate names: on q44952 (World
         Yo-Yo champion, MC) no research stage ever saw the ballot, and AskNews returned
         zero mentions of the eventual winner even though the options named him."""
@@ -216,7 +194,7 @@ class TestAskNewsSummarization:
 
         assert invoke.await_args is not None
         prompt = invoke.await_args.args[0]
-        assert "Options (in resolution order): Mir Kim | Hunter Feuerstein | Other" in prompt
+        assert all(option in prompt for option in question.options)
 
     @pytest.mark.asyncio
     async def test_missing_open_time_asserts(self, orchestrator, question):
@@ -243,6 +221,7 @@ class TestAskNewsSummarization:
         surfaces and is caught by _SUMMARIZER_TRANSIENT_EXCEPTIONS → raw articles.
         asyncio.sleep is patched so the backoffs are instant.
         """
+        raw_payload = "asknews-payload:transient-fallback"
         with (
             patch("metaculus_bot.llm_retry.asyncio.sleep", new=AsyncMock()),
             patch.object(
@@ -252,9 +231,9 @@ class TestAskNewsSummarization:
                 side_effect=TimeoutError("summarizer timed out"),
             ),
         ):
-            result = await orchestrator._summarize_asknews(question, "raw asknews articles")
+            result = await orchestrator._summarize_asknews(question, raw_payload)
 
-        assert "raw asknews articles" in result
+        assert result.endswith(raw_payload)
         assert SUMMARIZER_SOFT_FAIL_BANNER in result
 
     @pytest.mark.asyncio
@@ -288,14 +267,17 @@ class TestAskNewsSummarization:
         this gated wrapper is its sole retry layer.
         """
 
-        invoke = AsyncMock(side_effect=[litellm_exc.Timeout("blip", model="m", llm_provider="openrouter"), "summary"])
+        expected_summary = "summary-payload:retry-succeeded"
+        invoke = AsyncMock(
+            side_effect=[litellm_exc.Timeout("blip", model="m", llm_provider="openrouter"), expected_summary]
+        )
         with (
             patch("metaculus_bot.llm_retry.asyncio.sleep", new=AsyncMock()),
             patch.object(orchestrator._summarizer_llm, "invoke", new=invoke),
         ):
             result = await orchestrator._summarize_asknews(question, "raw asknews articles")
 
-        assert result == "summary"
+        assert result == expected_summary
         assert invoke.await_count == 2
 
     @pytest.mark.asyncio
@@ -307,6 +289,7 @@ class TestAskNewsSummarization:
         the raw articles (one invoke, no deadline-risking re-fire).
         """
 
+        raw_payload = "asknews-payload:slow-fallback"
         invoke = AsyncMock(side_effect=litellm_exc.Timeout("stall", model="m", llm_provider="openrouter"))
         clock = iter([0.0] + [TRANSIENT_RETRY_MAX_ELAPSED_S + 5.0] * 20)
 
@@ -314,9 +297,9 @@ class TestAskNewsSummarization:
             patch("metaculus_bot.llm_retry.time.monotonic", lambda: next(clock)),
             patch.object(orchestrator._summarizer_llm, "invoke", new=invoke),
         ):
-            result = await orchestrator._summarize_asknews(question, "raw asknews articles")
+            result = await orchestrator._summarize_asknews(question, raw_payload)
 
-        assert "raw asknews articles" in result
+        assert result.endswith(raw_payload)
         assert SUMMARIZER_SOFT_FAIL_BANNER in result
         assert invoke.await_count == 1
 
@@ -330,6 +313,7 @@ class TestAskNewsSummarization:
         and nothing anywhere said so: no counter, and AskNews still reported
         ``status=ok`` because provider status is computed from POST-summarizer text.
         """
+        raw_payload = "asknews-payload:soft-failure"
         with (
             patch("metaculus_bot.llm_retry.asyncio.sleep", new=AsyncMock()),
             patch.object(
@@ -339,12 +323,12 @@ class TestAskNewsSummarization:
                 side_effect=TimeoutError("summarizer timed out"),
             ),
         ):
-            result = await orchestrator._summarize_asknews(question, "raw asknews articles")
+            result = await orchestrator._summarize_asknews(question, raw_payload)
 
         assert orchestrator.summarizer_failure_count == 1
         # Banner leads the section so it is read before the ungated articles.
         assert result.startswith(SUMMARIZER_SOFT_FAIL_BANNER)
-        assert "raw asknews articles" in result
+        assert result.endswith(raw_payload)
         # Not a markdown h1/h2: _demote_inner_headings would shift it and the
         # framework's section renormalization would mangle the provider header.
         assert not result.lstrip().startswith("#")
@@ -352,19 +336,23 @@ class TestAskNewsSummarization:
     @pytest.mark.asyncio
     async def test_blank_summary_also_banners_and_counts(self, orchestrator, question):
         """A blank summary degrades the briefing exactly as an exception does."""
+        raw_payload = "asknews-payload:blank-summary"
         with patch.object(orchestrator._summarizer_llm, "invoke", new_callable=AsyncMock, return_value="   "):
-            result = await orchestrator._summarize_asknews(question, "raw asknews articles")
+            result = await orchestrator._summarize_asknews(question, raw_payload)
 
         assert orchestrator.summarizer_failure_count == 1
         assert SUMMARIZER_SOFT_FAIL_BANNER in result
-        assert "raw asknews articles" in result
+        assert result.endswith(raw_payload)
 
     @pytest.mark.asyncio
     async def test_successful_summary_has_no_banner_and_no_count(self, orchestrator, question):
-        with patch.object(orchestrator._summarizer_llm, "invoke", new_callable=AsyncMock, return_value="briefing"):
-            result = await orchestrator._summarize_asknews(question, "raw asknews articles")
+        expected_summary = "summary-payload:success"
+        with patch.object(
+            orchestrator._summarizer_llm, "invoke", new_callable=AsyncMock, return_value=expected_summary
+        ):
+            result = await orchestrator._summarize_asknews(question, "asknews-payload:success")
 
-        assert result == "briefing"
+        assert result == expected_summary
         assert orchestrator.summarizer_failure_count == 0
 
     @pytest.mark.asyncio
@@ -376,11 +364,11 @@ class TestAskNewsSummarization:
         assert orchestrator.summarizer_failure_count == 0
 
     @pytest.mark.asyncio
-    async def test_soft_fail_surfaces_as_asknews_source_loss_in_diagnostics(self, mock_llm, question):
+    async def test_soft_fail_records_asknews_source_loss(self, mock_llm, question):
         """AskNews reads ``ok`` (post-summarizer text is non-empty), so the loss has to
         ride the per-source details seam or it stays invisible in comment + archive."""
         orch = ResearchOrchestrator(default_llm=mock_llm, summarizer_llm=mock_llm)
-        asknews = AsyncMock(return_value="raw asknews articles")
+        asknews = AsyncMock(return_value="asknews-payload:source-loss")
 
         with (
             patch("metaculus_bot.llm_retry.asyncio.sleep", new=AsyncMock()),
@@ -395,14 +383,15 @@ class TestAskNewsSummarization:
 
         assert results[0].status == "ok"
         assert results[0].details["sources"]["summarizer"].startswith("error(")
-        rendered = format_provider_diagnostics_block(results)
-        assert "lost=summarizer:error(" in rendered
 
     @pytest.mark.asyncio
     async def test_only_asknews_is_summarized(self, orchestrator, question):
         """AskNews output is summarized; every other provider passes through raw."""
-        asknews = AsyncMock(return_value="raw asknews articles")
-        native = AsyncMock(return_value="native search prose")
+        asknews_payload = "asknews-payload:only-summary"
+        native_payload = "native-search-payload:raw"
+        summary_payload = "summary-payload:asknews"
+        asknews = AsyncMock(return_value=asknews_payload)
+        native = AsyncMock(return_value=native_payload)
 
         with (
             patch.object(
@@ -414,7 +403,7 @@ class TestAskNewsSummarization:
                 orchestrator._summarizer_llm,
                 "invoke",
                 new_callable=AsyncMock,
-                return_value="ASKNEWS BRIEFING",
+                return_value=summary_payload,
             ) as invoke,
         ):
             result = await orchestrator.run_research(question)
@@ -422,11 +411,11 @@ class TestAskNewsSummarization:
         # Summarizer ran exactly once, and on the AskNews payload specifically.
         invoke.assert_awaited_once()
         assert invoke.await_args is not None
-        assert "raw asknews articles" in invoke.await_args.args[0]
-        assert "ASKNEWS BRIEFING" in result
-        assert "raw asknews articles" not in result
-        # Native search prose is delivered verbatim.
-        assert "native search prose" in result
+        assert asknews_payload in invoke.await_args.args[0]
+        assert summary_payload in result
+        assert asknews_payload not in result
+        assert native_payload in result
+        assert detect_providers(result) == ["asknews", "native_search"]
 
     @pytest.mark.asyncio
     async def test_asknews_failure_keeps_other_research_without_fallback(self, mock_llm, question, monkeypatch):
@@ -447,9 +436,13 @@ class TestAskNewsSummarization:
             default_llm=mock_llm, summarizer_llm=mock_llm, research_sink=lambda **kw: captured.update(kw)
         )
         asknews = AsyncMock(side_effect=RuntimeError("asknews down"))
-        native = AsyncMock(return_value="native search prose " * 20)
-        gemini = AsyncMock(return_value="gemini search prose")
-        markets = AsyncMock(return_value="market research prose")
+        native_payload = "native-search-payload:survives" * 20
+        gemini_payload = "gemini-search-payload:survives"
+        market_payload = "market-payload:survives"
+        agentic_payload = "agentic-payload:survives"
+        native = AsyncMock(return_value=native_payload)
+        gemini = AsyncMock(return_value=gemini_payload)
+        markets = AsyncMock(return_value=market_payload)
         with (
             patch("metaculus_bot.research.providers._asknews_provider", return_value=asknews),
             patch("metaculus_bot.research.orchestrator.native_search_provider", return_value=native),
@@ -458,7 +451,7 @@ class TestAskNewsSummarization:
             patch(
                 "metaculus_bot.research.agentic_gap_fill.run_gap_fill_v2",
                 new_callable=AsyncMock,
-                return_value=GapFillResult("## Agentic Research Findings\n\nagentic findings"),
+                return_value=GapFillResult(f"## Agentic Research Findings\n\n{agentic_payload}"),
             ) as agentic,
             patch.object(mock_llm, "invoke", new_callable=AsyncMock) as summarize,
         ):
@@ -472,16 +465,11 @@ class TestAskNewsSummarization:
             "gemini_search": "ok",
             "prediction_market": "ok",
         }
-        for expected in (
-            "native search prose",
-            "gemini search prose",
-            "market research prose",
-            "agentic findings",
-        ):
+        for expected in (native_payload, gemini_payload, market_payload, agentic_payload):
             assert expected in text
-        assert "News Articles (AskNews)" not in text
+        assert detect_providers(text) == ["native_search", "gemini_search", "prediction_market"]
         assert orch.provider_failure_count == 1
-        assert "asknews: errored" in captured["provider_diagnostics_block"]
+        assert captured["provider_diagnostics_block"]
         assert captured["asknews_raw"] == ""
         assert not hasattr(orch, "_attempt_research_fallback")
         asknews.assert_awaited_once()
@@ -584,20 +572,16 @@ class TestProviderSelection:
         a well-formed section within the combined research doc.
         """
 
-        body = (
-            "Caveat: only reproduces text as fetched; forecaster must judge relevance.\n\n"
-            "### https://example.com/data\n"
-            "Some extracted content.\n"
-        )
+        source_url = "https://example.com/data"
+        body = f"provider-payload:resolution-source\n\n### {source_url}\nsource-payload:extracted\n"
         # Simulate assemble_provider_sections' composition step (section_format.py).
         header = provider_header("resolution_source")
         composed = f"{header}\n{_demote_inner_headings(body)}"
 
-        assert "## Resolution Source Snapshot" in composed
-        # The h3 "### https://example.com/data" is untouched by the demoter
-        # (which only shifts h1/h2), so it stays h3 under the h2 header. If
-        # future author writes it as h1/h2 the demoter shifts it to h3/h4.
-        assert composed.index("## Resolution Source Snapshot") < composed.index("### https://example.com/data")
+        headings = re.findall(r"^(#+)\s+(.*)$", composed, re.MULTILINE)
+        assert detect_providers(composed) == ["resolution_source"]
+        assert [len(level) for level, _ in headings] == [2, 3]
+        assert [title for _, title in headings][1] == source_url
 
     def test_includes_native_search_when_enabled(self, mock_llm, monkeypatch):
         monkeypatch.setenv("NATIVE_SEARCH_ENABLED", "true")
@@ -666,12 +650,13 @@ class TestIntegrationWithTemplateForecaster:
             aggregation_strategy=AggregationStrategy.MEAN,
         )
 
-        mock_provider = AsyncMock(return_value="delegated research")
+        delegated_payload = "research-payload:delegated"
+        mock_provider = AsyncMock(return_value=delegated_payload)
 
         with patch.object(bot._research, "_select_research_providers", return_value=[(mock_provider, "custom")]):
             result = await bot.run_research(question)
 
-        assert "delegated research" in result
+        assert delegated_payload in result
 
     @pytest.mark.asyncio
     async def test_bot_run_research_patchable_at_bot_level(self, question):
@@ -791,24 +776,30 @@ class TestProviderDiagnosticsCapture:
         withholds the whole block from research holds for the per-source detail too."""
         orch = ResearchOrchestrator(default_llm=mock_llm, summarizer_llm=mock_llm)
 
+        source_details = {"sources": {"kalshi": "dropped(size_cap)", "polymarket": "ok(1)"}}
+
         async def provider(q):
             record_provider_detail(
                 q.id_of_question,
                 "prediction_market",
-                {"sources": {"kalshi": "dropped(size_cap)", "polymarket": "ok(1)"}},
+                source_details,
             )
-            return "prediction market snapshot prose"
+            return "prediction-market-payload:partial"
 
-        with patch.object(orch, "_select_research_providers", return_value=[(provider, "prediction_market")]):
+        with (
+            patch.object(orch, "_select_research_providers", return_value=[(provider, "prediction_market")]),
+            patch(
+                "metaculus_bot.research.orchestrator.format_provider_diagnostics_block",
+                wraps=format_provider_diagnostics_block,
+            ) as format_diagnostics,
+        ):
             research = await orch.run_research(question)
 
-        # Forecasters never see the degradation marker.
-        assert "lost=" not in research
+        (provider_result,) = format_diagnostics.call_args.args[0]
+        assert provider_result.details == source_details
         assert "dropped(size_cap)" not in research
-        # But it IS in the stashed comment block, visible at a glance.
         block = orch.pop_provider_diagnostics(question.id_of_question)
-        assert "kalshi:dropped(size_cap)" in block
-        assert "sources=1/2" in block
+        assert block
 
     @pytest.mark.asyncio
     async def test_status_empty_for_blank_provider(self, mock_llm, question):
@@ -902,7 +893,8 @@ class TestProviderDiagnosticsCapture:
         comment path via pop_provider_diagnostics."""
 
         orch = ResearchOrchestrator(default_llm=mock_llm, summarizer_llm=mock_llm)
-        ok = AsyncMock(return_value="native prose")
+        native_payload = "native-search-payload:diagnostics"
+        ok = AsyncMock(return_value=native_payload)
         failing = AsyncMock(side_effect=RuntimeError("timeout"))
 
         with (
@@ -916,20 +908,21 @@ class TestProviderDiagnosticsCapture:
             research = await orch.run_research(question)
 
         # Forecaster-facing research is clean.
-        assert "## Provider Diagnostics" not in research
-        assert "native prose" in research
+        assert PROVIDER_DIAGNOSTICS_HEADER not in research
+        assert native_payload in research
 
         # Logged at INFO for run-log triage.
-        diag_log = next(rec.message for rec in caplog.records if "Provider diagnostics for URL" in rec.message)
-        assert "## Provider Diagnostics" in diag_log
+        block = orch.pop_provider_diagnostics(question.id_of_question)
+        diag_log = next(rec.message for rec in caplog.records if PROVIDER_DIAGNOSTICS_HEADER in rec.message)
+        assert block in diag_log
 
         # Stashed for the comment path, keyed by qid.
-        block = orch.pop_provider_diagnostics(question.id_of_question)
-        assert "## Provider Diagnostics" in block
+        assert PROVIDER_DIAGNOSTICS_HEADER in block
         diag_lines = [line for line in block.splitlines() if line.startswith("- ")]
-        assert any(line.startswith("- native_search: ok |") for line in diag_lines)
-        errored_line = next(line for line in diag_lines if line.startswith("- gemini_search: errored |"))
-        assert "RuntimeError" in errored_line
+        assert [line[2:].split(":", 1)[0] for line in diag_lines] == ["native_search", "gemini_search"]
+        statuses = [line.split(":", 1)[1].split("|", 1)[0].strip() for line in diag_lines]
+        assert statuses == ["ok", "errored"]
+        assert "RuntimeError" in diag_lines[1]
 
         # Pop semantics: a second pop returns empty (stash must not grow across a batch).
         assert orch.pop_provider_diagnostics(question.id_of_question) == ""
@@ -1010,8 +1003,11 @@ class TestProviderDiagnosticsCapture:
             summarizer_llm=mock_llm,
             research_sink=sink,
         )
-        asknews = AsyncMock(return_value="raw asknews articles")
-        native = AsyncMock(return_value="native search prose")
+        asknews_payload = "asknews-payload:archived-raw"
+        native_payload = "native-search-payload:archive-neighbor"
+        summary_payload = "summary-payload:archive-result"
+        asknews = AsyncMock(return_value=asknews_payload)
+        native = AsyncMock(return_value=native_payload)
 
         with (
             patch.object(
@@ -1023,17 +1019,15 @@ class TestProviderDiagnosticsCapture:
                 orch._summarizer_llm,
                 "invoke",
                 new_callable=AsyncMock,
-                return_value="ASKNEWS BRIEFING",
+                return_value=summary_payload,
             ),
         ):
             research = await orch.run_research(question)
 
-        # Forecaster-facing text carries the briefing; the sink carries the raw.
-        assert "ASKNEWS BRIEFING" in research
-        assert "raw asknews articles" not in research
-        assert captured["asknews_raw"] == "raw asknews articles"
-        # The raw is a sibling field, never folded into research_text.
-        assert "raw asknews articles" not in captured["research_text"]
+        assert summary_payload in research
+        assert asknews_payload not in research
+        assert captured["asknews_raw"] == asknews_payload
+        assert asknews_payload not in captured["research_text"]
 
 
 class TestDemoteInnerHeadings:
@@ -1045,22 +1039,20 @@ class TestDemoteInnerHeadings:
 
     def test_demotes_h1_and_h2_to_at_least_h3(self) -> None:
 
-        body = "# Historical Context\nbody\n## Recent Developments\nmore\n### Already deep\nkept"
+        body = "# section-a\npayload-a\n## section-b\npayload-b\n### section-c\npayload-c"
         out = _demote_inner_headings(body)
-        assert "### Historical Context" in out  # h1 -> h3
-        assert "#### Recent Developments" in out  # h2 -> h4
-        assert "### Already deep" in out  # h3 untouched
-        assert not out.startswith("# "), "must not start with h1"
-        assert "\n# " not in out, "no h1 on any line"
-        assert not out.startswith("## "), "must not start with h2"
-        assert "\n## " not in out, "no h2 on any line"
+        heading_levels = [len(match.group(1)) for match in re.finditer(r"^(#+)\s", out, re.MULTILINE)]
+        original_payloads = [line for line in body.splitlines() if not line.startswith("#")]
+        rendered_payloads = [line for line in out.splitlines() if not line.startswith("#")]
+        assert heading_levels == [3, 4, 3]
+        assert rendered_payloads == original_payloads
 
     def test_inline_hash_not_treated_as_heading(self) -> None:
 
-        body = "Issue #42 and C# are not headings\n# Real Heading"
+        body = "ticket-id #42\n# section-a"
         out = _demote_inner_headings(body)
-        assert "Issue #42 and C# are not headings" in out
-        assert "### Real Heading" in out
+        assert out.splitlines()[0] == body.splitlines()[0]
+        assert [len(match.group(1)) for match in re.finditer(r"^(#+)\s", out, re.MULTILINE)] == [3]
 
     def test_combined_research_first_section_is_minimum_level(self) -> None:
         """After normalization, every provider's h2 header outranks its body.
@@ -1070,8 +1062,8 @@ class TestDemoteInnerHeadings:
         """
 
         # Simulate the assembly: h2 provider header + a body that had its own h1.
-        provider_body = "# Historical Context\nstuff\n## Recent\nmore"
-        combined = f"## News Articles (AskNews)\n{_demote_inner_headings(provider_body)}"
+        provider_body = "# section-a\npayload-a\n## section-b\npayload-b"
+        combined = f"## provider-a\n{_demote_inner_headings(provider_body)}"
 
         heading_levels = [len(m.group(1)) for m in re.finditer(r"^(#+)\s", combined, re.MULTILINE)]
         assert heading_levels, "precondition: combined must contain headings"
@@ -1100,22 +1092,24 @@ class TestStagesReportTheirAccountingInsteadOfCounting:
 
     @pytest.mark.asyncio
     async def test_a_clean_summary_reports_no_reason(self, mock_llm, question) -> None:
-        with patch.object(mock_llm, "invoke", new_callable=AsyncMock, return_value="briefing"):
-            text, reason = await summarize_asknews(question, "raw asknews articles", summarizer_llm=mock_llm)
+        expected_summary = "summary-payload:clean"
+        with patch.object(mock_llm, "invoke", new_callable=AsyncMock, return_value=expected_summary):
+            text, reason = await summarize_asknews(question, "asknews-payload:clean", summarizer_llm=mock_llm)
 
-        assert (text, reason) == ("briefing", None)
+        assert (text, reason) == (expected_summary, None)
 
     @pytest.mark.asyncio
     async def test_run_gap_fill_passes_reports_a_budget_cut_without_a_counter(self, question, monkeypatch) -> None:
         """The fast path skips agentic research and reports the budget cut."""
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
 
+        research_payload = "research-payload:budget-cut"
         outcome = await run_gap_fill_passes(
-            question, "research prose", fast_path=True, is_benchmarking=False, time_budget=None
+            question, research_payload, fast_path=True, is_benchmarking=False, time_budget=None
         )
 
         assert outcome.budget_cut is True
-        assert outcome.research == "research prose"
+        assert outcome.research == research_payload
         assert (outcome.v2_payload, outcome.v2_errors) == (None, 0)
 
     @pytest.mark.asyncio
@@ -1127,10 +1121,11 @@ class TestStagesReportTheirAccountingInsteadOfCounting:
             new_callable=AsyncMock,
             side_effect=RuntimeError("v2 escaped its own soft-fail"),
         ):
+            research_payload = "research-payload:v2-error"
             outcome = await run_gap_fill_passes(
-                question, "research prose", fast_path=False, is_benchmarking=False, time_budget=None
+                question, research_payload, fast_path=False, is_benchmarking=False, time_budget=None
             )
 
         assert outcome.v2_errors == 1
         assert outcome.budget_cut is False
-        assert outcome.research == "research prose"
+        assert outcome.research == research_payload

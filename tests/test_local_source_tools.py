@@ -356,8 +356,9 @@ def test_public_source_tool_schemas_advertise_exact_selectors() -> None:
     assert set(by_name["read_document"]["properties"]) == {"url", "ask", "member", "sheet"}
     assert by_name["fetch"]["required"] == ["url"]
     assert by_name["read_document"]["required"] == ["url", "ask"]
-    assert by_name["view_image"]["required"] == ["url"]
-    assert by_name["view_image"]["properties"]["crop"]["minItems"] == 4
+    image_schema = by_name["view_image"]["properties"]["images"]["items"]
+    assert by_name["view_image"]["required"] == ["images"]
+    assert image_schema["required"] == ["url"]
 
 
 def test_formatter_caps_large_link_metadata_even_when_body_is_empty() -> None:

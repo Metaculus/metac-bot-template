@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import Any, Literal
 
 import pytest
 
+from metaculus_bot.research.agentic import loop
 from metaculus_bot.research.agentic.loop import (
     _actions_cite_fetch,
     _harvest_verification_tiers,
@@ -13,7 +15,7 @@ from metaculus_bot.research.agentic.loop import (
     _parse_dry_run_forecast,
     run_agentic_loop,
 )
-from metaculus_bot.research.agentic.types import EvidencePassage, ToolOutcome
+from metaculus_bot.research.agentic.types import EvidencePassage, Finding, ToolOutcome
 from scripts.telemetry.markers import parse_log_text
 from tests.agentic_fakes import FakeLlm
 from tests.agentic_fakes import gap_accounting as _accounting
@@ -23,6 +25,19 @@ from tests.agentic_fakes import response as _response
 from tests.agentic_fakes import tool_call as _tool_call
 from tests.agentic_fakes import tool_messages as _tool_messages
 from tests.agentic_fakes import tool_spec as _tool_spec
+
+
+@pytest.fixture
+def rendered_findings(monkeypatch: pytest.MonkeyPatch) -> list[Finding]:
+    findings: list[Finding] = []
+    render = loop.render_findings
+
+    def capture(records: list[Finding], pending_leads: list[str]) -> str:
+        findings.extend(records)
+        return render(records, pending_leads)
+
+    monkeypatch.setattr(loop, "render_findings", capture)
+    return findings
 
 
 class FakeClock:
@@ -121,17 +136,16 @@ async def test_happy_path_records_findings_and_emits_telemetry(caplog: pytest.Lo
         ]
     )
 
+    config = _config()
     result = await run_agentic_loop(
         "system",
         "user",
         [_tool_spec("fetch", fetch)],
-        _config(),
+        config,
         llm_call=fake_llm,
     )
 
-    assert "## Agentic Research Findings" in result.findings_markdown
-    assert "The report was published on July 1." in result.findings_markdown
-    assert result.telemetry.model == "openai/gpt-5.6-luna"
+    assert result.telemetry.model == config.model
     assert result.telemetry.steps == 4
     assert result.telemetry.tool_calls == 4
     assert result.telemetry.per_tool_counts == {
@@ -151,7 +165,7 @@ async def test_happy_path_records_findings_and_emits_telemetry(caplog: pytest.Lo
     assert len(marker_lines) == 1
     # Plan-§6 marker shape: model + per-surface counters, grep-able in run_logs.
     marker = marker_lines[0]
-    assert "model=openai/gpt-5.6-luna" in marker
+    assert f"model={config.model}" in marker
     assert "searches=0" in marker
     assert "fetches=1" in marker
     assert "rendered=1" in marker
@@ -238,10 +252,9 @@ async def test_duplicate_tool_calls_counted_and_warned(caplog: pytest.LogCapture
     # tool_messages[0] is the set_research_plan result; the two searches follow.
     tool_messages = _tool_messages(result)
     first, second = tool_messages[1], tool_messages[2]
-    assert "already made earlier in this run" not in first["content"]
-    assert "already made earlier in this run" in second["content"]
-    # The duplicate still executed — counter + warning only, no enforcement.
-    assert "done" in second["content"]
+    first_lines = {line for line in first["content"].splitlines() if not line.startswith("[budget:")}
+    second_lines = {line for line in second["content"].splitlines() if not line.startswith("[budget:")}
+    assert first_lines < second_lines
     marker = next(record.getMessage() for record in caplog.records if "GAP_FILL_V2:" in record.getMessage())
     assert "dup_tool_calls=1" in marker
 
@@ -287,9 +300,9 @@ async def test_throttled_fetch_retry_is_not_flagged_a_duplicate() -> None:
     # tool_messages[0] is the set_research_plan result; the two fetches follow.
     tool_messages = _tool_messages(result)
     first, second = tool_messages[1], tool_messages[2]
-    assert "already made earlier in this run" not in first["content"]
-    assert "already made earlier in this run" not in second["content"]
-    assert "Rate limited" in second["content"]
+    first_lines = {line for line in first["content"].splitlines() if not line.startswith("[budget:")}
+    second_lines = {line for line in second["content"].splitlines() if not line.startswith("[budget:")}
+    assert first_lines == second_lines
     assert result.telemetry.dup_tool_calls == 0
     # The retry is still a real call against the budget — eviction is advisory
     # bookkeeping only, so max_tool_calls keeps capping a throttle spin.
@@ -382,7 +395,7 @@ async def test_parallel_tool_calls_execute_concurrently_and_append_budget_line()
     assert budget_lines[0].startswith("[budget: ")
     # plan (1) + alpha/beta/gamma (3) = 4 tool calls used. The default plan's gap
     # id trails as the W1 work-list suffix.
-    assert "4/14 tool calls used" in budget_lines[0]
+    assert ("4", "14") in re.findall(r"(\d+)/(\d+)", budget_lines[0])
 
 
 @pytest.mark.asyncio
@@ -413,13 +426,18 @@ async def test_budget_threshold_switches_to_conclude_mode_and_keeps_tools() -> N
     # The plan turn (tool message [0]) runs at full budget; the search (message
     # [1]) advances the clock to 5s remaining, tipping into must-conclude mode.
     # The default plan's gap id trails as the W1 work-list suffix.
-    assert "[budget: 5s remaining — you must conclude now plan_gaps=[g1]]" in _tool_messages(result)[1]["content"]
+    budget_before, budget_after = (
+        next(line for line in message["content"].splitlines() if line.startswith("[budget:"))
+        for message in _tool_messages(result)[:2]
+    )
+    assert budget_before != budget_after
+    assert clock.value == 1095.0
     # The concluding turn keeps the same tool list.
     assert fake_llm.calls[2]["tools"] == fake_llm.calls[0]["tools"]
 
 
 @pytest.mark.asyncio
-async def test_deadline_mid_tool_still_returns_banked_findings() -> None:
+async def test_deadline_mid_tool_still_returns_banked_findings(rendered_findings: list[Finding]) -> None:
     async def source_tool(**_: Any) -> ToolOutcome:
         return ToolOutcome(
             content_markdown="The statute text was delivered.",
@@ -471,7 +489,8 @@ async def test_deadline_mid_tool_still_returns_banked_findings() -> None:
         llm_call=fake_llm,
     )
 
-    assert "The statute took effect in 2025." in result.findings_markdown
+    assert len(rendered_findings) == 1
+    assert rendered_findings[0].evidence_refs == ["ev_1"]
     assert result.telemetry.deadline_hit is True
 
 
@@ -503,7 +522,7 @@ async def test_tool_timeout_is_reported_and_loop_continues() -> None:
 
 
 @pytest.mark.asyncio
-async def test_record_findings_rejects_lint_and_banks_clean_findings() -> None:
+async def test_record_findings_rejects_lint_and_banks_clean_findings(rendered_findings: list[Finding]) -> None:
     async def fetch(**_: Any) -> ToolOutcome:
         return ToolOutcome(
             content_markdown="Minutes were published on Tuesday.",
@@ -549,14 +568,13 @@ async def test_record_findings_rejects_lint_and_banks_clean_findings() -> None:
         llm_call=fake_llm,
     )
 
-    assert "The board published the minutes." in result.findings_markdown
-    assert "This likely resolves soon." not in result.findings_markdown
+    assert len(rendered_findings) == 1
+    assert rendered_findings[0].topic == "minutes"
     assert result.telemetry.lint_rejections == 1
-    assert "findings[0] rejected" in _tool_messages(result)[2]["content"]
 
 
 @pytest.mark.asyncio
-async def test_derivation_banned_phrase_is_not_a_lint_rejection() -> None:
+async def test_derivation_banned_phrase_is_not_a_lint_rejection(rendered_findings: list[Finding]) -> None:
     """W3: a banned-register phrase confined to the ``derivation`` field is the
     arithmetic-synthesis carve-out — it clears the lint, banks, and does NOT bump
     lint_rejections. The same phrase in ``claim`` would still be rejected."""
@@ -614,8 +632,8 @@ async def test_derivation_banned_phrase_is_not_a_lint_rejection() -> None:
     )
 
     assert result.telemetry.lint_rejections == 0
-    assert "Per-year oldest-human bound reconstructed from the quoted record." in result.findings_markdown
-    assert "Derived analysis (arithmetic from quoted sources)" in result.findings_markdown
+    assert len(rendered_findings) == 1
+    assert rendered_findings[0].derivation is not None
 
 
 _FINDING_UN = {
@@ -633,7 +651,7 @@ _FINDING_NASA = {
 
 
 @pytest.mark.asyncio
-async def test_findings_recorded_then_relisted_in_conclude_are_not_duplicated() -> None:
+async def test_findings_recorded_then_relisted_in_conclude_are_not_duplicated(rendered_findings: list[Finding]) -> None:
     """Regression (Q578): a driver that banks findings with record_findings and
     then re-lists the SAME findings in conclude's final_findings must not double
     them (observed: 8 findings rendered 16 times). Banking is idempotent by
@@ -676,17 +694,12 @@ async def test_findings_recorded_then_relisted_in_conclude_are_not_duplicated() 
         llm_call=fake_llm,
     )
 
-    md = result.findings_markdown
-    assert md.count("The UN projects a population peak") == 1
-    assert md.count("NASA reports no known") == 1
     assert result.telemetry.findings_count == 2
-    conclude_message = _tool_messages(result)[-1]
-    assert "Skipped 2 final finding(s) already recorded earlier in this run." in conclude_message["content"]
-    assert "Concluded with 0 final finding(s)" in conclude_message["content"]
+    assert [finding.evidence_refs for finding in rendered_findings] == [["ev_1"], ["ev_2"]]
 
 
 @pytest.mark.asyncio
-async def test_findings_sharing_source_but_distinct_claim_are_both_kept() -> None:
+async def test_findings_sharing_source_but_distinct_claim_are_both_kept(rendered_findings: list[Finding]) -> None:
     """Dedup must key on the WHOLE finding, not just source_url: two findings
     from the same page with different claims/topics are genuinely distinct and
     must both survive (the Q578 log had exactly this shape for the NASA page)."""
@@ -729,7 +742,7 @@ async def test_findings_sharing_source_but_distinct_claim_are_both_kept() -> Non
     )
 
     assert result.telemetry.findings_count == 2
-    assert "NEO Surveyor" in result.findings_markdown
+    assert len({finding.claim for finding in rendered_findings}) == 2
 
 
 @pytest.mark.asyncio
@@ -829,10 +842,9 @@ class TestStepCapForcesConclusion:
             next(line for line in message["content"].splitlines() if line.startswith("[budget: "))
             for message in _tool_messages(result)
         ]
-        assert "1/4 turns used" in budget_lines[0]
-        assert "2/4 turns used" in budget_lines[1]
-        # After turn 3 only one turn is left, so the line must say so before the driver spends it.
-        assert "you must conclude now" in budget_lines[2]
+        assert ("1", "4") in re.findall(r"(\d+)/(\d+)", budget_lines[0])
+        assert ("2", "4") in re.findall(r"(\d+)/(\d+)", budget_lines[1])
+        assert budget_lines[2] != budget_lines[1]
 
     async def test_step_forced_conclusion_bypasses_the_conclude_gate(self) -> None:
         """The forced final turn is a budget-exhaustion conclusion, which the W2 gate must never block."""
@@ -859,7 +871,9 @@ _CLEAN_FINDING = {
 
 
 @pytest.mark.asyncio
-async def test_external_tool_bind_error_extra_key_becomes_error_and_loop_continues() -> None:
+async def test_external_tool_bind_error_extra_key_becomes_error_and_loop_continues(
+    rendered_findings: list[Finding],
+) -> None:
     """An LLM-emitted extra kwarg makes spec.handler(**arguments) raise TypeError
     at bind time (async-def binds eagerly). It must surface as a status=error
     tool result inside the per-tool boundary, not crash the batch gather and
@@ -901,11 +915,14 @@ async def test_external_tool_bind_error_extra_key_becomes_error_and_loop_continu
     assert "status: error" in bad_message["content"]
     assert "TypeError" in bad_message["content"]
     assert invoked == ["evidence"]  # the invalid call never entered the handler body
-    assert "The report was published on July 1." in result.findings_markdown
+    assert len(rendered_findings) == 1
+    assert rendered_findings[0].evidence_refs == ["ev_1"]
 
 
 @pytest.mark.asyncio
-async def test_external_tool_bind_error_missing_key_becomes_error_and_loop_continues() -> None:
+async def test_external_tool_bind_error_missing_key_becomes_error_and_loop_continues(
+    rendered_findings: list[Finding],
+) -> None:
     """A missing required kwarg raises TypeError at bind time too; same contract:
     error tool result, loop continues, banked findings survive."""
     invoked: list[str] = []
@@ -945,11 +962,14 @@ async def test_external_tool_bind_error_missing_key_becomes_error_and_loop_conti
     assert "status: error" in bad_message["content"]
     assert "TypeError" in bad_message["content"]
     assert invoked == ["evidence"]
-    assert "The report was published on July 1." in result.findings_markdown
+    assert len(rendered_findings) == 1
+    assert rendered_findings[0].evidence_refs == ["ev_1"]
 
 
 @pytest.mark.asyncio
-async def test_batch_clamped_to_remaining_budget_rejects_overflow_external_calls() -> None:
+async def test_batch_clamped_to_remaining_budget_rejects_overflow_external_calls(
+    rendered_findings: list[Finding],
+) -> None:
     """A single turn can emit more calls than budget allows (parallel_tool_calls).
     The batch is clamped to the remaining external-call slots: in-budget calls run,
     overflow external calls are rejected with a synthetic budget-exhausted error,
@@ -1008,12 +1028,10 @@ async def test_batch_clamped_to_remaining_budget_rejects_overflow_external_calls
 
     rejected_message = next(message for message in batch_messages if message["tool_call_id"] == "c3")
     assert "status: error" in rejected_message["content"]
-    assert "budget is exhausted" in rejected_message["content"]
-    accepted_messages = [message for message in batch_messages if message["tool_call_id"] in {"c1", "c2"}]
-    assert all("budget is exhausted" not in message["content"] for message in accepted_messages)
 
     # record_findings ran past the ceiling — internal tools are not budget-gated.
-    assert "The report was published on July 1." in result.findings_markdown
+    assert len(rendered_findings) == 1
+    assert rendered_findings[0].evidence_refs == ["ev_1"]
 
 
 @pytest.mark.asyncio
@@ -1042,7 +1060,7 @@ async def test_append_only_message_history_is_preserved_across_steps() -> None:
 
 
 @pytest.mark.asyncio
-async def test_soft_fail_preserves_banked_findings_on_broken_llm_response() -> None:
+async def test_soft_fail_preserves_banked_findings_on_broken_llm_response(rendered_findings: list[Finding]) -> None:
     async def fetch(**_: Any) -> ToolOutcome:
         return ToolOutcome(
             content_markdown="The bulletin was released Friday.",
@@ -1083,7 +1101,9 @@ async def test_soft_fail_preserves_banked_findings_on_broken_llm_response() -> N
         llm_call=fake_llm,
     )
 
-    assert "The agency released the bulletin." in result.findings_markdown
+    assert len(rendered_findings) == 1
+    assert rendered_findings[0].evidence_refs == ["ev_1"]
+    assert result.telemetry.findings_count == 1
 
 
 @pytest.mark.asyncio
@@ -1321,10 +1341,7 @@ class TestFetchFloorCountsSuccessfulRetrievals:
         )
 
         assert result.telemetry.conclude_gate_rejections == 1
-        conclude_message = _tool_messages(result)[-1]
-        assert "fetch floor unmet" in conclude_message["content"]
-        # made 0 — the two calls happened but neither retrieved a primary source.
-        assert "made 0" in conclude_message["content"]
+        assert result.telemetry.rendered_fetches == 0
 
 
 class TestNormalizeUrl:
@@ -1400,6 +1417,5 @@ class TestTransportReplay:
         )
         rejected = next(message for message in _tool_messages(result) if message["tool_call_id"] == "rejected")
         assert "status: error" in rejected["content"]
-        assert "conclude" in rejected["content"]
         assert len(invoked) == (0 if trigger == "steps" else 1)
         assert all(call["tools"] == fake.calls[0]["tools"] for call in fake.calls)

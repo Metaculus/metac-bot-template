@@ -39,14 +39,16 @@ from metaculus_bot.forecaster_runners import (
     run_date_forecast,
 )
 from metaculus_bot.numeric.config import STANDARD_PERCENTILES, elicit_per_bin
-from metaculus_bot.numeric.date_axis import as_epoch_question, parse_forecast_date, to_epoch
+from metaculus_bot.numeric.date_axis import as_epoch_question, format_epoch, parse_forecast_date, to_epoch
 from metaculus_bot.numeric.pipeline import build_numeric_distribution, sanitize_percentiles
 from metaculus_bot.numeric.pmf_grid import pmf_grid
+from metaculus_bot.numeric.utils import nominal_bounds
 from metaculus_bot.prompts import MARKET_SNAPSHOT_SECTION_HEADER
 from metaculus_bot.research.agentic.driver_prompt import _question_header, _template_skeleton
 from metaculus_bot.research.agentic.loop import _parse_dry_run_forecast
 from metaculus_bot.spread_metrics import compute_spread
 from metaculus_bot.stacking_route import _conditional_stacking_verdict, _type_gate_enabled
+from scripts.telemetry.markers import MARKER_SPECS
 from tests.mantic_fakes import load_legacy_date_question, load_preseason_date_question
 from tests.pipeline_test_helpers import (
     assert_server_accepts_cdf,
@@ -58,7 +60,6 @@ from tests.pipeline_test_helpers import (
 )
 
 _DAY = timedelta(days=1)
-_EPOCH_FLOAT_PATTERN = "17"  # every epoch second in 2026 starts with these digits
 _TEN_DIGIT_EPOCH = re.compile(r"\b1\d{9}\b")
 
 
@@ -70,8 +71,25 @@ def _percentile_key(percentile: float) -> str:
     return f"{percentile:g}"
 
 
+def _displayed_date_bounds(question: DateQuestion) -> tuple[str, str]:
+    epoch_question = as_epoch_question(question)
+    upper, lower = nominal_bounds(epoch_question)
+    return (
+        format_epoch(lower, epoch_question.date_granularity),
+        format_epoch(upper, epoch_question.date_granularity),
+    )
+
+
+def _source_date_bounds(question: DateQuestion) -> tuple[str, str]:
+    epoch_question = as_epoch_question(question)
+    return (
+        format_epoch(epoch_question.lower_bound, epoch_question.date_granularity),
+        format_epoch(epoch_question.upper_bound, epoch_question.date_granularity),
+    )
+
+
 def _spread_over(start: datetime, end: datetime) -> dict[str, str]:
-    """The 13 standard percentiles spaced evenly between two instants, as ISO strings."""
+    """The configured standard percentiles spaced evenly between two instants, as ISO strings."""
     span = (end - start).total_seconds()
     count = len(STANDARD_PERCENTILES)
     return {
@@ -143,16 +161,15 @@ class TestTheRunner:
             result = await run_date_forecast(q651, "research", test_llm, test_llm)
 
         prompt = invoke.call_args.args[0]
-        assert "2026-09-19" in prompt
-        assert "2026-09-08" in prompt
-        assert "1789776000" not in prompt
+        assert all(bound in prompt for bound in _displayed_date_bounds(q651))
+        assert _TEN_DIGIT_EPOCH.search(prompt) is None
         parser.assert_not_called()  # block rung read the value; no discrete vote, no salvage
 
         prediction = result.prediction_value
         assert isinstance(prediction, NumericDistribution)
         assert prediction.is_date is True
         heights = cdf_heights(prediction)
-        assert len(heights) == 13
+        assert len(heights) == as_epoch_question(q651).cdf_size
         assert heights[0] == 0.0
         assert heights[-1] == 1.0
         assert int(np.argmax(np.diff(heights))) == 8
@@ -162,28 +179,18 @@ class TestTheRunner:
         assert line.endswith(" oor_low=0.000000 oor_high=0.000000 forecast_method=single_call")
         assert f"question={q651.id_of_question} " in line
 
-    def test_parse_notes_read_as_dates_and_forbid_ambiguous_forms(self, q651: DateQuestion, q500: DateQuestion) -> None:
+    def test_parse_notes_render_date_bounds_without_epoch_values(self, q651: DateQuestion, q500: DateQuestion) -> None:
         closed = build_date_parse_notes(as_epoch_question(q651))
-        assert "at or after the lower bound 2026-09-08" in closed
-        assert "at or before the upper bound 2026-09-20" in closed
-        assert "Never return a bare year, a year-month or a number" in closed
-        assert "'YYYY-MM-DD'" in closed
-        assert _EPOCH_FLOAT_PATTERN + "8" not in closed  # no epoch float leaked into the notes
+        assert all(bound in closed for bound in _source_date_bounds(q651))
+        assert _TEN_DIGIT_EPOCH.search(closed) is None
 
         open_upper = build_date_parse_notes(as_epoch_question(q500))
-        assert "only the end of the displayed range" in open_upper
-        assert "may not happen inside the window" in open_upper
-        assert "extract that date verbatim" in open_upper
-        assert "at or after the lower bound 2026-06-17T15:00:00Z" in open_upper
+        assert _source_date_bounds(q500)[0] in open_upper
+        assert _TEN_DIGIT_EPOCH.search(open_upper) is None
 
-        # Neither recorded payload has an open lower bound, so that branch is pinned on a built question.
-        open_lower = build_date_parse_notes(
-            as_epoch_question(make_real_date_question(open_lower_bound=True, date_granularity=""))
-        )
-        assert "The lower bound 2026-09-08T00:00:00Z is only the start of the displayed range" in open_lower
-        assert "states a date before 2026-09-08T00:00:00Z, extract that date verbatim" in open_lower
-        assert "never move it later into range" in open_lower
-        assert "at or before the upper bound 2026-09-20T00:00:00Z" in open_lower
+        open_lower_question = make_real_date_question(open_lower_bound=True, date_granularity="")
+        open_lower = build_date_parse_notes(as_epoch_question(open_lower_question))
+        assert all(bound in open_lower for bound in _source_date_bounds(open_lower_question))
         assert _TEN_DIGIT_EPOCH.search(open_lower) is None
 
     def test_mass_after_an_open_upper_bound_means_not_by_then(
@@ -206,7 +213,7 @@ class TestTheRunner:
 
         assert prediction.is_date is True
         heights = cdf_heights(prediction)
-        assert len(heights) == 201
+        assert len(heights) == epoch.cdf_size
         assert heights[0] == 0.0  # closed lower bound
         assert 0.3 < 1.0 - heights[-1] <= 0.999
         (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("MEMBER_FORECAST:")]
@@ -217,8 +224,8 @@ class TestTheRunner:
     def test_every_percentile_on_one_day_publishes_with_the_mass_in_that_day(
         self, q651: DateQuestion, test_llm: GeneralLlm, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """The date prompt invites this shape and twelve one-day bins can express it. Before the
-        outcome-space carve-out in ``apply_cluster_spreading`` the thirteen identical values
+        """The date prompt invites this shape and one-day bins can express it. Before the
+        outcome-space carve-out in ``apply_cluster_spreading`` the identical values
         reached the unit-mismatch guard with only the jitter epsilon between them and the member
         was dropped; the gap between "dropped" and "96% on the right day" was one differing
         percentile."""
@@ -231,10 +238,10 @@ class TestTheRunner:
 
         heights = cdf_heights(prediction)
         mass = np.diff(heights)
-        assert len(heights) == 13
+        assert len(heights) == epoch.cdf_size
         assert int(np.argmax(mass)) == 8
         assert mass[8] > 0.95
-        assert_server_accepts_cdf(heights, cdf_size=13, open_lower=False, open_upper=False)
+        assert_server_accepts_cdf(heights, cdf_size=epoch.cdf_size, open_lower=False, open_upper=False)
         (line,) = [
             r.getMessage() for r in caplog.records if r.getMessage().startswith("NUMERIC_DEGENERATE_DECLARATION:")
         ]
@@ -249,12 +256,11 @@ class TestTheRunner:
     def test_every_percentile_on_an_open_bound_publishes_with_the_mass_in_the_terminal_bin(
         self, open_edge: str, terminal_bin: int, test_llm: GeneralLlm
     ) -> None:
-        """A forecaster who writes the bound's own timestamp at all 13 percentiles (the parse
-        notes invite "at or after the lower bound 2026-09-08") has put everything in the terminal
-        bin, which is where the bound value buckets. The symmetric spread used to put half the
-        values past an OPEN bound and the build published ``cdf[0] == 0.5``: a coin flip on
-        "before the window" invented from a declaration that named nothing before it (codex
-        second-opinion review, 2026-09)."""
+        """A forecaster who writes the bound's own timestamp at every percentile puts all mass
+        in the terminal bin, where the bound value buckets. The symmetric spread used to put
+        half the values past an OPEN bound and the build published ``cdf[0] == 0.5``: a coin
+        flip on "before the window" invented from a declaration that named nothing before it
+        (codex second-opinion review, 2026-09)."""
         question = make_real_date_question(open_lower_bound=open_edge == "lower", open_upper_bound=open_edge == "upper")
         epoch = as_epoch_question(question)
         bound = epoch.lower_bound if open_edge == "lower" else epoch.upper_bound
@@ -264,13 +270,13 @@ class TestTheRunner:
 
         heights = cdf_heights(prediction)
         mass = np.diff(heights)
-        assert len(heights) == 13
+        assert len(heights) == epoch.cdf_size
         out_of_range = heights[0] if open_edge == "lower" else 1.0 - heights[-1]
         assert out_of_range < 0.05, out_of_range  # the structural 0.01 of a P1 on the edge, never the invented 0.5
         assert int(np.argmax(mass)) == terminal_bin
         assert mass[terminal_bin] > 0.9
         assert_server_accepts_cdf(
-            heights, cdf_size=13, open_lower=open_edge == "lower", open_upper=open_edge == "upper"
+            heights, cdf_size=epoch.cdf_size, open_lower=open_edge == "lower", open_upper=open_edge == "upper"
         )
 
     def test_every_percentile_one_day_before_a_closed_lower_bound_is_clamped_in_then_withheld_as_a_point_mass(
@@ -278,7 +284,7 @@ class TestTheRunner:
     ) -> None:
         """A whole-set collapse exactly one day before a CLOSED lower bound, the tolerance edge of
         the clamp on a one-day grid. The spreader starts the plateau at the declared value, so the
-        clamp, which runs after it, judges the declared distance and accepts it, folding all 13
+        clamp, which runs after it, judges the declared distance and accepts it, folding all
         values onto the bound; the unit-mismatch guard then withholds that point mass, exactly as
         it did before the branch. No member has ever published from this shape."""
         caplog.set_level(logging.INFO, logger="metaculus_bot.numeric.bounds_clamping")
@@ -306,15 +312,15 @@ class TestTheRunner:
     def test_a_plateau_declared_before_an_open_lower_bound_keeps_its_below_range_mass(
         self, test_llm: GeneralLlm
     ) -> None:
-        """P1..P90 six hours before the window opens, on an open lower bound: a real "probably
-        before the window" declaration. The count-like spread caps the plateau at one bin, a
+        """The lower declared percentiles sit before the window opens, on an open lower bound:
+        a real "probably before the window" declaration. The count-like spread caps the plateau at one bin, a
         full day centred six hours out, so 57% of it lies below the bound; the round-one
         translation rule pulled every plateau inside the range and published the structural 1%
         instead (codex re-check, 2026-09). A partial plateau with room from its neighbours keeps
         its symmetric spread under the pre-branch rule too."""
         epoch = as_epoch_question(make_real_date_question(open_lower_bound=True))
         day = 86_400.0
-        values = [epoch.lower_bound - 0.25 * day] * 10 + [
+        values = [epoch.lower_bound - 0.25 * day] * (len(STANDARD_PERCENTILES) - 3) + [
             epoch.lower_bound + day,
             epoch.lower_bound + 6 * day,
             epoch.upper_bound,
@@ -325,19 +331,19 @@ class TestTheRunner:
 
         heights = cdf_heights(prediction)
         assert heights[0] == pytest.approx(0.57, abs=0.01), heights[0]
-        assert_server_accepts_cdf(heights, cdf_size=13, open_lower=True, open_upper=False)
+        assert_server_accepts_cdf(heights, cdf_size=epoch.cdf_size, open_lower=True, open_upper=False)
 
     def test_a_plateau_one_day_before_a_closed_lower_bound_is_clamped_in_not_dropped(
         self, test_llm: GeneralLlm
     ) -> None:
-        """P1..P90 exactly one day before a CLOSED lower bound, the clamp's tolerance edge on a
-        one-day grid, then three in-range percentiles. The spreader's own closed-edge clamp folds
+        """The lower declared percentiles sit one day before a CLOSED lower bound, the clamp's
+        tolerance edge on a one-day grid, then three in-range percentiles. The spreader's own clamp folds
         the part of the symmetric spread that lies below the bound onto the standoff before the
         pipeline's tolerance clamp runs, so nothing reaches that clamp outside its tolerance and
         the member publishes with its mass in the first bin."""
         epoch = as_epoch_question(make_real_date_question())
         day = 86_400.0
-        values = [epoch.lower_bound - day] * 10 + [
+        values = [epoch.lower_bound - day] * (len(STANDARD_PERCENTILES) - 3) + [
             epoch.lower_bound + day,
             epoch.lower_bound + 6 * day,
             epoch.upper_bound - 0.5 * day,
@@ -350,12 +356,12 @@ class TestTheRunner:
         mass = np.diff(heights)
         assert heights[0] == 0.0
         assert mass[0] > 0.85, mass[0]
-        assert_server_accepts_cdf(heights, cdf_size=13, open_lower=False, open_upper=False)
+        assert_server_accepts_cdf(heights, cdf_size=epoch.cdf_size, open_lower=False, open_upper=False)
 
     def test_the_fallback_distribution_of_a_201_grid_date_question_still_renders_dates(
         self, q500: DateQuestion, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A 201-grid date question (post 500's shape) takes the PCHIP path and lands in
+        """A high-resolution date question (post 500's shape) takes the PCHIP path and lands in
         ``create_fallback_numeric_distribution`` on any build failure. ``is_date`` has to ride
         that path too, or the published comment renders ten-digit epoch floats on exactly the
         questions whose PCHIP build already failed."""
@@ -381,7 +387,7 @@ class TestTheRunner:
         assert " UTC" in readable
         assert _TEN_DIGIT_EPOCH.search(readable) is None
         heights = cdf_heights(prediction)
-        assert_server_accepts_cdf(heights, cdf_size=201, open_lower=False, open_upper=True)
+        assert_server_accepts_cdf(heights, cdf_size=epoch.cdf_size, open_lower=False, open_upper=True)
 
 
 class TestRoutingSites:
@@ -414,11 +420,13 @@ class TestRoutingSites:
         assert isinstance(combined, NumericDistribution)
         assert combined.is_date is True
         heights = cdf_heights(combined)
-        assert len(heights) == 13
+        assert len(heights) == as_epoch_question(q651).cdf_size
         assert heights[0] == 0.0
         assert heights[-1] == 1.0
         assert int(np.argmax(np.diff(heights))) == 8
-        assert_server_accepts_cdf(heights, cdf_size=13, open_lower=False, open_upper=False)
+        assert_server_accepts_cdf(
+            heights, cdf_size=as_epoch_question(q651).cdf_size, open_lower=False, open_upper=False
+        )
 
     def test_a_date_question_reads_the_numeric_stacking_gate(
         self, q651: DateQuestion, monkeypatch: pytest.MonkeyPatch
@@ -474,27 +482,34 @@ class TestTheForecaster:
         assert isinstance(aggregated, NumericDistribution)
         assert aggregated.is_date is True
         (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("NUMERIC_AGGREGATE:")]
-        assert line.startswith(
-            "NUMERIC_AGGREGATE: question=651 qtype=date cdf_size=13 oor_low=0.000000 oor_high=0.000000"
-        )
+        marker = next(spec for spec in MARKER_SPECS if spec.name == "numeric_aggregate")
+        match = marker.regex.search(line)
+        assert match is not None
+        fields = match.groupdict()
+        assert fields["question"] == str(q651.id_of_question)
+        assert fields["qtype"] == "date"
+        assert int(fields["cdf_size"]) == as_epoch_question(q651).cdf_size
+        assert float(fields["oor_low"]) == 0.0
+        assert float(fields["oor_high"]) == 0.0
+        assert fields["method"] == AggregationStrategy.MEDIAN.value
 
 
 class TestGapFillV2:
     def test_the_brief_header_and_skeleton_render_dates(self, q651: DateQuestion) -> None:
         header = _question_header(q651)
-        assert "Type: date (UTC)" in header
-        assert "Displayed range: [2026-09-08, 2026-09-19]" in header
-        assert "lower bound closed, upper bound closed" in header
+        expected_bounds = _displayed_date_bounds(q651)
+        assert q651.question_text in header
+        assert all(bound in header for bound in expected_bounds)
 
         skeleton = _template_skeleton(q651)
         assert MARKET_SNAPSHOT_SECTION_HEADER in skeleton
-        assert "2026-09-19" in skeleton
-        assert "1789776000" not in skeleton
+        assert all(bound in skeleton for bound in expected_bounds)
+        assert _TEN_DIGIT_EPOCH.search(skeleton) is None
 
     def test_the_open_upper_legacy_shape_renders_timestamps(self, q500: DateQuestion) -> None:
         header = _question_header(q500)
-        assert "Displayed range: [2026-06-17T15:00:00Z, 2026-08-12T12:00:00Z]" in header
-        assert "lower bound closed, upper bound open" in header
+        assert q500.question_text in header
+        assert all(bound in header for bound in _displayed_date_bounds(q500))
 
     def test_the_ghost_summary_reads_a_date_block_in_epoch_seconds(self) -> None:
         day = datetime(2026, 9, 16, tzinfo=UTC)
@@ -521,11 +536,11 @@ def q651_on_mantic(q651: DateQuestion) -> DateQuestion:
 
 
 class TestThePerBinRunner:
-    """On its own host the 12-bin date question takes the per-bin path (``elicit_per_bin`` is true).
+    """On its own host the date question takes the per-bin path (``elicit_per_bin`` is true).
 
     The whole runner with only the LLM stubbed: the prompt asks for one probability per calendar
     day, the ``pmf`` ladder reads the block on its first rung, and ``numeric.pmf_cdf`` builds the
-    13-value CDF straight from the declaration, with no percentile in sight. The percentile test
+    CDF straight from the declaration, with no percentile in sight. The percentile test
     above keeps the Metaculus-hosted copy on the percentile path, which is the platform gate.
     """
 
@@ -550,9 +565,7 @@ class TestThePerBinRunner:
 
         prompt = invoke.call_args.args[0]
         assert '"question_type": "pmf"' in prompt
-        assert '"2026-09-08"' in prompt
-        assert '"2026-09-19"' in prompt
-        assert "percentile" not in prompt.lower()
+        assert all(f'"{label}"' in prompt for label in grid.labels)
         assert _TEN_DIGIT_EPOCH.search(prompt) is None
         parser.assert_not_called()  # the block rung read the declaration; no vote, no salvage
 
@@ -560,10 +573,11 @@ class TestThePerBinRunner:
         assert isinstance(prediction, NumericDistribution)
         assert prediction.is_date is True
         heights = cdf_heights(prediction)
-        assert len(heights) == 13
+        cdf_size = len(grid.labels) + 1
+        assert len(heights) == cdf_size
         assert heights[0] == 0.0
         assert heights[-1] == 1.0
-        assert_server_accepts_cdf(heights, cdf_size=13, open_lower=False, open_upper=False)
+        assert_server_accepts_cdf(heights, cdf_size=cdf_size, open_lower=False, open_upper=False)
         mass = np.diff(heights)
         assert int(np.argmax(mass)) == 8
         assert mass[8] > 0.88
@@ -576,7 +590,7 @@ class TestThePerBinRunner:
         assert member_line.endswith(" oor_low=0.000000 oor_high=0.000000 elicitation=pmf forecast_method=single_call")
         raw = json.loads(member_line.split(" raw=", 1)[1].split(" ", 1)[0])
         published = json.loads(member_line.split(" published=", 1)[1].split(" ", 1)[0])
-        assert len(raw) == len(published) == 14
+        assert len(raw) == len(published) == len(grid.labels) + 2
         assert raw == [0.0, *(bin_probs[label] for label in grid.labels), 0.0]
         assert published[1:-1] == pytest.approx(mass.tolist())
 

@@ -66,7 +66,7 @@ from metaculus_bot.research.agentic.fetch_outcomes import (
     PlainFetchResult,
     _fetch_plain_url_block,
 )
-from metaculus_bot.research.agentic.image_tools import ImageViewState, view_acquired_image, view_image
+from metaculus_bot.research.agentic.image_tools import ImageRequest, ImageViewState, view_acquired_image, view_images
 from metaculus_bot.research.agentic.tool_backends import (
     _asknews_evidence_passages,
     _call_asknews_search,
@@ -765,7 +765,7 @@ async def _acquire_local_document(url: str, *, ctx: LadderContext | None = None)
             local_refusal=PlainFetchResult(
                 status="error",
                 method="local_navigation",
-                text="This URL is a raster image; use view_image(url, crop) to inspect its pixels.",
+                text="This URL is a raster image; use view_image with an images list to inspect its pixels.",
                 links=[],
                 url=cached_image.url,
                 content_type=cached_image.content_type,
@@ -1159,7 +1159,7 @@ async def _free_route_outcome(
     if held.local_refusal is not None:
         message = held.local_refusal.text
         if held.local_refusal.local_kind == "image":
-            message = f"{message} Use view_image(url, crop) to inspect its pixels."
+            message = f"{message} Use view_image with an images list to inspect its pixels."
         return ToolOutcome(
             content_markdown=message,
             method=held.local_refusal.method,
@@ -1355,8 +1355,8 @@ def build_gap_fill_tools(question_topic: str, *, ctx: LadderContext | None = Non
     async def _acquire_image(url: str) -> PlainFetchResult:
         return await _fetch_via_ladder(url, query=question_topic, pol=GAP_FILL_FETCH_POLICY, ctx=ctx)
 
-    async def _view_image_public(url: str, crop: list[int] | None = None) -> ToolOutcome:
-        return await view_image(url, crop, state=image_state, acquire=_acquire_image)
+    async def _view_image_public(images: list[ImageRequest]) -> ToolOutcome:
+        return await view_images(images, state=image_state, acquire=_acquire_image)
 
     tools = [
         ToolSpec(

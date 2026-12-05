@@ -1,15 +1,15 @@
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from forecasting_tools import MetaculusQuestion
 
 from main import TemplateForecaster
+from metaculus_bot.research.section_format import detect_providers
 
 
 @pytest.mark.asyncio
 async def test_run_research_prefers_custom_provider(mock_os_getenv):
-    async def custom_provider(_: MetaculusQuestion) -> str:
-        return "Custom Research"
+    custom_provider = AsyncMock(return_value="custom-provider-payload:4f9c")
 
     bot = TemplateForecaster(
         llms={
@@ -33,8 +33,8 @@ async def test_run_research_prefers_custom_provider(mock_os_getenv):
 
     # Patch underlying providers to ensure they would be called if not overridden
     with patch("forecasting_tools.AskNewsSearcher.get_formatted_news_async") as asknews_mock:
-        asknews_mock.return_value = "Should not be used"
-        res = await bot.run_research(q)
-        # Custom provider result now includes header
-        assert "Custom Research" in res
-        assert "## Research (Custom)" in res
+        result = await bot.run_research(q)
+
+    custom_provider.assert_awaited_once_with(q)
+    asknews_mock.assert_not_awaited()
+    assert detect_providers(result) == ["custom"]

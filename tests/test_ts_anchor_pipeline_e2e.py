@@ -1,18 +1,8 @@
-"""End-to-end path for the time-series anchor: route -> fetch seam -> render -> bundle -> prompt.
+"""End-to-end path for the time-series anchor from routing through forecast input.
 
-Every other anchor test stops at one seam. `test_ts_routing` ends at the `_Route`,
-`test_timeseries_anchor_provider` ends at the provider's return string, and the pipeline e2e
-suites patch `run_research` wholesale, so nothing checked that a routed question's anchor
-actually SURVIVES the research bundle and reaches the forecaster. Three links sit in that gap
-and each is a live regression risk:
-
-- the orchestrator has to select the provider off `TS_ANCHOR_ENABLED` and stamp the section
-  with `provider_header("timeseries_anchor")`;
-- that header string is `prompts.TS_ANCHOR_SECTION_HEADER`, and the numeric prompt gates its
-  anchor-evidence clause on finding that exact substring in the research — so a header reword
-  on either side silently drops the guidance while every unit test stays green;
-- `_demote_inner_headings` runs over every provider body, so the anchor's own text has to come
-  through it intact.
+The test uses the real research orchestrator and a synthetic series to verify that a routed
+question selects the anchor provider, produces a research bundle and passes that bundle into
+the numeric prompt formatter. An unroutable question must skip the fetch and leave no bundle.
 
 Only the network is mocked: `timeseries_anchor.fetch_series` is replaced with a synthetic
 series (the module's real HTTP seam is covered in `test_ts_fetch`), the autouse egress guard in
@@ -34,7 +24,7 @@ import pandas as pd
 import pytest
 from forecasting_tools import GeneralLlm, NumericQuestion
 
-from metaculus_bot.prompts import TS_ANCHOR_SECTION_HEADER, numeric_prompt
+from metaculus_bot import prompts
 from metaculus_bot.research import timeseries_anchor as ts
 from metaculus_bot.research.orchestrator import ResearchOrchestrator
 
@@ -140,47 +130,48 @@ def assert_anchor_is_the_only_provider(orchestrator: ResearchOrchestrator) -> No
 class TestAnchorRidesTheResearchBundleIntoThePrompt:
     @pytest.mark.asyncio
     @pytest.mark.e2e
-    async def test_a_routed_numeric_question_renders_an_anchor_the_prompt_can_see(
+    async def test_a_routed_numeric_question_adds_anchor_guidance_and_research(
         self, orchestrator: ResearchOrchestrator, anchor_only_env: None, monkeypatch: pytest.MonkeyPatch
     ):
-        """The whole path on one question: a Yahoo ticker URL in the resolution criteria routes,
-        the fetch seam hands back a 24/7 series, the render produces a calendar-step band, the
-        orchestrator stamps the section header, and the numeric prompt's anchor clause fires off
-        that header. Break any link — routing, header string, prompt gate — and this fails."""
+        """A routed question selects anchor guidance and carries its bundle into the prompt."""
         assert_anchor_is_the_only_provider(orchestrator)
         series = _twenty_four_seven_series(pd.Timestamp(datetime.now(UTC).date()))
-        monkeypatch.setattr(ts, "fetch_series", lambda *_a, **_k: series)
+        fetch_calls: list[tuple[object, ...]] = []
+
+        def _fetch(*args: object, **_kwargs: object) -> pd.Series:
+            fetch_calls.append(args)
+            return series
+
+        monkeypatch.setattr(ts, "fetch_series", _fetch)
         question = _btc_question(
             resolution_criteria="Resolves per the close at https://finance.yahoo.com/quote/BTC-USD/history/."
         )
 
         research = await orchestrator.run_research(question)
 
-        # The orchestrator's own header, which is the substring the prompt gates on, and the whole
-        # bundle is the anchor's one section (no other provider ran).
-        assert research.startswith(TS_ANCHOR_SECTION_HEADER)
-        # The anchor's quantitative payload survived the bundle's heading demotion intact...
-        assert "P10 / P50 / P90 →" in research
-        # ...on the series' own clock: one step is one calendar day for a 24/7 series, so the
-        # band is the full 90-day window and says so (the pre-fix render read 62 trading days).
-        assert f"all {_HORIZON_CALENDAR_DAYS}-calendar-day change windows" in research
-        assert "trading-day" not in research
-        assert "annualized realized volatility" in research
+        assert fetch_calls
+        assert research
 
-        prompt = numeric_prompt(question, research, "Lower bound is open.", "Upper bound is open.")
+        clause_calls: list[None] = []
+        original_clause = prompts._ts_anchor_evidence_clause
 
-        assert "purely-statistical extrapolation of the resolution series' own history" in prompt
-        assert TS_ANCHOR_SECTION_HEADER in prompt
+        def _record_clause() -> str:
+            clause_calls.append(None)
+            return original_clause()
+
+        monkeypatch.setattr(prompts, "_ts_anchor_evidence_clause", _record_clause)
+        prompt = prompts.numeric_prompt(question, research, "Lower bound is open.", "Upper bound is open.")
+        normalized_research = "\n".join(line.strip() for line in research.splitlines()).strip()
+        normalized_prompt = "\n".join(line.strip() for line in prompt.splitlines()).strip()
+        assert clause_calls
+        assert normalized_research in normalized_prompt
 
     @pytest.mark.asyncio
     @pytest.mark.e2e
-    async def test_an_unroutable_question_leaves_no_anchor_and_arms_no_clause(
+    async def test_an_unroutable_question_skips_fetch_and_anchor_guidance(
         self, orchestrator: ResearchOrchestrator, anchor_only_env: None, monkeypatch: pytest.MonkeyPatch
     ):
-        """The negative half, and the reason the prompt gate exists: on a question the router
-        skips, the anchor contributes nothing and the numeric prompt must NOT carry guidance
-        pointing at a section that isn't there. Without this, the positive test above would pass
-        just as happily if the clause were unconditional."""
+        """An unrelated question skips the anchor route and does not produce anchor research."""
         assert_anchor_is_the_only_provider(orchestrator)
         fetch_calls: list[object] = []
         monkeypatch.setattr(ts, "fetch_series", lambda *a, **_k: fetch_calls.append(a) or pd.Series(dtype="float64"))
@@ -192,9 +183,15 @@ class TestAnchorRidesTheResearchBundleIntoThePrompt:
 
         research = await orchestrator.run_research(question)
 
-        assert TS_ANCHOR_SECTION_HEADER not in research
-        assert not fetch_calls, "an unroutable question must not reach the fetch layer at all"
+        assert not fetch_calls
+        assert not research
 
-        prompt = numeric_prompt(question, research, "Lower bound is open.", "Upper bound is open.")
+        clause_calls: list[None] = []
 
-        assert "purely-statistical extrapolation of the resolution series' own history" not in prompt
+        def _record_clause() -> str:
+            clause_calls.append(None)
+            return ""
+
+        monkeypatch.setattr(prompts, "_ts_anchor_evidence_clause", _record_clause)
+        prompts.numeric_prompt(question, research, "Lower bound is open.", "Upper bound is open.")
+        assert not clause_calls

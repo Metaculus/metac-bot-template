@@ -26,7 +26,9 @@ class TestToToolOutcome:
         outcome = adapters.to_tool_outcome(_ok())
         assert outcome.method == "known_api"
         assert outcome.status == "ok"
-        assert "DGS30" in outcome.content_markdown
+        series_line, value_line = outcome.content_markdown.splitlines()
+        assert series_line.split()[-1] == outcome.links[0].rsplit("/", maxsplit=1)[-1]
+        assert float(value_line.rsplit(" ", maxsplit=1)[-1]) == pytest.approx(4.85)
         assert outcome.links == ["https://fred.stlouisfed.org/series/DGS30"]
 
     @pytest.mark.parametrize("status", ["empty", "not_found", "error"])
@@ -41,7 +43,9 @@ class TestToFetchResult:
     def test_ok_maps_to_success(self):
         fetch = adapters.to_fetch_result(_ok(), url="https://fred.stlouisfed.org/series/DGS30")
         assert fetch.status == "success"
-        assert fetch.text == "### DGS30\nLatest: 4.85"
+        series_line, value_line = fetch.text.splitlines()
+        assert series_line.split()[-1] == fetch.links[0].rsplit("/", maxsplit=1)[-1]
+        assert float(value_line.rsplit(" ", maxsplit=1)[-1]) == pytest.approx(4.85)
         assert fetch.route == "known_api"
         assert fetch.url == "https://fred.stlouisfed.org/series/DGS30"
         assert fetch.links == ["https://fred.stlouisfed.org/series/DGS30"]

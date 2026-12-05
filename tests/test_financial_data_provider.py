@@ -21,7 +21,6 @@ from metaculus_bot.constants import (
 from metaculus_bot.research.financial_data import (
     _PERIOD_SLIP_GRACE_DAYS,
     _PERIOD_TARGET_DAYS,
-    CLASSIFIER_PROMPT,
     FRED_LABELS,
     FRED_SKIPPED_NO_KEY_TOKEN,
     KNOWN_FRED_SERIES,
@@ -254,6 +253,14 @@ class TestAnnualizationBasis:
                 return line.split(":", 1)[1].strip()
         raise AssertionError(f"no {prefix!r} line in:\n{markdown}")
 
+    @staticmethod
+    def _latest_value_and_date(markdown: str) -> tuple[float, date]:
+        for line in markdown.splitlines():
+            match = re.search(r"(?P<value>-?\d+(?:\.\d+)?)\s+\([^)]*(?P<date>\d{4}-\d{2}-\d{2})\)", line)
+            if match:
+                return float(match["value"]), date.fromisoformat(match["date"])
+        raise AssertionError("no dated numeric observation")
+
     def test_business_day_series_keeps_trading_day_basis(self):
         rng = np.random.default_rng(7)
         dates = pd.bdate_range(end="2026-03-30", periods=300)
@@ -434,7 +441,9 @@ class TestAnnualizationBasis:
         assert observed_periods_per_year(close.index) == 252
         # And the full fetch still renders (no vol line under 30 rows, no crash).
         result = self._fetch_with_history(close)
-        assert "- Latest price:" in result
+        latest_value, latest_date = self._latest_value_and_date(result)
+        assert latest_value == pytest.approx(close.iloc[-1], abs=0.005)
+        assert latest_date == close.index[-1].date()
         assert "volatility" not in result
 
     def test_non_datetime_index_degrades_to_trading_day_basis(self):
@@ -458,6 +467,7 @@ class TestDatedLatestAndStaleness:
 
     _fetch_with_history = staticmethod(TestAnnualizationBasis._fetch_with_history)
     _line_value = staticmethod(TestAnnualizationBasis._line_value)
+    _latest_value_and_date = staticmethod(TestAnnualizationBasis._latest_value_and_date)
 
     @staticmethod
     def _daily_series(end: str, n: int = 366, freq: str = "D") -> pd.Series:
@@ -468,8 +478,9 @@ class TestDatedLatestAndStaleness:
     def test_latest_price_line_carries_its_observation_date(self):
         close = self._daily_series("2026-08-24")
         result = self._fetch_with_history(close, as_of=datetime(2026, 8, 25, 12, 0, tzinfo=UTC))
-        assert "- Latest price:" in result
-        assert "(as of 2026-08-24)" in self._line_value(result, "- Latest price")
+        latest_value, latest_date = self._latest_value_and_date(result)
+        assert latest_value == pytest.approx(close.iloc[-1], abs=0.005)
+        assert latest_date == close.index[-1].date()
 
     def test_todays_bar_is_marked_in_progress(self):
         close = self._daily_series("2026-08-26")
@@ -1348,7 +1359,9 @@ class TestExchangeRateRouting:
         )
 
         assert "### USDBOB=X" in result
-        assert "Latest price: 11.62" in result
+        values = [line.split(":", 1)[1].strip() for line in result.splitlines() if line.startswith("-") and ":" in line]
+        numeric_values = [float(match.group()) for value in values if (match := re.match(r"[+-]?\d+(?:\.\d+)?", value))]
+        assert 11.62 in numeric_values
         detail = pop_provider_detail(question.id_of_question, "financial_data")
         # `unknown_series`, not `empty`: the id does not exist, which is a defect to chase rather
         # than a live source with no observations in the window.
@@ -1458,27 +1471,9 @@ class TestExchangeRateRouting:
             "counts": {"fx_identifiers_empty": 0},
         }
 
-    def test_the_prompt_routes_exchange_rates_to_a_yahoo_cross(self) -> None:
-        """The cause of q45363 was a reference table with no FX coverage at all, so the classifier
-        had nothing to route to and invented an id. The routing rule is the fix at that cause."""
-        assert "USD<ISO>=X" in CLASSIFIER_PROMPT
-        assert "<ISO>USD=X" in CLASSIFIER_PROMPT
-        assert "NEVER invent a FRED series ID" in CLASSIFIER_PROMPT
 
-
-# ---------------------------------------------------------------------------
-# Allowlist / prompt single-source-of-truth consistency
-# ---------------------------------------------------------------------------
-
-
-class TestAllowlistPromptConsistency:
-    """The KNOWN_* frozensets and the CLASSIFIER_PROMPT reference table are both
-    derived from the _TICKER_GROUPS / _FRED_GROUPS dicts, so they cannot drift.
-    These tests guard that derivation (and would catch a future hardcode regression)."""
-
-    def test_every_known_id_appears_in_prompt(self) -> None:
-        for identifier in KNOWN_TICKERS | KNOWN_FRED_SERIES:
-            assert identifier in CLASSIFIER_PROMPT, f"{identifier} missing from CLASSIFIER_PROMPT reference table"
+class TestIdentifierCatalog:
+    """Supported identifiers stay aligned with the labels used by the classifier parser."""
 
     def test_frozensets_derived_from_label_dicts(self) -> None:
         assert frozenset(TICKER_LABELS) == KNOWN_TICKERS

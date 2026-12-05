@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, replace
-from datetime import date
+from datetime import UTC, date
 from pathlib import Path
 from typing import Any, cast
 
@@ -11,7 +11,7 @@ from forecasting_tools import BinaryQuestion, MultipleChoiceQuestion, NumericQue
 from forecasting_tools.data_models.questions import DiscreteQuestion, OutOfBoundsResolution
 
 from metaculus_bot import prompts
-from metaculus_bot.backtest import manifest, models
+from metaculus_bot.backtest import manifest
 from metaculus_bot.backtest.manifest import (
     assign_event_keys,
     build_contexts,
@@ -25,14 +25,8 @@ from metaculus_bot.backtest.manifest import (
     select_records,
     write_manifest,
 )
-from metaculus_bot.backtest.prompting import render_prompt
 from metaculus_bot.backtest.run_dir import CallRow, append_row, load_rows, row_key
 from metaculus_bot.backtest.runner import _kept
-from metaculus_bot.constants import (
-    CROSS_POLLINATION_BENCH_DEEPSEEK_MODEL,
-    CROSS_POLLINATION_BENCH_GLM_MODEL,
-    CROSS_POLLINATION_BENCH_HAIKU_MODEL,
-)
 from tests.backtest.backtest_fakes import write_fake_round
 
 
@@ -319,7 +313,7 @@ def test_research_text_refuses_a_changed_archive(tmp_path: Path) -> None:
         research_text(entry, fake_round.archive_dir)
 
 
-def test_the_prompt_shows_the_archive_date_and_a_blank_background(tmp_path: Path) -> None:
+def test_question_clock_uses_archive_time_and_research(tmp_path: Path) -> None:
     fake_round = write_fake_round(tmp_path)
     result = build_manifest(
         fake_round.perf_path,
@@ -332,11 +326,19 @@ def test_the_prompt_shows_the_archive_date_and_a_blank_background(tmp_path: Path
     entry = next(question for question in result.questions if question.question_id == 108)
     original_window = prompts._forecasting_window_str
     context = next(context for context in build_contexts(result, fake_round.archive_dir) if context.entry == entry)
-    prompt = render_in_question_clock(context, render_prompt)
-    assert "Today: 2026-10-18" in prompt
-    assert "Question background:\n\n" in prompt
-    assert "Question background:\nNone" not in prompt
-    assert "Archived research for question 108." in prompt
+    observed: dict[str, Any] = {}
+
+    def inspect_clock(question: Any, research: str) -> str:
+        observed["today"] = prompts._today_str()
+        observed["window"] = prompts._forecasting_window_str(question)
+        observed["research"] = research
+        return ""
+
+    render_in_question_clock(context, inspect_clock)
+
+    assert observed["today"] == context.archive_time.astimezone(UTC).strftime("%Y-%m-%d")
+    assert observed["window"] == prompts.forecasting_window_at(context.question, context.archive_time)
+    assert observed["research"] == context.research
     assert prompts._forecasting_window_str is original_window
 
 
@@ -353,14 +355,3 @@ def test_saved_replies_keeps_the_last_paid_reply_per_key(tmp_path: Path) -> None
     assert result[row_key(paid)] == paid
     assert _kept(row_key(paid), paid, result, [])
     assert not _kept(row_key(skipped), skipped, result, [])
-
-
-def test_cheap_models_pin_provider_key_and_price() -> None:
-    assert tuple(model.label for model in models.CHEAP_MODELS) == ("haiku", "deepseek", "glm")
-    assert tuple(model.key_route for model in models.CHEAP_MODELS) == ("shared", "personal", "personal")
-    assert tuple(model.slug for model in models.CHEAP_MODELS) == (
-        CROSS_POLLINATION_BENCH_HAIKU_MODEL,
-        CROSS_POLLINATION_BENCH_DEEPSEEK_MODEL,
-        CROSS_POLLINATION_BENCH_GLM_MODEL,
-    )
-    assert (models.CHEAP_MODELS[0].input_usd_per_m, models.CHEAP_MODELS[0].cache_write_usd_per_m) == (0.10, 0.125)

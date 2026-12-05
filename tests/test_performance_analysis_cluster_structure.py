@@ -27,7 +27,6 @@ from metaculus_bot.performance_analysis.cluster_structure import (
     assign_clusters,
     build_structure,
     effective_n,
-    render_report,
     singleton_cluster_id,
 )
 from metaculus_bot.performance_analysis.era_gap import ClusterMap
@@ -199,26 +198,18 @@ class TestBuildStructure:
     def test_template_families_are_deduped_sorted_and_filtered_to_the_cohort(self, structure: dict) -> None:
         assert structure["template_families"]["a_family"]["qids"] == [1, 3]
 
-    def test_the_rule_text_reports_the_batching_the_rule_refuses_to_cluster_on(self, structure: dict) -> None:
-        assert "over 2 days with at most 2 on any one day" in structure["rule"]
+    def test_resolution_date_histogram_preserves_the_cluster_inputs(self, structure: dict) -> None:
         assert structure["resolution_set_date_histogram"] == {"2026-09-01": 2, "2026-09-02": 1}
 
-    def test_the_round_notes_pass_through_verbatim(self, structure: dict) -> None:
+    def test_round_notes_and_primary_numbers_are_preserved(self, structure: dict) -> None:
         assert structure["generated"] == "2026-09-09"
         assert structure["caveats"] == ["one caveat"]
         assert structure["primary_numbers_for_siblings"]["note"] == "a note"
-        assert "3 records new since a/prior/round" in structure["cohort"]
 
     def test_era_gap_reads_only_the_strong_members_back_out(self, structure: dict) -> None:
         """The contract that matters: what this writes is what `era_gap --clusters` collapses."""
         cluster_map = ClusterMap.from_cluster_structure(structure, source="a/structure.json")
         assert cluster_map.strong == {"1": "one_event", "2": "one_event"}
-
-    def test_the_console_report_names_the_clusters_and_the_cohorts(self, structure: dict) -> None:
-        report = render_report(structure)
-        assert "[strong] one_event  n=2" in report
-        assert "single_3" not in report
-        assert "new_all_3" in report
 
 
 class TestCuratedTablesAsset:

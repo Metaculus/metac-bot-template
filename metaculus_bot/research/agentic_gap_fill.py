@@ -61,7 +61,13 @@ async def _resolution_image_views(urls: list[str]) -> list[ImageView]:
     seen: set[str] = set()
     for url in urls:
         source = run_cache.image_source_for(url)
-        if source is None or url in seen or source.url in seen:
+        if url in seen:
+            continue
+        if source is None:
+            logger.warning("RESOLUTION_IMAGE_CACHE_MISS: url=%s", url)
+            seen.add(url)
+            continue
+        if source.url in seen:
             continue
         seen.update((url, source.url))
         try:

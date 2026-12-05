@@ -738,27 +738,9 @@ class TestFormatResolutionSections:
             ),
         ]
         out = format_resolution_sections(results, datetime(2026, 7, 9, tzinfo=UTC))
-        assert "primary grading evidence" in out
         assert "### https://www.bls.gov/cpi/" in out
         assert "fetched 2026-07-09" in out
         assert "CPI rose 3.2% over the past 12 months." in out
-
-    def test_success_rendering_matches_the_exact_direct_golden(self) -> None:
-        results = [
-            FetchResult(
-                url="https://www.bls.gov/cpi/",
-                status="success",
-                text="CPI rose 3.2% over the past 12 months.",
-                http_status=200,
-                content_type="text/html",
-            ),
-        ]
-
-        assert format_resolution_sections(results, datetime(2026, 7, 9, tzinfo=UTC)) == (
-            "Snapshot of the cited resolution source(s) as of 2026-07-09 — primary grading evidence.\n\n"
-            "### https://www.bls.gov/cpi/\n(fetched 2026-07-09)\n\n"
-            "CPI rose 3.2% over the past 12 months."
-        )
 
     def test_resolution_source_keeps_a_direct_formatter_reexport(self) -> None:
         assert resolution_source.format_resolution_sections is format_resolution_sections
@@ -843,7 +825,7 @@ class TestFormatResolutionSections:
             ),
         ]
         out = format_resolution_sections(results, datetime(2026, 7, 9, tzinfo=UTC))
-        assert "omitted" not in out
+        assert all(result.url in out and result.text in out for result in results)
 
     def test_a_remainder_under_the_section_floor_omits_the_section_rather_than_a_lead_stub(self):
         """Below the truncation marker's own length the truncator degrades to a bare slice, so a
@@ -896,6 +878,7 @@ class TestRungVerdictsAreGlossedForForecasters:
     _AT = datetime(2026, 9, 4, tzinfo=UTC)
     _BLS = "https://www.bls.gov/wsp/"
     _WALLED = "https://x.example.com/dashboard"
+
     _STALE_GLOSS = (
         "www.bls.gov: blocked (live page could not be fetched; the newest archived copy is older than "
         f"{RESOLUTION_SOURCE_WAYBACK_MAX_AGE_DAYS:.0f} days or undatable)"
@@ -1000,7 +983,6 @@ class TestAriaTableRewrite:
         # Every row survives, labelled — including the two whose values were bare text.
         assert "| Laboratory-confirmed cases | 17,180 |" in after
         assert "| Median age of cases | 46 years (range 1 to 99 years) |" in after
-        # The prose around the block is untouched.
         assert "linked to iceberg lettuce" in after
 
     def test_a_page_with_no_aria_table_is_left_alone(self, article_html):

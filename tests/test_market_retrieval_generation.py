@@ -205,8 +205,7 @@ class TestWidths:
 
         result = _pool(kalshi_events=events)
 
-        assert result.per_venue_counts["kalshi"] == RETRIEVAL_WIDTH["kalshi"] == 100
-        assert result.per_venue_counts["kalshi"] > 20, "far wider than the old render-cap-derived width"
+        assert result.per_venue_counts["kalshi"] == RETRIEVAL_WIDTH["kalshi"]
 
     def test_only_the_kept_width_of_kalshi_rows_is_ever_constructed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Scoring is whole-catalogue; construction is not. Building a row for every event spent

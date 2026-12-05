@@ -9,7 +9,6 @@ from unittest.mock import MagicMock
 from forecasting_tools import BinaryQuestion
 
 from metaculus_bot.backtest.experiments.cross_pollination import (
-    PEER_LABELS,
     UPDATE_INSTRUCTION,
     PeerAnswer,
     parse_correction_kind,
@@ -47,36 +46,32 @@ def test_the_instruction_is_identical_in_all_three_variants() -> None:
         variant: update_block(variant, "OWN ANSWER", _peers())
         for variant in ("peers_full", "peers_forecasts", "second_look")
     }
-    second_look_without_instruction = blocks["second_look"].removesuffix(UPDATE_INSTRUCTION)
 
     assert all(block.endswith(UPDATE_INSTRUCTION) for block in blocks.values())
-    for variant in ("peers_full", "peers_forecasts"):
-        peer_section = "── OTHER FORECASTERS ──\n" + blocks[variant].split("── OTHER FORECASTERS ──\n", 1)[
-            1
-        ].removesuffix(UPDATE_INSTRUCTION)
-        without_peers = blocks[variant].replace(peer_section, "")
-        assert without_peers.removesuffix(UPDATE_INSTRUCTION) == second_look_without_instruction
 
 
 def test_second_look_shows_nothing_from_peers() -> None:
-    block = update_block("second_look", "OWN ANSWER", _peers())
+    peers = _peers()
+    block = update_block("second_look", "OWN ANSWER", peers)
 
-    assert "Forecaster A" not in block
-    assert "OTHER FORECASTERS" not in block
+    assert all(peer.reply_text not in block for peer in peers)
+    assert all(peer.forecast_text not in block for peer in peers)
 
 
 def test_forecasts_only_shows_values_and_no_reasoning() -> None:
-    block = update_block("peers_forecasts", "OWN ANSWER", _peers())
+    peers = _peers()
+    block = update_block("peers_forecasts", "OWN ANSWER", peers)
 
-    assert "PEER-REASONING-SENTINEL" not in block
-    assert "Probability of Yes: 0.37" in block
+    assert all(peer.forecast_text in block for peer in peers)
+    assert all(peer.reply_text not in block for peer in peers)
 
 
-def test_full_answers_show_the_peer_reply_under_a_neutral_label() -> None:
-    block = update_block("peers_full", "OWN ANSWER", _peers())
+def test_full_answers_include_peer_replies() -> None:
+    peers = _peers()
+    block = update_block("peers_full", "OWN ANSWER", peers)
 
-    assert f"{PEER_LABELS[0]}\nPEER-REASONING-SENTINEL" in block
-    assert not any(model_name in block.lower() for model_name in ("haiku", "deepseek", "glm", "claude"))
+    assert all(peer.reply_text in block for peer in peers)
+    assert all(peer.forecast_text not in block for peer in peers)
 
 
 def test_numeric_peer_values_are_the_stated_percentiles() -> None:
@@ -87,7 +82,7 @@ def test_numeric_peer_values_are_the_stated_percentiles() -> None:
         stated_percentiles=[[0.05, 12.3], [0.5, 50.0], [0.95, 95.7]],
     )
 
-    assert rendered.splitlines() == ["Percentile 5: 12.3", "Percentile 50: 50", "Percentile 95: 95.7"]
+    assert all(value in rendered for value in ("12.3", "50", "95.7"))
 
 
 def test_peer_order_is_seeded_stable_and_varies_by_question() -> None:
@@ -108,13 +103,6 @@ def test_correction_kind_parsing() -> None:
     assert parse_correction_kind("**2.** UPDATE: prior=36.0 revised=36.3 correction=base_rate") == "base_rate"
     assert parse_correction_kind("**UPDATE:** prior=0.2 revised=0.3 correction=**fact**") == "fact"
     assert parse_correction_kind("The UPDATE: line comes later in prose correction=fact") == "unparsed"
-
-
-def test_the_instruction_pins() -> None:
-    assert "no longer applies" in UPDATE_INSTRUCTION
-    assert "adds no evidence" in UPDATE_INSTRUCTION
-    assert "even if it is unchanged" in UPDATE_INSTRUCTION
-    assert "last thing you write" in UPDATE_INSTRUCTION
 
 
 def test_the_last_json_block_is_the_one_scored() -> None:

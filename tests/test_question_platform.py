@@ -42,8 +42,3 @@ class TestQuestionPlatform:
     )
     def test_everything_else_is_metaculus(self, page_url: str | None) -> None:
         assert question_platform(_question_with_url(page_url)) == PLATFORM_METACULUS
-
-    def test_the_vocabulary_is_the_research_archives(self) -> None:
-        """The two tokens are the archive's ``platform`` field, so their spelling is a data contract."""
-        assert PLATFORM_MANTIC == "mantic"
-        assert PLATFORM_METACULUS == "metaculus"

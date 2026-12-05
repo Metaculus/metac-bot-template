@@ -14,7 +14,6 @@ from metaculus_bot.research.fetch_ladder import guard, run_cache, rungs
 from metaculus_bot.research.fetch_ladder.context import LadderContext
 from metaculus_bot.research.fetch_ladder.ladder import fetch_url
 from metaculus_bot.research.fetch_ladder.policy import GAP_FILL_FETCH_POLICY, RESOLUTION_SOURCE_POLICY
-from metaculus_bot.research.resolution_presentation import format_resolution_sections
 from tests.resolution_source_fakes import FakeResponse, FakeSession
 
 
@@ -41,8 +40,9 @@ class TestResolutionImageReader:
         assert first.status == second.status == "success"
         assert second.cache_hit
         assert llm.invoke.await_count == 2
-        assert "second" in llm.invoke.await_args.args[0].prompt
-        assert first.text in format_resolution_sections([first], datetime.now(UTC))
+        first_prompt, second_prompt = (call.args[0].prompt for call in llm.invoke.await_args_list)
+        assert first_prompt != second_prompt
+        assert first.text
 
     @pytest.mark.asyncio
     async def test_reads_pixels_and_preserves_loop_cache(self, monkeypatch: pytest.MonkeyPatch) -> None:

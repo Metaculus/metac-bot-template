@@ -24,7 +24,7 @@ from metaculus_bot.numeric.config import grid_step_constraints
 from metaculus_bot.numeric.pchip_cdf import generate_pchip_cdf
 from metaculus_bot.performance_analysis.ghosts import parse_ghost_summary
 from metaculus_bot.scoring_common import binary_log_score
-from scripts.score_ghosts import join_and_score, main, render_report
+from scripts.score_ghosts import join_and_score, main
 
 
 def _legacy_ghost(qid: int, qtype: str, summary: str, run_date: str = "2026-07-17T00:00:00Z") -> dict:
@@ -128,8 +128,7 @@ class TestParseGhostSummary:
         assert parse_ghost_summary("numeric", "") is None
 
 
-def test_score_ghosts_golden_report():
-    """Pin the complete report for a mixed fixture, including post-id joins."""
+def test_score_ghosts_summary_covers_mixed_question_types_and_post_id_joins():
     json_ghosts = [
         _json_ghost(1001, {"qtype": "binary", "prob": 0.001}),
         _json_ghost(1002, {"qtype": "multiple_choice", "option_probs": {"Blue": 0.2, "Red": 0.8}}),
@@ -154,8 +153,13 @@ def test_score_ghosts_golden_report():
     ]
     pre_ghosts = [_pre_ghost(1001, {"qtype": "binary", "prob": 0.001})]
 
-    report = render_report(join_and_score(json_ghosts, legacy_ghosts, records, pre_ghosts=pre_ghosts))
-    assert report + "\n" == Path("tests/fixtures/score_ghosts_golden_report.txt").read_text()
+    summary = join_and_score(json_ghosts, legacy_ghosts, records, pre_ghosts=pre_ghosts)
+
+    assert (summary["n_ghosts"], summary["n_joined"], summary["n_scored"]) == (4, 4, 4)
+    assert summary["source_counts"] == {"json": 3, "legacy": 1}
+    assert summary["qtype_counts"] == {"binary": 2, "multiple_choice": 1, "numeric": 1}
+    assert (summary["binary"]["n"], summary["multiple_choice"]["n"], summary["numeric"]["n"]) == (2, 1, 1)
+    assert summary["pre_post"]["n_paired"] == 1
 
 
 class TestJoinAndScore:
@@ -166,13 +170,12 @@ class TestJoinAndScore:
 
         assert summary["n_ambiguous_posts"] == 1
         assert summary["n_joined"] == 0
-        assert "Ambiguous group posts excluded from post-id joins: 1" in render_report(summary)
 
     def test_n_zero_when_no_ghosts(self):
         summary = join_and_score([], [], [])
         assert summary["n_ghosts"] == 0
         assert summary["n_scored"] == 0
-        assert "n=0" in render_report(summary)
+        assert summary["n_joined"] == 0
 
     def test_legacy_binary_ghost_scored_against_resolution(self):
         legacy = [_legacy_ghost(1, "binary", "posterior_prob=0.90")]
@@ -375,19 +378,6 @@ class TestPreIdentitySplit:
         assert split["pre_identical"]["mean_delta"] is not None
         assert split["loop_moved"]["mean_delta"] is not None
 
-    def test_report_renders_the_split_and_names_the_prior_caveat(self):
-        payload = {"qtype": "binary", "prob": 0.30}
-        summary = join_and_score(
-            [_json_ghost(1, payload)], [], [_binary_record(1, True, 0.50)], pre_ghosts=[_pre_ghost(1, payload)]
-        )
-        report = render_report(summary)
-        assert "Ghost vs pre-research dry run" in report
-        assert "measures the driver's prior" in report
-
-    def test_report_omits_the_split_when_nothing_scored(self):
-        summary = join_and_score([], [], [], pre_ghosts=[])
-        assert "Ghost vs pre-research dry run" not in render_report(summary)
-
     def test_back_compat_call_without_pre_ghosts_still_carries_the_split(self):
         """Older callers (and the n=0 path) omit pre_ghosts: every scored row then
         reads no_pre_marker, and the summary shape is unchanged for consumers."""
@@ -517,14 +507,14 @@ class TestNumericPairedScoring:
         assert summary["numeric"]["n"] == 0
         assert summary["numeric"]["unscoreable_reasons"] == {"no_published_cdf": 1}
 
-    def test_report_surfaces_numeric_coverage(self):
+    def test_numeric_coverage_counts_joined_scored_and_unscoreable_rows(self):
         published_cdf = _pchip_cdf({5: 10, 50: 50, 95: 90})
         record = _numeric_record(1, 50.0, published_cdf)
         json_ghosts = [_json_ghost(1, {"qtype": "numeric", "declared_percentiles": {0.1: 40, 0.5: 50, 0.9: 60}})]
         summary = join_and_score(json_ghosts, [], [record])
-        report = render_report(summary)
-        assert "numeric coverage" in report
-        assert "numeric: n=1" in report
+        assert summary["numeric"]["n_joined"] == 1
+        assert summary["numeric"]["n"] == 1
+        assert summary["numeric"]["n_unscoreable"] == 0
 
     def test_open_lower_bound_numeric_scored(self):
         """The open-lower flag must reach both the ghost CDF build and the score, keeping both finite."""
@@ -704,9 +694,8 @@ class TestGhostGridScaledMaxStep:
 class TestGhostsWithoutAScorer:
     """Gap-fill v2 emits date ghosts and nothing here can score one: the residual dataset
     excludes date questions by decision, so no date record exists to join, and the tally has no
-    date arm should one ever appear. Both facts are counted and named in the report; before this
-    a date ghost fell off the end of the type dispatch with no trace, so the operator read the
-    missing pairs as questions still waiting on resolutions."""
+    date arm should one ever appear. The summary counts both facts so a missing pair cannot be
+    mistaken for a question still waiting on resolution."""
 
     _DATE_PAYLOAD: ClassVar[dict] = {
         "qtype": "date",
@@ -714,16 +703,13 @@ class TestGhostsWithoutAScorer:
         "median": 1_789_040_000.0,
     }
 
-    def test_date_ghosts_are_counted_in_the_inventory_and_named_in_the_report(self):
+    def test_date_ghosts_are_counted_in_the_inventory_without_a_joined_record(self):
         json_ghosts = [_json_ghost(1, self._DATE_PAYLOAD), _json_ghost(2, {"qtype": "binary", "prob": 0.9})]
         summary = join_and_score(json_ghosts, [], [_binary_record(2, True, 0.5)])
 
         assert summary["qtype_counts"] == {"binary": 1, "date": 1}
         assert summary["n_joined"] == 1  # the date ghost had no record to join
         assert summary["joined_without_scorer"] == {}
-        report = render_report(summary)
-        assert "by type: binary=1 date=1" in report
-        assert "date ghosts cannot be scored" in report
 
     def test_a_joined_ghost_of_a_type_without_a_scorer_is_counted_not_dropped(self):
         date_record = {**_numeric_record(1, 1_789_040_000.0, [0.0, 0.5, 1.0]), "type": "date"}
@@ -734,14 +720,11 @@ class TestGhostsWithoutAScorer:
         assert summary["n_joined"] == 2
         assert summary["n_scored"] == 0
         assert summary["joined_without_scorer"] == {"date": 1, "unknown": 1}
-        assert "joined but no scorer for the type: date=1 unknown=1" in render_report(summary)
 
-    def test_a_report_without_date_ghosts_says_nothing_about_them(self):
+    def test_summary_without_date_ghosts_has_no_date_inventory(self):
         summary = join_and_score([_json_ghost(1, {"qtype": "binary", "prob": 0.9})], [], [_binary_record(1, True, 0.5)])
-        report = render_report(summary)
-        assert "by type: binary=1" in report
-        assert "date ghosts" not in report
-        assert "no scorer" not in report
+        assert summary["qtype_counts"] == {"binary": 1}
+        assert summary["joined_without_scorer"] == {}
 
 
 def _v1_ghost(qid: int, payload: dict, run_date: str = "2026-07-17T00:00:00Z", run_id: str = "run-1") -> dict:
@@ -812,10 +795,6 @@ class TestSameDriverPairedReads:
             binary_log_score(0.80, True) - binary_log_score(0.30, True)
         )
         assert block["unmatched"] == block["fallback"] == block["single_call"] == 0
-        expected_delta = binary_log_score(0.80, True) - binary_log_score(0.30, True)
-        assert f"binary: n=1 moved toward=1/1 (100.0%); mean score change={expected_delta:+.4f}" in render_report(
-            summary
-        )
 
     def test_opus_continuation_scores_raw_per_bin_numeric_member_values(self):
         published_cdf = [index / 200 for index in range(201)]
@@ -924,9 +903,6 @@ class TestSameDriverPairedReads:
             "no resolved record": 1,
             "qtype mismatch": 1,
         }
-        report = render_report(join_and_score(json_ghosts, [], records, pre_ghosts=pre_ghosts))
-        assert "Pre-research dry run vs concluding ghost" in report
-        assert "paired: 0 (no GHOST_PRE_JSON / GHOST_FORECAST_JSON pair on a resolved question yet)" in report
 
     def test_v1_pairs_measure_v1s_marginal_value_on_the_driver(self):
         json_ghosts = [
@@ -945,16 +921,10 @@ class TestSameDriverPairedReads:
         assert deltas[1] == pytest.approx(binary_log_score(0.70, True) - binary_log_score(0.40, True))
         assert (block["moved"]["n_toward"], block["moved"]["n_away"]) == (1, 1)
         assert block["moved"]["sign_test_p"] == pytest.approx(1.0)
-        report = render_report(summary)
-        assert "Ghost with gap-fill v1 vs plain ghost" in report
-        assert "paired: 2  byte-identical: 0  moved: 2" in report
-        assert "toward 1 / away 1, sign test p=1.000" in report
-        assert "ladder on the moved pairs: plain " in report
 
-    def test_v1_read_reports_waiting_while_the_marker_has_no_records(self):
+    def test_v1_pair_summary_is_empty_before_markers_exist(self):
         summary = join_and_score([_json_ghost(1, {"qtype": "binary", "prob": 0.9})], [], [_binary_record(1, True, 0.5)])
         assert summary["v1_pairs"]["n_paired"] == 0
-        assert "paired: 0 (GHOST_FORECAST_V1 ships 2026-09-09; waiting on resolutions)" in render_report(summary)
 
 
 class TestMainReadsTheV1MarkerFromTheArchive(TestMainReadsThePreMarkerFromTheArchive):

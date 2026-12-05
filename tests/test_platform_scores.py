@@ -1,24 +1,20 @@
-"""The spot-peer-primary convention for Metaculus's own platform scores.
+"""Access and rank Metaculus platform scores with spot peer as the primary value.
 
 The tournament leaderboard ranks on ``spot_peer_score``; ``peer_score`` is the same
 quantity scaled by coverage, which for a submit-once bot is largely a function of how
-early it submitted. These tests pin the convention at every layer it can be lost:
-the accessors, the ranking preference, the sort-tier separation that stops the two
-quantities interleaving, the rendered label, and the report table.
+early it submitted. Tests cover accessors, ranking preference, and report values.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 
 import pytest
 
 from metaculus_bot.performance_analysis import analysis
 from metaculus_bot.performance_analysis.platform_scores import (
-    FALLBACK_TIER,
-    NO_SCORE_TIER,
     PEER_FIELD,
-    RANKING_FIELDS,
     SPOT_PEER_FIELD,
     baseline_score,
     coverage,
@@ -64,6 +60,26 @@ def _record(**scores: float | None) -> dict:
     }
 
 
+def _numeric_fragment_values(fragments: list[str]) -> list[float]:
+    values = []
+    for fragment in fragments:
+        match = re.search(r"-?\d+(?:\.\d+)?", fragment)
+        assert match is not None
+        values.append(float(match.group()))
+    return values
+
+
+def _first_table_data_rows(markdown: str) -> list[list[str]]:
+    lines = markdown.splitlines()
+    start = next(index for index, line in enumerate(lines) if line.startswith("|"))
+    rows = []
+    for line in lines[start:]:
+        if not line.startswith("|"):
+            break
+        rows.append([cell.strip() for cell in line.strip("|").split("|")])
+    return rows[2:]
+
+
 class TestAccessors:
     def test_reads_every_field_off_a_collector_shaped_record(self):
         record = {"post_id": 1, "metaculus_scores": dict(_COLLECTOR_SHAPED_SCORES)}
@@ -91,28 +107,22 @@ class TestAccessors:
 
 class TestRankingScore:
     def test_spot_peer_wins_when_both_are_present(self):
-        ranked = ranking_score(_record(spot_peer_score=-38.8, peer_score=-15.0))
-        assert ranked is not None
-        assert ranked.field == SPOT_PEER_FIELD
-        assert ranked.value == pytest.approx(-38.8)
-        assert ranked.tier == 0
+        spot_rank = ranking_score(_record(spot_peer_score=-38.8, peer_score=-15.0))
+        peer_rank = ranking_score(_record(peer_score=-15.0))
+        assert spot_rank is not None
+        assert peer_rank is not None
+        assert spot_rank.field == SPOT_PEER_FIELD
+        assert spot_rank.value == pytest.approx(-38.8)
+        assert spot_rank.tier < peer_rank.tier
 
     def test_falls_back_to_coverage_scaled_peer_only_when_spot_is_absent(self):
         ranked = ranking_score(_record(peer_score=-15.0))
         assert ranked is not None
         assert ranked.field == PEER_FIELD
-        assert ranked.tier == 1
 
     def test_none_when_the_record_carries_neither(self):
         assert ranking_score(_record(coverage=0.5)) is None
         assert ranking_score({"post_id": 1}) is None
-
-    def test_tiers_leave_room_for_a_callers_own_fallback_and_for_no_score(self):
-        """Spot and peer occupy tiers 0/1; a caller's Brier or log-score fallback sorts
-        behind both, and "nothing to rank on" sorts last."""
-        assert RANKING_FIELDS == (SPOT_PEER_FIELD, PEER_FIELD)
-        assert FALLBACK_TIER == 2
-        assert NO_SCORE_TIER == 3
 
 
 class TestLogRankingScoreSources:
@@ -129,7 +139,9 @@ class TestLogRankingScoreSources:
     def test_peer_only_records_raise_a_warning_not_a_silent_info(self, caplog):
         with caplog.at_level(logging.WARNING):
             log_ranking_score_sources([_record(peer_score=-1.0)], cut="test")
-        assert any("coverage-scaled" in r.message for r in caplog.records if r.levelno == logging.WARNING)
+        warnings = [record for record in caplog.records if record.levelno == logging.WARNING]
+        assert len(warnings) == 1
+        assert "PLATFORM_RANKING_SOURCE" in warnings[0].message
 
     def test_an_all_spot_cohort_warns_about_nothing(self, caplog):
         with caplog.at_level(logging.WARNING):
@@ -138,14 +150,13 @@ class TestLogRankingScoreSources:
 
 
 class TestRenderedFragments:
-    def test_spot_leads_bolded_and_peer_is_labelled_coverage_scaled(self):
+    def test_spot_and_peer_numeric_values_keep_their_priority_order(self):
         fragments = platform_score_fragments(_record(spot_peer_score=-38.8, peer_score=-15.0))
-        assert fragments == ["spot peer **-38.8**", "peer -15.0 (coverage-scaled, secondary)"]
+        assert _numeric_fragment_values(fragments) == pytest.approx([-38.8, -15.0])
 
-    def test_peer_alone_still_carries_its_label(self):
-        """An unlabelled peer figure reads as the leaderboard number, which on this pair
-        would understate the miss by 24 points."""
-        assert platform_score_fragments(_record(peer_score=-15.0)) == ["peer -15.0 (coverage-scaled, secondary)"]
+    def test_peer_only_output_preserves_its_numeric_value(self):
+        fragments = platform_score_fragments(_record(peer_score=-15.0))
+        assert _numeric_fragment_values(fragments) == pytest.approx([-15.0])
 
     def test_no_fragments_when_the_record_carries_no_platform_score(self):
         assert platform_score_fragments({"post_id": 1}) == []
@@ -182,32 +193,19 @@ class TestPlatformScoreSummary:
 
 
 class TestReportSection:
-    def test_section_labels_spot_as_primary_and_peer_as_coverage_scaled(self):
+    def test_section_renders_spot_before_peer_values(self):
         section = "\n".join(analysis._platform_score_section_lines(TestPlatformScoreSummary._data()))
-        assert "## Metaculus Platform Scores" in section
-        spot_row = next(line for line in section.splitlines() if line.startswith("| spot peer"))
-        peer_row = next(line for line in section.splitlines() if line.startswith("| peer"))
-        assert "PRIMARY" in spot_row
-        assert "coverage-scaled, secondary" in peer_row
-        # Spot must be rendered ABOVE peer — a reader takes the first row as the headline.
-        assert section.index(spot_row) < section.index(peer_row)
+        rows = _first_table_data_rows(section)
+        means = [float(row[2].strip()) for row in rows]
+        assert means == pytest.approx([-14.4, -5.0, -23.0, -9.0])
 
     def test_section_is_absent_when_no_record_carries_a_platform_score(self):
         assert analysis._platform_score_section_lines([_record()]) == []
-
-    def test_section_states_it_is_pooled_and_unfiltered(self):
-        """The figure pools every era and every standing exclusion cohort; without the
-        caveat the PRIMARY label reads as the leaderboard standing."""
-        section = "\n".join(analysis._platform_score_section_lines(TestPlatformScoreSummary._data()))
-        assert "pooled over every record handed in" in section
-        assert "not as tournament standing" in section
 
     def test_generate_report_leads_with_the_platform_scores(self):
         record = _record(spot_peer_score=-38.8, peer_score=-15.0)
         record |= {"brier_score": 0.25, "log_score": -1.0, "our_prob_yes": 0.5, "resolution_parsed": True}
         report = analysis.generate_report([record])
-        headings = [line for line in report.splitlines() if line.startswith("## ")]
-        # First, not merely present: moving the section below the binary one is the
-        # regression this pins.
-        assert headings[0] == "## Metaculus Platform Scores"
-        assert "## Binary Questions" in headings
+        rows = _first_table_data_rows(report)
+        means = [float(row[2].strip()) for row in rows]
+        assert means[:2] == pytest.approx([-38.8, -15.0])

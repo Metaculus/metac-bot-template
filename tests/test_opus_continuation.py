@@ -122,7 +122,6 @@ class TestContinuationFallback:
             )
         assert prediction.prediction_value == pytest.approx(0.22)
         assert "bundle and transcript" in prompts[0]
-        assert "Research is in the preceding conversation" not in prompts[0]
         assert timeouts == [300.0, 200.0 if failure == "stall" else 485.0]
         assert any("forecast_method=fallback" in record.getMessage() for record in caplog.records)
 

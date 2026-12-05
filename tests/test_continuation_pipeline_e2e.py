@@ -122,12 +122,10 @@ class TestForecastPipeline:
             "The unemployment rate was 4.1 percent in June." in prompt and "0.98765" not in prompt
             for prompt in peer_prompts
         )
-        assert all("Research agent transcript" in prompt for prompt in peer_prompts)
         assert any(f"Model: {OPUS_FORECASTER.model}" in p.reasoning for p in output.predictions)
         comment = bot._create_comment(question, [output], output.predictions[0].prediction_value, 0, 0)
         research_section = comment.split("# RESEARCH", 1)[1].split("# FORECASTS", 1)[0]
         assert "Agentic Research Findings" in research_section
-        assert "Research agent transcript" not in research_section
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("reason", ["model-mismatch", "revert-switch"])
@@ -138,8 +136,10 @@ class TestForecastPipeline:
         driver = "other/model" if reason == "model-mismatch" else GAP_FILL_V2_FALLBACK_CONFIG.model
         transport = FakeLlm([])
         context = ContinuationContext([], [], transport, driver)
+        transcript_body = "transcript-only evidence"
+        bundle = "bundle and findings"
         result = ResearchLoopResult(
-            driver, "concluded", "findings", "## Research agent transcript\n\nevidence", context
+            driver, "concluded", "findings", f"## Research agent transcript\n\n{transcript_body}", context
         )
         bot = make_e2e_bot(AggregationStrategy.MEAN, is_benchmarking=False, min_forecasters_to_publish=1)
         bot._forecaster_llms = [GeneralLlm(model=OPUS_FORECASTER.model)]
@@ -150,7 +150,7 @@ class TestForecastPipeline:
             return CANNED_BINARY_REASONING
 
         async def research(_question, time_budget=None):
-            return "bundle and findings", result
+            return bundle, result
 
         monkeypatch.setattr(GeneralLlm, "invoke", invoke)
         with patch.object(bot, "run_research_with_loop", research), patch.object(bot, "_get_notepad") as notepad:
@@ -158,8 +158,9 @@ class TestForecastPipeline:
             output = await bot._research_and_make_predictions(make_real_binary_question())
         assert len(output.predictions) == 1
         assert not transport.calls
-        assert "bundle and findings" in prompts[0]
-        assert "Research agent transcript" in prompts[0]
+        assert bundle in prompts[0]
+        assert transcript_body in prompts[0]
+        assert transcript_body not in output.research_report
         assert any("forecast_method=single_call" in record.getMessage() for record in caplog.records)
 
     @pytest.mark.asyncio

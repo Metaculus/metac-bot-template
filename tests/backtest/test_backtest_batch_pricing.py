@@ -9,55 +9,12 @@ from metaculus_bot.backtest.run_dir import CallRow
 from metaculus_bot.constants import CROSS_POLLINATION_BENCH_SONNET_MODEL
 
 
-def test_sonnet_is_selectable_without_changing_the_default_cross_pollination_roster() -> None:
+def test_sonnet_is_available_as_an_opt_in_model() -> None:
     sonnet = model_by_label("sonnet")
 
-    assert tuple(model.label for model in CHEAP_MODELS) == ("haiku", "deepseek", "glm")
-    assert tuple(model.label for model in ALL_CHEAP_AND_SONNET_MODELS) == ("haiku", "deepseek", "glm", "sonnet")
+    assert sonnet in ALL_CHEAP_AND_SONNET_MODELS
+    assert sonnet not in CHEAP_MODELS
     assert sonnet.slug == CROSS_POLLINATION_BENCH_SONNET_MODEL
-    assert (sonnet.provider_only, sonnet.upstream_provider, sonnet.key_route) == ("anthropic", "Anthropic", "shared")
-    assert (
-        sonnet.input_usd_per_m,
-        sonnet.output_usd_per_m,
-        sonnet.cache_read_usd_per_m,
-        sonnet.cache_write_usd_per_m,
-    ) == (2.0, 10.0, 0.10, 2.50)
-    assert (
-        sonnet.batch_input_usd_per_m,
-        sonnet.batch_output_usd_per_m,
-        sonnet.batch_cache_read_usd_per_m,
-        sonnet.batch_cache_write_usd_per_m,
-    ) == (1.0, 5.0, 0.05, 1.25)
-
-
-@pytest.mark.parametrize(
-    ("label", "sync_input", "sync_output", "sync_cache_read", "batch_input", "batch_output", "batch_cache_read"),
-    [
-        ("haiku", 0.10, 0.50, 0.01, 0.05, 0.25, 0.005),
-        ("deepseek", 0.15, 0.60, 0.003, 0.075, 0.30, 0.0015),
-        ("glm", 0.15, 0.50, 0.03, 0.075, 0.25, 0.015),
-    ],
-)
-def test_batch_prices_are_pinned_per_model(
-    label: str,
-    sync_input: float,
-    sync_output: float,
-    sync_cache_read: float,
-    batch_input: float,
-    batch_output: float,
-    batch_cache_read: float,
-) -> None:
-    model = model_by_label(label)
-    assert (model.input_usd_per_m, model.output_usd_per_m, model.cache_read_usd_per_m) == (
-        sync_input,
-        sync_output,
-        sync_cache_read,
-    )
-    assert (model.batch_input_usd_per_m, model.batch_output_usd_per_m, model.batch_cache_read_usd_per_m) == (
-        batch_input,
-        batch_output,
-        batch_cache_read,
-    )
 
 
 def test_batch_smoke_cost_and_uncached_summary_use_batch_rates() -> None:
@@ -114,6 +71,7 @@ def test_batch_smoke_cost_and_uncached_summary_use_batch_rates() -> None:
 
 def test_cache_summary_uses_each_arm_recorded_mode() -> None:
     model = model_by_label("haiku")
+    assert model.batch_input_usd_per_m is not None
     first = CallRow(101, "binary", "production_prompt", "haiku", 1, "scored", "x", prompt_tokens=100, reply_text="x")
     update = CallRow(101, "binary", "peers_full", "haiku", 1, "scored", "x", prompt_tokens=100, reply_text="x")
     result = report.cache_summary(
@@ -124,7 +82,9 @@ def test_cache_summary_uses_each_arm_recorded_mode() -> None:
             (update.arm, update.model): True,
         },
     )
-    assert result["haiku"]["uncached_rate_usd"] == pytest.approx(100 * (0.10 + 0.05) / 1_000_000)
+    assert result["haiku"]["uncached_rate_usd"] == pytest.approx(
+        100 * (model.input_usd_per_m + model.batch_input_usd_per_m) / 1_000_000
+    )
 
 
 def test_build_results_reads_batch_mode_from_run_metadata(monkeypatch: pytest.MonkeyPatch) -> None:

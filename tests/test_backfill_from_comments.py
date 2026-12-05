@@ -209,10 +209,6 @@ class TestExtractResearchText:
 
         result = extract_research_text(SAMPLE_COMMENT_FULL)
         assert result is not None
-        assert "News Articles (AskNews)" in result
-        assert "Web Research (Native Search)" in result
-        assert "Web Research (Google Search via Gemini)" in result
-        assert "Targeted Gap-Fill (second pass)" in result
         assert "Here are the relevant news articles about topic X." in result
         assert "Regulations were passed in March 2026." in result
 
@@ -369,12 +365,8 @@ class TestNewResearchBlocksFromComments:
 
         # Begins at the first provider section (## Report 1 Research header is
         # stripped), includes every new block...
-        assert research.startswith("## News Articles (AskNews)")
-        assert "## Provider Diagnostics" in research
         assert "- native_search: ok | 9044 chars | 41210 ms" in research
-        assert "## Prediction Market Snapshot" in research
         assert "- **Polymarket** <https://polymarket.com/event/x>: resolves YES if X happens: 55%" in research
-        assert "### URL Context Fetches" in research
         assert "_url_context: none_" in research
         assert "<!-- financial_routing: fred=[] tickers=['ACME'] extracted=['ACME'] unknown=[] -->" in research
 

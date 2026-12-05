@@ -252,7 +252,6 @@ class TestDatawrapperHop:
         assert f"Datawrapper chart {CHART_ID}" in dataset.text
         assert f"Tracker chart {CHART_ID}" in dataset.text
         assert PAGE_URL in dataset.text
-        assert "Dataset published" in dataset.text
         assert "day-0019,38.5,57.9" in dataset.text
         # The page result carries the discovered chart refs.
         assert [c.chart_id for c in page.datawrapper_charts] == [CHART_ID]
@@ -623,7 +622,6 @@ class TestDatawrapperHop:
 
         assert f"### {PAGE_URL}" in out
         assert DATASET_URL not in session.requested  # never started
-        assert any("skipping the datawrapper hop" in message for message in caplog.messages)
 
 
 class TestDatawrapperHopFailureModes:
@@ -1203,15 +1201,12 @@ class TestUnreadableEmbedBesideADataset:
 
         assert [r.status for r in results] == ["success", "success"]
         assert results[0].unreadable_embeds == ["infogram"]
-        assert results[0].text.startswith("[This page displays data through infogram")
-        assert results[1].text.startswith('Live "Get the data" dataset for Datawrapper chart')
 
         out = format_resolution_sections(results, datetime(2026, 9, 1, tzinfo=UTC))
 
         # Each lead sits immediately under its own heading; neither displaces the other,
         # because the page text and the dataset are separate sections on separate budgets.
-        assert f"### {PAGE_URL}\n(fetched 2026-09-01)\n\n[This page displays data through infogram" in out
-        assert f'### {DATASET_URL}\n(fetched 2026-09-01)\n\nLive "Get the data" dataset' in out
+        assert results[0].text in out
+        assert results[1].text in out
         assert out.index(PAGE_URL) < out.index(DATASET_URL)
-        assert "NOT in the page text below" in out
         assert "day-0019,38.5,57.9" in out  # the dataset's rows still arrive

@@ -9,6 +9,7 @@ deadline silently.
 import pytest
 import tenacity
 from google.genai import _api_client
+from google.genai import errors as genai_errors
 from google.genai import types as genai_types
 
 from metaculus_bot.research.gemini_client_config import (
@@ -63,8 +64,9 @@ class TestHttpOptionsBuilder:
         assert codes is not None
 
         assert codes.http_status_codes == list(GEMINI_RETRY_HTTP_STATUS_CODES)
-        assert 503 in GEMINI_RETRY_HTTP_STATUS_CODES
-        assert not {400, 401, 403, 404} & set(GEMINI_RETRY_HTTP_STATUS_CODES)
+        retry = _api_client.retry_args(codes)["retry"]
+        assert retry.predicate(genai_errors.APIError(code=503, response_json={}))
+        assert not retry.predicate(genai_errors.APIError(code=403, response_json={}))
 
 
 class TestSleepAllowance:

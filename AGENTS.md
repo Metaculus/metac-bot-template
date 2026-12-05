@@ -178,6 +178,7 @@ Each has cost real work at least once. The group's pointer carries the reasoning
 - Patch a name where it is USED: every `Fred` / `fetch_series` target is `research.fred_rendering`, not
   `financial_data`, and hoisting a late-bound import binds the unpatched object and defeats the test.
 - Fix all occurrences: if you found a bug pattern, grep for its siblings.
+- Tests check caller-visible behavior, not wording or current constant values; see global rule #no-brittle-tests.
 
 ## Development, commits, API notes
 

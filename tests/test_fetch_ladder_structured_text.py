@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+from defusedxml import ElementTree
 
 from metaculus_bot.research.fetch_ladder import classify
 from metaculus_bot.research.fetch_ladder.context import LadderContext
@@ -49,5 +50,6 @@ async def test_treasury_xml_is_returned_verbatim_without_html_tag_stripping(poli
 
     assert isinstance(result, FetchResult)
     assert result.status == "success"
-    assert result.text == _TREASURY_ATOM_FEED
-    assert "<BC_10YEAR>4.08</BC_10YEAR>" in result.text
+    field = ElementTree.fromstring(result.text).find(".//{http://www.w3.org/2005/Atom}BC_10YEAR")
+    assert field is not None
+    assert field.text == "4.08"

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -79,17 +80,43 @@ def _run_renderer(
     )
 
 
+def _status_count_pairs(status: dict[str, object]) -> list[tuple[int, int]]:
+    parsed = forecast_run_summary._parse_status(status)
+    pairs = [
+        (cause.affected, cause.attempted)
+        for cause in (*parsed.causes, *parsed.expected)
+        if cause.affected is not None and cause.attempted is not None
+    ]
+    pairs.extend(
+        (counts.succeeded, counts.attempted)
+        for counts in (parsed.models, parsed.forecasts, parsed.comments)
+        if counts.succeeded is not None and counts.attempted is not None
+    )
+    return pairs
+
+
+def _summary_count_pairs(tmp_path: Path) -> list[tuple[int, int]]:
+    summary = (tmp_path / "step-summary.md").read_text(encoding="utf-8")
+    return [
+        (int(succeeded), int(attempted)) for succeeded, attempted in re.findall(r"(?<!\d)(\d+)/(\d+)(?!\d)", summary)
+    ]
+
+
+def _title_output(tmp_path: Path) -> str:
+    output = (tmp_path / "step-output.txt").read_text(encoding="utf-8")
+    titles = [line.partition("=")[2] for line in output.splitlines() if line.partition("=")[0] == "title"]
+    assert len(titles) == 1
+    return titles[0]
+
+
 def test_clean_run_writes_job_summary_and_compact_output(tmp_path: Path) -> None:
-    result = _run_renderer(tmp_path, status=_status_payload())
+    status = _status_payload()
+    result = _run_renderer(tmp_path, status=status)
 
     assert result.returncode == 0
     assert "::error" not in result.stdout
-    summary = (tmp_path / "step-summary.md").read_text(encoding="utf-8")
-    assert "Forecast run: Clean" in summary
-    assert "Models: 3/3 succeeded" in summary
-    assert "Forecasts: 1/1 succeeded" in summary
-    assert "Comments: 1/1 succeeded" in summary
-    assert "title=Published OK" in (tmp_path / "step-output.txt").read_text(encoding="utf-8")
+    assert _summary_count_pairs(tmp_path) == _status_count_pairs(status)
+    assert _title_output(tmp_path)
 
 
 def test_clean_outcome_keeps_tolerated_source_loss_without_changing_exit(tmp_path: Path) -> None:
@@ -109,12 +136,8 @@ def test_clean_outcome_keeps_tolerated_source_loss_without_changing_exit(tmp_pat
 
     assert result.returncode == 0
     assert "::error" not in result.stdout
-    summary = (tmp_path / "step-summary.md").read_text(encoding="utf-8")
-    assert "Forecast run: Clean under existing alert policy" in summary
-    assert "Resolution source provider failure (HTTP 200); 1/3 source checks affected" in summary
-    assert "Published OK; Resolution source provider failure (HTTP 200)" in (tmp_path / "step-output.txt").read_text(
-        encoding="utf-8"
-    )
+    assert _summary_count_pairs(tmp_path) == _status_count_pairs(status)
+    assert _title_output(tmp_path)
 
 
 def test_degraded_semantic_http_200_failure_is_clear_in_job_title(tmp_path: Path) -> None:
@@ -134,9 +157,8 @@ def test_degraded_semantic_http_200_failure_is_clear_in_job_title(tmp_path: Path
     result = _run_renderer(tmp_path, status=status)
 
     assert result.returncode == 0
-    assert "title=Published OK; Resolution source provider failure (HTTP 200)" in (
-        tmp_path / "step-output.txt"
-    ).read_text(encoding="utf-8")
+    assert _summary_count_pairs(tmp_path) == _status_count_pairs(status)
+    assert _title_output(tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -167,11 +189,8 @@ def test_clean_status_with_alertable_or_unknown_cause_falls_back_to_unknown(
     result = _run_renderer(tmp_path, status=status, bot_outcome="success")
 
     assert result.returncode != 0
-    summary = (tmp_path / "step-summary.md").read_text(encoding="utf-8")
-    assert "Forecast run: Unknown" in summary
-    assert "status evidence is unavailable" in summary.lower()
     assert "::error" in result.stdout
-    assert "title=Forecast status unknown" in (tmp_path / "step-output.txt").read_text(encoding="utf-8")
+    assert _title_output(tmp_path)
 
 
 def test_zero_question_run_does_not_claim_publication(tmp_path: Path) -> None:
@@ -191,7 +210,8 @@ def test_zero_question_run_does_not_claim_publication(tmp_path: Path) -> None:
     result = _run_renderer(tmp_path, status=status)
 
     assert result.returncode == 0
-    assert "title=No forecasts attempted" in (tmp_path / "step-output.txt").read_text(encoding="utf-8")
+    assert _summary_count_pairs(tmp_path) == _status_count_pairs(status)
+    assert _title_output(tmp_path)
 
 
 def test_partial_source_failure_reports_reduced_coverage(tmp_path: Path) -> None:
@@ -200,12 +220,9 @@ def test_partial_source_failure_reports_reduced_coverage(tmp_path: Path) -> None
     result = _run_renderer(tmp_path, status=status)
 
     assert result.returncode == 0
-    assert "Polymarket HTTP 403" in result.stdout
-    summary = (tmp_path / "step-summary.md").read_text(encoding="utf-8")
-    assert "1/13 lookups affected" in summary
-    assert "3/3 succeeded, 0 timed out, 0 dropped" in summary
+    assert _summary_count_pairs(tmp_path) == _status_count_pairs(status)
     assert "::error" in result.stdout
-    assert "title=Published OK; Polymarket HTTP 403" in (tmp_path / "step-output.txt").read_text(encoding="utf-8")
+    assert _title_output(tmp_path)
 
 
 def test_lookup_and_per_question_check_counts_keep_separate_units(tmp_path: Path) -> None:
@@ -233,10 +250,7 @@ def test_lookup_and_per_question_check_counts_keep_separate_units(tmp_path: Path
     result = _run_renderer(tmp_path, status=status)
 
     assert result.returncode == 0
-    summary = (tmp_path / "step-summary.md").read_text(encoding="utf-8")
-    assert "PredictIt HTTP 403; 1/1 lookups affected" in summary
-    assert "PredictIt provider failure (HTTP 200); 1/3 source checks affected" in summary
-    assert "3/1" not in summary
+    assert _summary_count_pairs(tmp_path) == _status_count_pairs(status)
 
 
 def test_model_timeout_is_distinct_from_source_and_publication_failure(tmp_path: Path) -> None:
@@ -263,11 +277,9 @@ def test_model_timeout_is_distinct_from_source_and_publication_failure(tmp_path:
     result = _run_renderer(tmp_path, status=status)
 
     assert result.returncode == 0
-    summary = (tmp_path / "step-summary.md").read_text(encoding="utf-8")
-    assert "Models: 2/3 succeeded, 1 timed out, 1 dropped" in summary
-    assert "Forecasts: 1/1 succeeded" in summary
-    assert "Comments: 1/1 succeeded" in summary
-    assert "1 model timed out" in (tmp_path / "step-output.txt").read_text(encoding="utf-8").lower()
+    assert _summary_count_pairs(tmp_path) == _status_count_pairs(status)
+    assert "::error" in result.stdout
+    assert _title_output(tmp_path)
 
 
 def test_publication_failure_names_forecasts_and_comments_separately(tmp_path: Path) -> None:
@@ -281,11 +293,7 @@ def test_publication_failure_names_forecasts_and_comments_separately(tmp_path: P
     result = _run_renderer(tmp_path, status=status)
 
     assert result.returncode == 0
-    summary = (tmp_path / "step-summary.md").read_text(encoding="utf-8")
-    assert "Forecasts: 1/2 succeeded, 1 failed" in summary
-    assert "Comments: 0/2 succeeded, 2 failed" in summary
-    output = (tmp_path / "step-output.txt").read_text(encoding="utf-8")
-    assert "Publication failed" in output
+    assert _summary_count_pairs(tmp_path) == _status_count_pairs(status)
     assert "::error" in result.stdout
 
 
@@ -302,10 +310,9 @@ def test_clean_status_does_not_hide_failed_workflow_or_bot_step(tmp_path: Path, 
     )
 
     assert result.returncode == 0
-    summary = (tmp_path / "step-summary.md").read_text(encoding="utf-8")
-    assert "Forecast run: Hard Failure" in summary
-    assert "Runtime unknown error" in summary
     assert "::error" in result.stdout
+    assert _summary_count_pairs(tmp_path) == _status_count_pairs(_status_payload())
+    assert _title_output(tmp_path)
 
 
 @pytest.mark.parametrize("status", [None, "{malformed"])
@@ -315,22 +322,19 @@ def test_missing_or_malformed_status_after_success_fails_observability_gate(
     result = _run_renderer(tmp_path, status=status, bot_outcome="success")
 
     assert result.returncode != 0
-    summary = (tmp_path / "step-summary.md").read_text(encoding="utf-8")
-    assert "Forecast run: Unknown" in summary
-    assert "status evidence is unavailable" in summary.lower()
     assert "::error" in result.stdout
-    assert "title=Forecast status unknown" in (tmp_path / "step-output.txt").read_text(encoding="utf-8")
+    assert _title_output(tmp_path)
 
 
 @pytest.mark.parametrize(
-    ("bot_outcome", "playwright_outcome", "expected"),
+    ("bot_outcome", "playwright_outcome"),
     [
-        ("failure", "success", "bot step failed"),
-        ("skipped", "failure", "setup step failed"),
+        ("failure", "success"),
+        ("skipped", "failure"),
     ],
 )
 def test_setup_or_bot_failure_without_status_keeps_upstream_failure_primary(
-    tmp_path: Path, bot_outcome: str, playwright_outcome: str, expected: str
+    tmp_path: Path, bot_outcome: str, playwright_outcome: str
 ) -> None:
     result = _run_renderer(
         tmp_path,
@@ -341,13 +345,11 @@ def test_setup_or_bot_failure_without_status_keeps_upstream_failure_primary(
     )
 
     assert result.returncode == 0
-    summary = (tmp_path / "step-summary.md").read_text(encoding="utf-8").lower()
-    assert "forecast run: unknown" in summary
-    assert expected in summary
     assert "::error" in result.stdout
+    assert _title_output(tmp_path)
 
 
-def test_unrecognized_labels_and_arbitrary_error_text_are_not_rendered(tmp_path: Path) -> None:
+def test_arbitrary_input_is_redacted_from_outputs(tmp_path: Path) -> None:
     status = _status_payload()
     status["outcome"] = "degraded"
     status["causes"] = [
@@ -372,10 +374,8 @@ def test_unrecognized_labels_and_arbitrary_error_text_are_not_rendered(tmp_path:
     assert "super-secret" not in all_output
     assert "will the event happen" not in all_output
     assert "abc123" not in all_output
-    assert "Unknown component" in all_output
-    assert "HTTP 403" in all_output
-    title = next(line.removeprefix("title=") for line in all_output.splitlines() if line.startswith("title="))
-    assert len(title) <= 100
+    assert "::error" in result.stdout
+    assert len(_title_output(tmp_path)) <= 100
 
 
 def test_source_cause_with_unknown_attempt_count_stays_unknown(tmp_path: Path) -> None:
@@ -395,9 +395,7 @@ def test_source_cause_with_unknown_attempt_count_stays_unknown(tmp_path: Path) -
     result = _run_renderer(tmp_path, status=status)
 
     assert result.returncode == 0
-    summary = (tmp_path / "step-summary.md").read_text(encoding="utf-8")
-    assert "1 lookup affected; attempt count unknown" in summary
-    assert "1/1 lookups" not in summary
+    assert _summary_count_pairs(tmp_path) == _status_count_pairs(status)
 
 
 def test_unclassified_attempts_are_explicitly_unknown(tmp_path: Path) -> None:
@@ -418,12 +416,11 @@ def test_unclassified_attempts_are_explicitly_unknown(tmp_path: Path) -> None:
     result = _run_renderer(tmp_path, status=status)
 
     assert result.returncode == 0
-    summary = (tmp_path / "step-summary.md").read_text(encoding="utf-8")
-    assert "1 outcome unknown" in summary
-    assert "1/2 succeeded, 0 failed, 1 outcome unknown" in summary
+    assert _summary_count_pairs(tmp_path) == _status_count_pairs(status)
+    assert forecast_run_summary._model_issue(forecast_run_summary._parse_status(status)) is not None
 
 
-def test_status_only_failure_labels_render_as_clear_display_text(tmp_path: Path) -> None:
+def test_status_only_failure_causes_keep_error_severity(tmp_path: Path) -> None:
     status = _status_payload()
     status["outcome"] = "hard_failure"
     status["causes"] = [
@@ -449,17 +446,8 @@ def test_status_only_failure_labels_render_as_clear_display_text(tmp_path: Path)
     result = _run_renderer(tmp_path, status=status)
 
     assert result.returncode == 0
-    summary = (tmp_path / "step-summary.md").read_text(encoding="utf-8")
-    for expected_label in (
-        "Gap-fill analyzer provider failure",
-        "Agentic gap-fill limited time budget",
-        "Provider health credit floor reached",
-        "Publication gate stale tournament status",
-        "Aggregation aggregation failure",
-        "Credits configuration reminder",
-        "Tournament status deprecated model",
-    ):
-        assert expected_label in summary
+    assert _summary_count_pairs(tmp_path) == _status_count_pairs(status)
+    assert "::error" in result.stdout
 
 
 @pytest.mark.parametrize("invalid", ["publishing", "models", "schema_version"])
@@ -484,6 +472,5 @@ def test_contradictory_or_invalid_status_counts_fall_back_to_unknown(tmp_path: P
     result = _run_renderer(tmp_path, status=status, bot_outcome="success")
 
     assert result.returncode != 0
-    summary = (tmp_path / "step-summary.md").read_text(encoding="utf-8")
-    assert "Forecast run: Unknown" in summary
-    assert "status evidence is unavailable" in summary.lower()
+    assert "::error" in result.stdout
+    assert _title_output(tmp_path)

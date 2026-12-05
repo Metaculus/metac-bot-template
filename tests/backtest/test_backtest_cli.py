@@ -86,9 +86,11 @@ def test_cross_pollination_fixture_parity_through_cli(tmp_path: Path, monkeypatc
     actual = json.loads((report / "results.json").read_text())
     expected = json.loads((fixture / "cross_pollination_main" / "results.json").read_text())
     assert actual == expected
-    assert (report / "paired_rows.jsonl").read_text() == (
-        fixture / "cross_pollination_main" / "paired_rows.jsonl"
-    ).read_text()
+    actual_rows = [json.loads(line) for line in (report / "paired_rows.jsonl").read_text().splitlines()]
+    expected_rows = [
+        json.loads(line) for line in (fixture / "cross_pollination_main" / "paired_rows.jsonl").read_text().splitlines()
+    ]
+    assert actual_rows == expected_rows
 
 
 def test_cross_pollination_experiment_uses_shared_report_interface(
