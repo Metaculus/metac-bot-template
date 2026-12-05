@@ -2,7 +2,7 @@
 
 Each resolved question scores every member that forecast it with the same rule, so a per-question offset
 absorbs how hard the question was and how lucky its outcome, and a model's ability is what is left: its
-expected own-score advantage on the same question. Models that never met are linked through chains of
+expected advantage on the same question in spot-peer point units. Models that never met are linked through chains of
 shared questions. Design, evidence for the choices and reading rules: `docs/performance_analysis.md`
 "Model ability on one scale"; the reference design is Epoch's ECI (github.com/epoch-research/eci-public).
 """
@@ -46,6 +46,7 @@ from metaculus_bot.performance_analysis.posterior_summary import (
     interval_summary,
     sampling_diagnostics,
 )
+from metaculus_bot.scoring_common import baseline_to_peer_factor
 
 logger = logging.getLogger(__name__)
 
@@ -112,7 +113,15 @@ MEMBER_COLUMNS = [
     "own_score",
     "prob_on_outcome",
 ]
-FORECAST_COLUMNS = ["forecast_key", "question_id", "title", "submitted_at", "config_era"]
+FORECAST_COLUMNS = [
+    "forecast_key",
+    "question_id",
+    "title",
+    "submitted_at",
+    "actual_resolve_time",
+    "config_era",
+    "options",
+]
 
 
 class Spec(StrEnum):
@@ -143,12 +152,14 @@ class AbilityData:
 
 
 def load_member_rows(index_dir: Path) -> pd.DataFrame:
-    """Rankable member rows of the trace index, joined to each forecast's question id, time and era."""
+    """Rankable Metaculus members joined to each forecast's question id, time and era."""
     members = pd.read_parquet(index_dir / "members.parquet", columns=MEMBER_COLUMNS)
     forecasts = pd.read_parquet(index_dir / "forecasts.parquet", columns=FORECAST_COLUMNS)
     if not forecasts["forecast_key"].is_unique:
         raise ValueError("forecasts.parquet has duplicate forecast_key values")
-    rows = members[(members["role"] == MEMBER_ROLE) & members["rankable"].astype(bool)]
+    rows = members[
+        (members["platform"] == PLATFORM) & (members["role"] == MEMBER_ROLE) & members["rankable"].astype(bool)
+    ]
     joined = rows.merge(forecasts, on="forecast_key", how="left", validate="many_to_one")
     if joined["question_id"].isna().any():
         raise ValueError("member rows without a matching forecast")
@@ -169,7 +180,7 @@ def prepare_ability_data(
     min_rows_per_model: int = MIN_ROWS_PER_MODEL,
     excluded_qids: frozenset[str] = EXCLUDED_QIDS,
 ) -> AbilityData:
-    """Validate, rescore binary rows under one clamp, drop what carries no contrast, and index the rest.
+    """Rescore binary rows under one clamp, convert to spot-peer point units, and index score contrasts.
 
     `merge_free_routes` fits a model's OpenRouter free route as that model, with the route kept in `rows["route"]`.
     """
@@ -190,6 +201,10 @@ def prepare_ability_data(
         raise ValueError("binary member rows without prob_on_outcome")
     frame["score"] = frame["own_score"].astype(float)
     frame.loc[binary, "score"] = binary_score_on_outcome(frame.loc[binary, "prob_on_outcome"].to_numpy())
+    frame["score"] *= [
+        baseline_to_peer_factor(question_type, n_options=len(options) if question_type == "multiple_choice" else None)
+        for question_type, options in zip(frame["question_type"], frame["options"], strict=True)
+    ]
     excluded: dict[str, int] = {}
     cohort = frame["question_id"].astype(str).isin(excluded_qids)
     excluded["exclusion_cohort_rows"] = int(cohort.sum())
@@ -582,6 +597,10 @@ def _question_log_likelihood(residuals: Any, scale: Any, question_index: Any, n_
     weighted_sum = _segment_sum(weight * residuals, question_index, n_questions)
     weighted_square = _segment_sum(weight * residuals**2, question_index, n_questions)
     log_scale = _segment_sum(jnp.log(2 * jnp.pi * scale**2), question_index, n_questions)
+    return _marginal_from_sums(total_weight, weighted_sum, weighted_square, log_scale)
+
+
+def _marginal_from_sums(total_weight: Any, weighted_sum: Any, weighted_square: Any, log_scale: Any) -> Any:
     quadratic = weighted_square - weighted_sum**2 / total_weight
     return -0.5 * log_scale + 0.5 * jnp.log(2 * jnp.pi / total_weight) - 0.5 * quadratic
 
@@ -885,9 +904,10 @@ def question_log_likelihood(
         residuals = data.scores - row_mean(chunk)
         weight = 1.0 / scale**2
         total_weight = per_question(weight)
-        quadratic = per_question(weight * residuals**2) - per_question(weight * residuals) ** 2 / total_weight
+        weighted_sum = per_question(weight * residuals)
+        weighted_square = per_question(weight * residuals**2)
         log_scale = per_question(np.log(2 * np.pi * scale**2))
-        blocks.append(-0.5 * log_scale + 0.5 * np.log(2 * np.pi / total_weight) - 0.5 * quadratic)
+        blocks.append(np.asarray(_marginal_from_sums(total_weight, weighted_sum, weighted_square, log_scale)))
     return np.concatenate(blocks).reshape(chains, draws, len(data.question_keys))
 
 

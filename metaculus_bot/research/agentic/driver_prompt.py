@@ -13,7 +13,7 @@ read its notes, tool calls, tool results and findings (plan:
 The user brief is the prompt-cache prefix: the whole thing is frozen before the
 loop starts, and the loop only ever appends (see plan doc §3.6). The numeric and
 MC skeletons carry REAL units/bounds/options — placeholder text is confined to
-the research slot the forecasters fill in (OPEN_BOUND_PILING lesson; the ghost
+the research slot the forecasters fill in (OPEN_BOUND_PILING lesson; the dry run
 forecast is only meaningful against the real template).
 """
 
@@ -334,7 +334,7 @@ def _template_skeleton(question: SupportedQuestion) -> str:
     """The forecasters' real per-qtype prompt with only the research slot placeholdered.
 
     Numeric/MC skeletons carry real units, bounds, bound-open/closed notes, and
-    options — required for a meaningful dry run and ghost forecast.
+    options — required for a meaningful dry run.
     """
     if isinstance(question, BinaryQuestion):
         return binary_prompt(question, _TEMPLATE_RESEARCH_PLACEHOLDER)

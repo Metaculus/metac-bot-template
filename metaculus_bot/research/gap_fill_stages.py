@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -15,6 +14,7 @@ from metaculus_bot.constants import (
     GAP_FILL_V2_RESEARCH_MARGIN_S,
     env_flag_enabled,
 )
+from metaculus_bot.research.agentic_gap_fill import GapFillResult
 from metaculus_bot.time_budget import QuestionTimeBudget
 
 if TYPE_CHECKING:
@@ -53,23 +53,21 @@ async def _run_gap_fill_v2(
     active: bool,
     is_benchmarking: bool,
     time_budget: QuestionTimeBudget | None,
-    archive_sink: Callable[[dict], None],
-    result_sink: Callable[[ResearchLoopResult], None],
-) -> tuple[str, bool, int]:
+) -> tuple[GapFillResult, bool, int]:
     """Return ``(findings, budget_cut, errors)``; findings is ``""`` when inactive, cut, or failed.
 
     ``errors`` counts a primary-loop fallback or a crash once per question. The callback
     records fallback and construction failures; archive telemetry captures other loop errors.
     """
     if not active:
-        return "", False, 0
+        return GapFillResult(), False, 0
     remaining = _remaining_research_phase_s(time_budget)
     if remaining is not None and remaining <= GAP_FILL_V2_RESEARCH_MARGIN_S:
         logger.warning(
             "GAP_FILL_V2_CUT_FOR_BUDGET: question=%s; research phase ran out of budget",
             question.id_of_question,
         )
-        return "", True, 0
+        return GapFillResult(), True, 0
     errors = 0
 
     def _count_error(_exc: BaseException) -> None:
@@ -87,8 +85,6 @@ async def _run_gap_fill_v2(
                 question,
                 research,
                 is_benchmarking=is_benchmarking,
-                archive_sink=archive_sink,
-                result_sink=result_sink,
                 on_error=_count_error,
                 remaining_research_s=time_budget.research_phase_deadline_s if time_budget is not None else None,
             ),
@@ -101,11 +97,11 @@ async def _run_gap_fill_v2(
             "GAP_FILL_V2_CUT_FOR_BUDGET: question=%s; research phase ran out of budget",
             getattr(question, "id_of_question", None),
         )
-        return "", True, errors
+        return GapFillResult(), True, errors
     except Exception:  # HARNESS-SCAN-EXEMPT-broad-except — gap-fill is optional; a failure (import error, unhandled raise) must never kill the forecast
         logger.exception("Gap-fill v2 stage failed; proceeding without it")
         # Path (c): an import failure or an escape past the seam's soft-fail, where no payload and no on_error fires.
-        return "", False, errors + 1
+        return GapFillResult(), False, errors + 1
 
 
 async def run_gap_fill_passes(
@@ -132,26 +128,16 @@ async def run_gap_fill_passes(
     if not gap_fill_v2_active:
         return GapFillOutcome(research=research, v2_payload=None, v2_errors=0, budget_cut=budget_cut)
 
-    gap_fill_v2_payload: dict | None = None
-    v2_result: ResearchLoopResult | None = None
-
-    def _capture_gap_fill_v2(payload: dict) -> None:
-        nonlocal gap_fill_v2_payload
-        gap_fill_v2_payload = payload
-
-    def _capture_result(result: ResearchLoopResult) -> None:
-        nonlocal v2_result
-        v2_result = result
-
-    v2_findings, v2_cut, v2_errors = await _run_gap_fill_v2(
+    v2, v2_cut, v2_errors = await _run_gap_fill_v2(
         question,
         research,
         active=gap_fill_v2_active,
         is_benchmarking=is_benchmarking,
         time_budget=time_budget,
-        archive_sink=_capture_gap_fill_v2,
-        result_sink=_capture_result,
     )
+    gap_fill_v2_payload = v2.archive_payload
+    v2_result = v2.research_loop_result
+    v2_findings = v2.findings
     budget_cut = budget_cut or v2_cut
     # Path (a): the loop's soft-fail leaves telemetry["error"] on the payload; checked here so it cannot double-count.
     if gap_fill_v2_payload is not None:

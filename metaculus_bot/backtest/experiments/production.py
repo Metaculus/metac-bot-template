@@ -8,6 +8,7 @@ from metaculus_bot.backtest.experiment import Experiment
 from metaculus_bot.backtest.experiments.prompt_trim import production_prompt_arm
 from metaculus_bot.backtest.models import production_roster_models
 from metaculus_bot.backtest.report import write_report
+from metaculus_bot.constants import BACKTEST_REPORT_PROMPT_TRIM_SEED
 
 PRODUCTION = Experiment(
     "production",
@@ -16,4 +17,5 @@ PRODUCTION = Experiment(
     "production",
     (),
     write_report,
+    report_seed=BACKTEST_REPORT_PROMPT_TRIM_SEED,
 )

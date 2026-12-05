@@ -19,6 +19,7 @@ from metaculus_bot.performance_analysis.model_ability import (
     fit_diagnostics,
     linking_components,
     pairwise_table,
+    type_weights,
 )
 from metaculus_bot.performance_analysis.posterior_summary import interval_summary
 
@@ -102,6 +103,7 @@ def write_model_ability_report(inputs: ReportInputs) -> None:
         seed=inputs.mcmc_seed,
     )
     diagnostics = fit_diagnostics(inference)
+    weights = type_weights(data, inference).to_dict(orient="records")
     draws = ability_draws(data, inference)
     abilities = [
         {"entity": entity, **entities[entity], **interval_summary(draws[:, index])}
@@ -117,6 +119,7 @@ def write_model_ability_report(inputs: ReportInputs) -> None:
         "excluded": data.excluded,
         "entities": entities,
         "abilities": abilities,
+        "type_weights": weights,
         "pairwise": pairwise_table(data, inference, all_pairs(data.models)).to_dict(orient="records"),
         "diagnostics": diagnostics,
     }
@@ -135,6 +138,9 @@ def write_model_ability_report(inputs: ReportInputs) -> None:
     for row in abilities:
         low, high = row["interval_90"]
         lines.append(f"| {row['model']} | {row['arm']} | {row['mean']:.3f} | [{low:.3f}, {high:.3f}] |")
+    lines.extend(["", "| Question type | Rows | Share of weight |", "| --- | ---: | ---: |"])
+    for row in weights:
+        lines.append(f"| {row['question_type']} | {row['rows']} | {row['share_of_weight']:.3f} |")
     lines.extend(
         [
             "",
@@ -144,6 +150,7 @@ def write_model_ability_report(inputs: ReportInputs) -> None:
             "ability per entity, without the production hierarchy's vendor, release-date or type-specific ability terms. "
             "Questions with one scored entity carry no contrast and are excluded. Missing forecasts are not imputed. "
             "The fit does not model dependence among distinct questions from the same event.",
+            "The pooled fit weights types by their row counts divided by noise variance, rather than the paired report's type mix.",
             "",
         ]
     )

@@ -694,8 +694,8 @@ are the outcome space Step 3 spreads the collapse inside its bin and the guard p
 Percentile-space averaging would blur multi-modal disagreement; CDF-space averaging
 preserves it. In production the base-combine path uses the pointwise **MEAN** of the raw per-model
 CDFs (`base_combine` in `aggregation_pipeline.py`, because the default strategy is
-`CONDITIONAL_STACKING`, stacking is disabled in prod, and
-`AggregationPipeline._conditional_stacking_base_strategy` pools every numeric, discrete and date question by MEAN).
+`CONDITIONAL_STACKING`, stacking is disabled in prod, and conditional stacking pools every numeric,
+discrete and date question by MEAN).
 The mean of the CDFs is the CDF of the equal-weight mixture, so at every outcome the published density is at least
 1/k of each member's: a member that alone expected the outcome keeps a share of it, which bounds the log loss of the
 worst misses. The December 2026 replay over resolved questions found it level with the median on average score and

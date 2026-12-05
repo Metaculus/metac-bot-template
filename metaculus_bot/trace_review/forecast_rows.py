@@ -288,7 +288,7 @@ def _provider_columns(archive: dict | None) -> dict[str, object]:
 
 
 def ghost_value(record: dict, forecast_json: str) -> object:
-    """The gap-fill ghost's forecast in the shape ``replay_solo_score`` takes, or None (date, mismatch)."""
+    """Convert a historical concluding ghost for ``replay_solo_score``, or return None for date or mismatch."""
     payload = json.loads(forecast_json)
     question_type, ghost_type = record["type"], payload.get("qtype")
     if question_type == "binary" and ghost_type == "binary":

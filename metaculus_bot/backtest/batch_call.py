@@ -154,18 +154,14 @@ def _append_record(path: Path, record: dict[str, Any]) -> None:
         os.fsync(file.fileno())
 
 
-def _recorded_batch_ids(path: Path) -> dict[str, str]:
-    latest: dict[tuple[int, str, str, int], dict[str, Any]] = {}
+def _settled(path: Path) -> set[tuple[str, str]]:
+    settled = set()
     for row in _read_records(path.parent / "calls.jsonl"):
-        key = (row["question_id"], row["arm"], row["model"], row["draw"])
-        latest[key] = row
-    recorded: dict[str, str] = {}
-    for (question_id, arm, model, draw), row in latest.items():
         batch_id = (row.get("usage") or {}).get("batch_id")
         if batch_id is not None:
-            item_id = custom_id(CallKey(question_id, arm, model, draw), row["prompt_sha256"])
-            recorded[item_id] = batch_id
-    return recorded
+            key = CallKey(row["question_id"], row["arm"], row["model"], row["draw"])
+            settled.add((custom_id(key, row["prompt_sha256"]), batch_id))
+    return settled
 
 
 def _validate_journal_record(record: dict[str, Any]) -> None:
@@ -180,9 +176,9 @@ def _validate_journal_record(record: dict[str, Any]) -> None:
         raise BatchError("batch journal lacks call identities; manual reconciliation is required")
 
 
-def recoverable_ids(path: Path) -> frozenset[str]:
+def outstanding_batches(path: Path, model_label: str | None = None) -> dict[str, str]:
     unresolved: dict[str, list[str]] = {}
-    batches: dict[str, list[str]] = {}
+    batches: dict[str, tuple[str, list[str]]] = {}
     for record in _read_records(path):
         _validate_journal_record(record)
         if record.get("event") == "intent":
@@ -193,13 +189,21 @@ def recoverable_ids(path: Path) -> frozenset[str]:
             batches.pop(record["batch_id"], None)
         elif "batch_id" in record and "estimate" in record:
             unresolved.pop(record.get("intent_id", ""), None)
-            batches[record["batch_id"]] = record["custom_ids"]
+            batches[record["batch_id"]] = (record["model_label"], record["custom_ids"])
     if unresolved:
         raise BatchError("an earlier batch submission has an unknown outcome; manual reconciliation is required")
-    recorded = _recorded_batch_ids(path)
-    return frozenset(
-        item_id for batch_id, ids in batches.items() for item_id in ids if recorded.get(item_id) != batch_id
-    )
+    settled = _settled(path)
+    return {
+        item_id: batch_id
+        for batch_id, (label, ids) in batches.items()
+        if model_label is None or label == model_label
+        for item_id in ids
+        if (item_id, batch_id) not in settled
+    }
+
+
+def recoverable_ids(path: Path) -> frozenset[str]:
+    return frozenset(outstanding_batches(path))
 
 
 def _timestamp(value: Any) -> str:
@@ -224,33 +228,14 @@ class BatchCoordinator:
         self.client = BatchClient(api_key, client)
         self.path = run_dir / "batches.jsonl"
         self.poll_interval = poll_interval
-        self.recovery: dict[str, str] = {}
+        self.recovery = outstanding_batches(self.path, model.label)
         self.recovery_keys: dict[CallKey, tuple[str, str]] = {}
         self.unresolved: dict[str, list[str]] = {}
         self.on_results: Callable[[dict[CallKey, CallReply | BatchError]], Awaitable[None]] | None = None
         for record in _read_records(self.path):
-            _validate_journal_record(record)
-            if record.get("model_label") != model.label:
-                continue
-            if record.get("event") == "intent":
-                self.unresolved[record["intent_id"]] = record["custom_ids"]
-            elif record.get("event") == "rejected":
-                self.unresolved.pop(record["intent_id"], None)
-            elif record.get("event") == "failed":
-                self.recovery = {key: value for key, value in self.recovery.items() if value != record["batch_id"]}
-            elif "estimate" in record and "batch_id" in record:
-                self.unresolved.pop(record.get("intent_id", ""), None)
-                for item_id in record["custom_ids"]:
-                    self.recovery[item_id] = record["batch_id"]
-                for item in record.get("calls", []):
-                    key = CallKey(**item["key"])
-                    self.recovery_keys[key] = (item["prompt_sha256"], item["custom_id"])
-
-        recorded = _recorded_batch_ids(self.path)
-        self.recovery = {
-            item_id: batch_id for item_id, batch_id in self.recovery.items() if recorded.get(item_id) != batch_id
-        }
-        self.recovery_keys = {key: value for key, value in self.recovery_keys.items() if value[1] in self.recovery}
+            for item in record.get("calls", []):
+                if item["custom_id"] in self.recovery:
+                    self.recovery_keys[CallKey(**item["key"])] = (item["prompt_sha256"], item["custom_id"])
 
     def _validate_calls(self, calls: Sequence[PlannedCall]) -> dict[str, PlannedCall]:
         if self.model.batch_input_usd_per_m is None or self.model.batch_output_usd_per_m is None:

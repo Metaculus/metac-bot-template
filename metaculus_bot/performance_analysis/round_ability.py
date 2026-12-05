@@ -35,7 +35,6 @@ def fit_round_ability(
         if record_platform(record) == model_ability.PLATFORM
     }
     rows = model_ability.load_member_rows(index_dir)
-    rows = rows.loc[rows["platform"] == model_ability.PLATFORM].copy()
     index_ids = set(rows["question_id"].astype(str))
     selected = rows.loc[rows["question_id"].astype(str).isin(records)].copy()
     if selected.empty:

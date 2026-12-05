@@ -3,6 +3,7 @@ import logging
 import time
 from collections import defaultdict
 from collections.abc import Callable, Coroutine, Sequence
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any, cast, override
 
@@ -39,7 +40,7 @@ from metaculus_bot.constants import (
     CONDITIONAL_STACKING_NUMERIC_NORMALIZED_THRESHOLD,
     DEFAULT_MAX_CONCURRENT_RESEARCH,
     FORECASTER_SOFT_DEADLINE,
-    GAP_FILL_V2_REVERT_TO_TERRA_ENV,
+    MANTIC_FALLBACK_RESERVE_S,
     MIN_FORECASTERS_TO_PUBLISH,
     PER_QUESTION_WALL_CLOCK_DEADLINE,
     PLATFORM_MANTIC,
@@ -88,8 +89,7 @@ from metaculus_bot.publish_gate import (
 from metaculus_bot.publish_hardening import publish_attempt_failures, reset_publish_attempt_failures
 from metaculus_bot.question_platform import question_platform
 from metaculus_bot.research.agentic.llm import call_role
-from metaculus_bot.research.agentic.loop import _accumulate_cache_usage
-from metaculus_bot.research.agentic.loop_state import _parse_response_message
+from metaculus_bot.research.agentic.loop_state import cache_token_usage, parse_response_message
 from metaculus_bot.research.agentic.types import ContinuationContext, ResearchLoopResult
 from metaculus_bot.research.orchestrator import ResearchOrchestrator
 from metaculus_bot.research.providers import (
@@ -106,6 +106,10 @@ from metaculus_bot.time_budget import (
 from metaculus_bot.time_utils import _as_utc
 from metaculus_bot.tool_runner import run_tools_for_forecaster
 from metaculus_bot.utils.logging_utils import CompactLoggingForecastBot
+
+_forecaster_task_models: ContextVar[dict[asyncio.Task[Any], str] | None] = ContextVar(
+    "forecaster_task_models", default=None
+)
 
 
 class ContinuationForecaster:
@@ -136,33 +140,13 @@ class ContinuationForecaster:
             response = await self.context.llm_call(messages, self.context.tools_json)
         finally:
             call_role.reset(role_token)
-        if self.context.telemetry is not None:
-            _accumulate_cache_usage(self.context.telemetry, response)
-        message = _parse_response_message(response)
+        message = parse_response_message(response)
         if message.get("tool_calls"):
             raise ValueError("Forecast continuation returned tool calls")
-        usage = _get_response_field(response, "usage")
-        details = _get_response_field(usage, "prompt_tokens_details")
         cache_usage = continuation_cache_usage.get()
         if cache_usage is not None:
-            cache_usage["cache_read_tokens"] = (
-                _get_response_field(details, "cached_tokens")
-                or _get_response_field(usage, "cache_read_input_tokens")
-                or 0
-            )
-            cache_usage["cache_write_tokens"] = (
-                _get_response_field(details, "cache_write_tokens")
-                or _get_response_field(details, "cache_creation_tokens")
-                or _get_response_field(usage, "cache_creation_input_tokens")
-                or 0
-            )
+            cache_usage["cache_read_tokens"], cache_usage["cache_write_tokens"] = cache_token_usage(response)
         return cast(str, message["content"])
-
-
-def _get_response_field(value: Any, field: str) -> Any:
-    if isinstance(value, dict):
-        return value.get(field)
-    return getattr(value, field, None)
 
 
 class ContinuationFallbackError(Exception):
@@ -170,12 +154,11 @@ class ContinuationFallbackError(Exception):
 
 
 def _can_continue(llm: GeneralLlm, context: ContinuationContext | None) -> bool:
-    if context is None or env_flag_enabled(GAP_FILL_V2_REVERT_TO_TERRA_ENV):
+    if context is None:
         return False
-    model = llm.model.removeprefix("openrouter/")
-    return (
-        model == OPUS_FORECASTER.model.removeprefix("openrouter/") == context.driver_model.removeprefix("openrouter/")
-    )
+    return llm.model == OPUS_FORECASTER.model and context.driver_model.removeprefix(
+        "openrouter/"
+    ) == OPUS_FORECASTER.model.removeprefix("openrouter/")
 
 
 logger = logging.getLogger(__name__)
@@ -604,10 +587,15 @@ class TemplateForecaster(CompactLoggingForecastBot):
         self,
         question: MetaculusQuestion,
         time_budget: QuestionTimeBudget | None = None,
-        *,
-        result_sink: Callable[[ResearchLoopResult], None] | None = None,
     ) -> str:
-        return await self._research.run_research(question, time_budget=time_budget, result_sink=result_sink)
+        return await self._research.run_research(question, time_budget=time_budget)
+
+    async def run_research_with_loop(
+        self,
+        question: MetaculusQuestion,
+        time_budget: QuestionTimeBudget | None = None,
+    ) -> tuple[str, ResearchLoopResult | None]:
+        return await self._research.run_research_with_loop(question, time_budget=time_budget)
 
     def _select_research_providers(self) -> list[tuple[ResearchCallable, str]]:
         return self._research._select_research_providers()
@@ -648,10 +636,14 @@ class TemplateForecaster(CompactLoggingForecastBot):
         # coros are built from self._forecaster_llms in order, so idx names the model; "unknown" only if they desync.
         tasks: list[asyncio.Task[Any]] = []
         task_model: dict[asyncio.Task[Any], str] = {}
-        for idx, coro in enumerate(coros):
-            task = asyncio.create_task(coro, name=f"forecaster:{idx}:q{qid_for_log}")
-            tasks.append(task)
-            task_model[task] = self._forecaster_llms[idx].model if idx < len(self._forecaster_llms) else "unknown"
+        token = _forecaster_task_models.set(task_model)
+        try:
+            for idx, coro in enumerate(coros):
+                task = asyncio.create_task(coro, name=f"forecaster:{idx}:q{qid_for_log}")
+                tasks.append(task)
+                task_model[task] = self._forecaster_llms[idx].model if idx < len(self._forecaster_llms) else "unknown"
+        finally:
+            _forecaster_task_models.reset(token)
         n_total = len(tasks)
         RUN_STATUS.record_model_attempt(n_total)
         remaining = time_budget.remaining_s()
@@ -691,17 +683,6 @@ class TemplateForecaster(CompactLoggingForecastBot):
             else:
                 errors.append(f"{type(exc).__name__}: {exc}")
                 exceptions.append(exc)
-                # A raised forecaster is a drop; soft-deadline timeouts were already counted at their raise site.
-                if not isinstance(exc, asyncio.TimeoutError):
-                    self._record_forecaster_drop(
-                        model=task_model.get(task, "unknown"),
-                        qid=qid_for_log,
-                        cause=(
-                            DROP_CAUSE_CONTINUATION_FALLBACK
-                            if isinstance(exc, ContinuationFallbackError)
-                            else classify_raised_drop_cause(exc)
-                        ),
-                    )
         exception_group: ExceptionGroup | None = (
             ExceptionGroup(f"Errors: {errors}", cast(list[Exception], exceptions)) if exceptions else None
         )
@@ -937,9 +918,7 @@ class TemplateForecaster(CompactLoggingForecastBot):
         question: MetaculusQuestion,
         time_budget: QuestionTimeBudget,
     ) -> tuple[str, list[Coroutine[Any, Any, ReasonedPrediction[Any]]]]:
-        loop_results: list[ResearchLoopResult] = []
-        research = await self.run_research(question, time_budget=time_budget, result_sink=loop_results.append)
-        loop_result = loop_results[0] if loop_results else None
+        research, loop_result = await self.run_research_with_loop(question, time_budget=time_budget)
         context = loop_result.continuation_context if loop_result else None
         transcript = loop_result.peer_transcript if loop_result else ""
         member_research = f"{research}\n\n---\n\n{transcript}" if transcript else research
@@ -957,10 +936,13 @@ class TemplateForecaster(CompactLoggingForecastBot):
         if (
             question_platform(question) == PLATFORM_MANTIC
             and len(tasks) == 1
-            and self._forecaster_llms[0].model.removeprefix("openrouter/")
-            == OPUS_FORECASTER.model.removeprefix("openrouter/")
+            and self._forecaster_llms[0].model == OPUS_FORECASTER.model
         ):
-            tasks = [self._mantic_substitute(tasks[0], question, member_research, chart_b64)]
+            tasks = [
+                self._mantic_substitute(
+                    tasks[0], question, member_research, chart_b64=chart_b64, time_budget=time_budget
+                )
+            ]
         return research, cast(list[Coroutine[Any, Any, ReasonedPrediction[Any]]], tasks)
 
     async def _mantic_substitute(
@@ -968,25 +950,35 @@ class TemplateForecaster(CompactLoggingForecastBot):
         primary: Coroutine[Any, Any, ReasonedPrediction[Any]],
         question: MetaculusQuestion,
         research: str,
+        *,
         chart_b64: str | None,
+        time_budget: QuestionTimeBudget,
     ) -> ReasonedPrediction[PredictionTypes]:
         task = asyncio.create_task(primary)
         try:
-            await asyncio.wait({task})
-            error = task.exception()
-            if error is None:
-                return task.result()
-            if not isinstance(error, TimeoutError):
-                self._record_forecaster_drop(
-                    model=self._forecaster_llms[0].model,
-                    qid=question.id_of_question,
-                    cause=(
-                        DROP_CAUSE_CONTINUATION_FALLBACK
-                        if isinstance(error, ContinuationFallbackError)
-                        else classify_raised_drop_cause(error)
-                    ),
-                )
+            try:
+                result = (
+                    await asyncio.wait_for(
+                        asyncio.gather(task, return_exceptions=True),
+                        timeout=max(0.0, time_budget.remaining_s() - MANTIC_FALLBACK_RESERVE_S),
+                    )
+                )[0]
+                if not isinstance(result, BaseException):
+                    return result
+            except TimeoutError:
+                if task.cancelled():
+                    self._record_forecaster_drop(
+                        model=self._forecaster_llms[0].model,
+                        qid=question.id_of_question,
+                        cause=DROP_CAUSE_TIMEOUT_WALL_CLOCK,
+                    )
             logger.warning("MANTIC_SOLO_FALLBACK: question=%s", question.id_of_question)
+            RUN_STATUS.record_model_attempt(1)
+            task_models = _forecaster_task_models.get()
+            if task_models is not None:
+                current_task = asyncio.current_task()
+                assert current_task is not None
+                task_models[current_task] = MANTIC_FALLBACK_FORECASTER.model
             token = forecast_method.set("fallback")
             try:
                 return await self._forecaster_with_soft_deadline(
@@ -1050,6 +1042,9 @@ class TemplateForecaster(CompactLoggingForecastBot):
         remaining = min(FORECASTER_SOFT_DEADLINE - (time.monotonic() - started), time_budget.remaining_s())
         prediction, error = await attempt(llm, research, "fallback", remaining)
         if error is not None:
+            self._record_forecaster_drop(
+                model=llm.model, qid=question.id_of_question, cause=DROP_CAUSE_CONTINUATION_FALLBACK
+            )
             raise ContinuationFallbackError(f"Continuation and fallback failed for {llm.model}") from error
         return cast(ReasonedPrediction[PredictionTypes], prediction)
 
@@ -1093,6 +1088,9 @@ class TemplateForecaster(CompactLoggingForecastBot):
                 FORECASTER_SOFT_DEADLINE,
                 elapsed,
             )
+            raise
+        except Exception as exc:
+            self._record_forecaster_drop(model=llm.model, qid=qid, cause=classify_raised_drop_cause(exc))
             raise
 
     async def _make_prediction(

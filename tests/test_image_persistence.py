@@ -211,7 +211,6 @@ class TestPersistImageViews:
             image_sources={_PNG_SHA256: ["https://source.test/chart", "https://cdn.test/chart"]},
             image_observations={_PNG_SHA256: [image_view.metadata()]},
         )
-        captured: list[dict[str, Any]] = []
 
         @asynccontextmanager
         async def _fake_session():
@@ -233,14 +232,13 @@ class TestPersistImageViews:
                 question,
                 "bundle",
                 is_benchmarking=False,
-                archive_sink=captured.append,
                 image_output_dir=output_dir,
             )
         )
 
-        assert findings == "findings"
-        assert len(captured) == 1
-        payload = captured[0]
+        assert findings.findings == "findings"
+        payload = findings.archive_payload
+        assert payload is not None
         assert payload["images"][0]["asset_path"] == f"media/{_PNG_SHA256}.png"
         assert payload["images"][0]["parent_page_urls"] == ["https://source.test/article"]
         assert "png_bytes" not in payload["images"][0]
@@ -255,7 +253,7 @@ class TestPersistImageViews:
             qid=12345,
             page_url="https://www.metaculus.com/questions/12345/",
             question_text="Will the chart matter?",
-            research_text=findings,
+            research_text=findings.findings,
             providers_used=[],
             gap_fill_used=True,
             gap_fill_v2=payload,

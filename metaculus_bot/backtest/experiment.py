@@ -6,6 +6,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
+from metaculus_bot.constants import BACKTEST_REPORT_PROMPT_TRIM_SEED
+
 if TYPE_CHECKING:
     from metaculus_bot.backtest.manifest import QuestionContext
     from metaculus_bot.backtest.models import BacktestModel
@@ -45,3 +47,4 @@ class Experiment:
     ensemble_method: Literal["median", "mean", "production"]
     default_comparisons: tuple[tuple[str, str], ...]
     write_report: Callable[[ReportInputs], None]
+    report_seed: int = BACKTEST_REPORT_PROMPT_TRIM_SEED

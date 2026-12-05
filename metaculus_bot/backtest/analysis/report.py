@@ -50,15 +50,21 @@ def analyze(
     matrices = correlations(rows, members)
     all_members = evaluate(entries, rows, members)
     common = {item["question_id"]: entries[item["question_id"]] for item in all_members["per_question"]}
-    sizes = range(min_size, min(max_size or len(members), len(members)) + 1)
+    shared_rows = _panel_shared_rows(rows, all_members)
     candidates = _search_ensembles(
-        common, rows, members, summaries=summaries, matrices=matrices, sizes=sizes, max_cost=max_cost
+        common,
+        shared_rows,
+        members,
+        summaries=summaries,
+        matrices=matrices,
+        sizes=range(min_size, min(max_size or len(members), len(members)) + 1),
+        max_cost=max_cost,
     )
     per_type = {
         qtype: fmean(item["production"] for item in all_members["per_question"] if item["qtype"] == qtype)
         for qtype in sorted({item["qtype"] for item in all_members["per_question"]})
     }
-    leave_one_out = _leave_one_out_results(entries, rows, members, all_members)
+    leave_one_out = _leave_one_out_results(entries, rows, members, all_members, shared_rows=shared_rows)
     spreads = _score_spreads(entries, summaries)
     return {
         "unmatched_tokens": unmatched,
@@ -87,15 +93,14 @@ def _search_ensembles(
     sizes: range,
     max_cost: float,
 ) -> list[dict[str, Any]]:
-    """Score every member subset on the questions all members share, so the ranking compares like with like."""
-    common_rows = [row for row in rows if row.question_id in common]
+    """Score every subset on the questions and draws shared by the full panel."""
     candidates = []
     for size in sizes:
         for subset in combinations(members, size):
             cost = _subset_cost(subset, summaries)
             if (cost is None and math.isfinite(max_cost)) or (cost is not None and cost > max_cost):
                 continue
-            candidates.append(_candidate(subset, cost, evaluate(common, common_rows, list(subset)), matrices))
+            candidates.append(_candidate(subset, cost, evaluate(common, rows, list(subset)), matrices))
     candidates.sort(key=lambda item: (item["production"] is not None, item["production"] or 0), reverse=True)
     return candidates
 
@@ -107,6 +112,11 @@ def _score_spreads(entries: dict[int, Any], summaries: list[dict[str, Any]]) -> 
         if len(values) > 1:
             spreads.append({"question_id": qid, "members": len(values), "spread": max(values) - min(values)})
     return spreads
+
+
+def _panel_shared_rows(rows: list, all_members: dict) -> list:
+    shared = {(item["question_id"], draw) for item in all_members["per_question"] for draw in item["draw_indices"]}
+    return [row for row in rows if (row.question_id, row.draw) in shared]
 
 
 def _candidate(subset: tuple, cost: float | None, result: dict, matrices: dict) -> dict:
@@ -149,15 +159,15 @@ def _correlation_matrices(members: list[tuple[str, str]], pairs: dict) -> dict[s
     }
 
 
-def _leave_one_out_results(entries: dict, rows: list, members: list, all_members: dict) -> list[dict]:
+def _leave_one_out_results(
+    entries: dict, rows: list, members: list, all_members: dict, *, shared_rows: list
+) -> list[dict]:
     if len(members) < 2:
         return []
-    full_draws = {item["question_id"]: set(item["draw_indices"]) for item in all_members["per_question"]}
-    paired_rows = [row for row in rows if row.draw in full_draws.get(row.question_id, set())]
     results = []
     for member in members:
         remaining = [item for item in members if item != member]
         result = evaluate(entries, rows, remaining)
-        paired = evaluate(entries, paired_rows, remaining)
+        paired = evaluate(entries, shared_rows, remaining)
         results.append(_leave_one_out(member, result, paired, all_members))
     return results

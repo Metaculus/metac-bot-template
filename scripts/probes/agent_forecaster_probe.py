@@ -42,6 +42,7 @@ from metaculus_bot.llm_configs import (
 from metaculus_bot.research import agentic_gap_fill
 from metaculus_bot.research.agentic import llm as agentic_llm
 from metaculus_bot.research.agentic import peer_transcript as peer_transcript_renderer
+from metaculus_bot.research.agentic.loop_state import cache_token_usage
 from metaculus_bot.research.agentic.types import LoopResult, LoopTelemetry
 from scripts.download_research import SOURCE_ARTIFACT, record_source
 
@@ -149,20 +150,13 @@ def _message_is_continuation(messages: list[dict[str, Any]]) -> bool:
     return content[0]["text"].startswith("Research is over; now forecast the question.")
 
 
-def _cache_usage(usage: dict[str, Any]) -> tuple[int, int]:
-    prompt_details = usage.get("prompt_tokens_details") or {}
-    read = prompt_details.get("cached_tokens") or usage.get("cache_read_input_tokens") or 0
-    write = usage.get("cache_creation_input_tokens") or usage.get("cache_write_input_tokens") or 0
-    return read, write
-
-
 @dataclass
 class _CallCapture:
     bot: TemplateForecaster
     original_loop: Callable[..., Awaitable[LoopResult]]
     original_completion: Callable[..., Awaitable[Any]]
     original_member_completion: Callable[..., Awaitable[Any]]
-    original_research: Callable[..., Awaitable[str]]
+    original_research: Callable[..., Awaitable[tuple[str, Any]]]
     loop_results: list[LoopResult] = field(default_factory=list)
     turn_output_tokens: list[int] = field(default_factory=list)
     continuation_calls: list[dict[str, Any]] = field(default_factory=list)
@@ -180,7 +174,7 @@ class _CallCapture:
         response = await self.original_completion(**kwargs)
         usage = _usage_dict(response)
         if _message_is_continuation(kwargs["messages"]):
-            cache_read, cache_write = _cache_usage(usage)
+            cache_read, cache_write = cache_token_usage(response)
             self.continuation_calls.append(
                 {
                     "wall_seconds": time.monotonic() - started,
@@ -213,15 +207,12 @@ class _CallCapture:
         self,
         research_question: MetaculusQuestion,
         time_budget: Any = None,
-        *,
-        result_sink: Callable[[Any], None] | None = None,
-    ) -> str:
+    ) -> tuple[str, Any]:
         phase_started = time.monotonic()
         try:
             return await self.original_research(
                 research_question,
                 time_budget=time_budget,
-                result_sink=result_sink,
             )
         finally:
             self.research_wall_seconds.append(time.monotonic() - phase_started)
@@ -233,7 +224,7 @@ async def run_question(bot: TemplateForecaster, question: MetaculusQuestion) -> 
         agentic_gap_fill.run_agentic_loop,
         agentic_llm.acompletion,
         ft_general_llm.acompletion,
-        bot.run_research,
+        bot.run_research_with_loop,
     )
 
     reset_role_spend()
@@ -242,7 +233,7 @@ async def run_question(bot: TemplateForecaster, question: MetaculusQuestion) -> 
         patch.object(agentic_gap_fill, "run_agentic_loop", capture.capture_loop),
         patch.object(agentic_llm, "acompletion", capture.capture_completion),
         patch.object(ft_general_llm, "acompletion", capture.capture_member_completion),
-        patch.object(bot, "run_research", capture.capture_research),
+        patch.object(bot, "run_research_with_loop", capture.capture_research),
     ):
         reports = await _forecast_with_callback_drain(lambda: bot.forecast_questions([question]))
     elapsed = time.monotonic() - started

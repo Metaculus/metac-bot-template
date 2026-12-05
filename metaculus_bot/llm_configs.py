@@ -174,7 +174,7 @@ FORECASTER_BACKTEST_ROUTES = {
 }
 
 
-def _forecaster_display_name(llm: GeneralLlm) -> str:
+def forecaster_display_name(llm: GeneralLlm) -> str:
     """Short label for a forecaster (e.g. 'claude-opus-5.5') — strips the 'openrouter/<provider>/' prefix.
 
     Used by performance_analysis.parsing to map 'Forecaster N' labels in bot comments
@@ -183,12 +183,9 @@ def _forecaster_display_name(llm: GeneralLlm) -> str:
     return llm.model.rsplit("/", 1)[-1]
 
 
-FORECASTER_MODEL_NAMES: list[str] = [_forecaster_display_name(llm) for llm in FORECASTER_LLMS]
+FORECASTER_MODEL_NAMES: list[str] = [forecaster_display_name(llm) for llm in FORECASTER_LLMS]
 
-_MANTIC_ANTHROPIC_MODELS = {
-    "openrouter/anthropic/claude-opus-5.5": "anthropic/claude-opus-5-5",
-    "openrouter/anthropic/claude-fable-5.2": "anthropic/claude-fable-5-2",
-}
+MANTIC_DIRECT_OPUS_MODEL = "anthropic/claude-opus-5-5"
 
 
 def mantic_forecasters() -> list[GeneralLlm]:
@@ -198,10 +195,9 @@ def mantic_forecasters() -> list[GeneralLlm]:
         logging.getLogger(__name__).info("Personal Anthropic key unset; Mantic forecasters use OpenRouter")
         return [OPUS_FORECASTER]
     return [
-        DirectAnthropicFallbackLlm(llm, _MANTIC_ANTHROPIC_MODELS[llm.model], api_key, forecaster_role(llm.model))
-        if llm.model in _MANTIC_ANTHROPIC_MODELS
-        else llm
-        for llm in [OPUS_FORECASTER]
+        DirectAnthropicFallbackLlm(
+            OPUS_FORECASTER, MANTIC_DIRECT_OPUS_MODEL, api_key, forecaster_role(OPUS_FORECASTER.model)
+        )
     ]
 
 

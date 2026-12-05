@@ -44,7 +44,7 @@ from metaculus_bot.numeric.pipeline import build_numeric_distribution, sanitize_
 from metaculus_bot.numeric.pmf_grid import pmf_grid
 from metaculus_bot.prompts import MARKET_SNAPSHOT_SECTION_HEADER
 from metaculus_bot.research.agentic.driver_prompt import _question_header, _template_skeleton
-from metaculus_bot.research.agentic.loop import _summarize_ghost
+from metaculus_bot.research.agentic.loop import _parse_dry_run_forecast
 from metaculus_bot.spread_metrics import compute_spread
 from metaculus_bot.stacking_route import _conditional_stacking_verdict, _type_gate_enabled
 from tests.mantic_fakes import load_legacy_date_question, load_preseason_date_question
@@ -499,12 +499,10 @@ class TestGapFillV2:
     def test_the_ghost_summary_reads_a_date_block_in_epoch_seconds(self) -> None:
         day = datetime(2026, 9, 16, tzinfo=UTC)
         declared = _spread_over(day + timedelta(hours=2), day + timedelta(hours=22))
-        qtype, summary, forecast = _summarize_ghost(_date_block(declared))
-        assert qtype == "date"
+        forecast = _parse_dry_run_forecast(_date_block(declared))
         assert forecast is not None
         assert forecast["qtype"] == "date"
         assert forecast["median"] == to_epoch(parse_forecast_date(declared["0.5"]))
-        assert summary == f"median={declared['0.5']}"
         assert set(forecast["declared_percentiles"]) == set(STANDARD_PERCENTILES)
 
 

@@ -92,7 +92,7 @@ class TestContinuationFallback:
                 clock[0] += 15
             return done, pending
 
-        async def stalled_transport(messages, tools, *, tool_choice=None):
+        async def stalled_transport(messages, tools):
             await asyncio.Event().wait()
 
         transport = stalled_transport if failure == "stall" else FakeLlm([response(content="unparseable")])

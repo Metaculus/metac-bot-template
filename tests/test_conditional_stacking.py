@@ -91,7 +91,7 @@ def mock_stacking_pipeline(
 
     with (
         patch.object(bot, "_get_notepad") as mock_notepad,
-        patch.object(bot, "run_research", return_value=research) as mock_research,
+        patch.object(bot, "run_research_with_loop", return_value=(research, None)) as mock_research,
         patch.object(
             bot,
             "_gather_predictions_with_wall_clock",
@@ -1443,8 +1443,8 @@ class TestSingleForecasterShortCircuit:
 
         with (
             patch.object(bot, "_get_notepad") as mock_notepad,
-            patch.object(bot, "run_research", new=AsyncMock(return_value="research")),
-            patch.object(bot, "_forecaster_with_soft_deadline", new=AsyncMock(side_effect=fake_forecaster)),
+            patch.object(bot, "run_research_with_loop", new=AsyncMock(return_value=("research", None))),
+            patch.object(bot, "_make_prediction", new=AsyncMock(side_effect=fake_forecaster)),
             patch("metaculus_bot.stacking_route.extract_disagreement_crux", new=AsyncMock()) as mock_crux,
         ):
             mock_notepad.return_value = Mock(total_research_reports_attempted=0, total_predictions_attempted=0)

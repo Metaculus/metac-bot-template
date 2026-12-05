@@ -31,7 +31,9 @@ def index_dir(tmp_path: Path) -> Path:
             "question_id": i,
             "title": str(i),
             "submitted_at": "2026-08-01T00:00:00Z",
+            "actual_resolve_time": "2026-09-01T00:00:00Z",
             "config_era": "era",
+            "options": None,
         }
         for i in range(1, 22)
     ]
@@ -57,6 +59,11 @@ def index_dir(tmp_path: Path) -> Path:
 
 
 class TestRoundAbility:
+    def test_loader_excludes_mantic_before_preparation(self, index_dir: Path) -> None:
+        rows = model_ability.load_member_rows(index_dir)
+        assert set(rows["platform"]) == {"metaculus"}
+        assert len(model_ability.prepare_ability_data(rows).scores) == 42
+
     def test_default_does_not_read_or_fit(self, dataset: RoundDataset, monkeypatch: pytest.MonkeyPatch) -> None:
         load = Mock(side_effect=AssertionError("must not read"))
         monkeypatch.setattr(model_ability, "load_member_rows", load)
@@ -75,7 +82,7 @@ class TestRoundAbility:
         assert len(data.scores) == 40
         assert set(data.rows["question_id"]) == set(range(1, 21))
         assert data.rows.loc[data.rows["model"] == "first", "score"].iloc[0] == pytest.approx(
-            model_ability.binary_score_on_outcome(np.array([0.7]))[0]
+            model_ability.binary_score_on_outcome(np.array([0.7]))[0] * np.log(2)
         )
         assert fit.call_args.kwargs["draws"] == 4
         assert write.call_args.args[2] == dataset.spec.round_dir / "model_ability"

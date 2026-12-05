@@ -36,7 +36,6 @@ class TestResearchLoopFallback:
             first.refusal = True
         results = [LoopResult("", first, []), LoopResult("terra findings", LoopTelemetry(tool_calls=1), [])]
         runner = AsyncMock(side_effect=results)
-        captured = []
         with (
             patch("metaculus_bot.research.agentic_gap_fill.run_agentic_loop", runner),
             caplog.at_level(logging.WARNING),
@@ -45,12 +44,12 @@ class TestResearchLoopFallback:
                 make_real_binary_question(),
                 "bundle",
                 is_benchmarking=False,
-                result_sink=captured.append,
                 remaining_research_s=lambda: 1000.0,
             )
-        assert findings == "terra findings"
+        assert findings.findings == "terra findings"
         assert runner.await_count == 2
-        assert captured[0].driver_model == GAP_FILL_V2_FALLBACK_CONFIG.model
+        assert findings.research_loop_result is not None
+        assert findings.research_loop_result.driver_model == GAP_FILL_V2_FALLBACK_CONFIG.model
         assert f"reason={reason} outcome=ran" in caplog.text
 
     @pytest.mark.asyncio
@@ -80,6 +79,86 @@ class TestResearchLoopFallback:
 
 class TestManticSubstitute:
     @pytest.mark.asyncio
+    async def test_wall_clock_during_substitute_attributes_both_attempts(self, monkeypatch):
+        monkeypatch.setattr("metaculus_bot.forecaster.MANTIC_FALLBACK_RESERVE_S", 0.01)
+        bot = make_e2e_bot(AggregationStrategy.MEAN, min_forecasters_to_publish=1)
+        bot._forecaster_llms = [OPUS_FORECASTER]
+        question = make_real_binary_question()
+        budget = QuestionTimeBudget(
+            total_s=0.05, started_at=asyncio.get_running_loop().time(), close_time=None, close_limited=True
+        )
+        fallback_started = asyncio.Event()
+
+        async def predict(_question, _research, llm, _chart):
+            if llm is OPUS_FORECASTER:
+                raise ValueError("primary failed")
+            fallback_started.set()
+            await asyncio.Event().wait()
+
+        with patch.object(bot, "_make_prediction", side_effect=predict):
+            primary = bot._forecaster_with_soft_deadline(
+                question, "bundle", OPUS_FORECASTER, qid=question.id_of_question
+            )
+            task = bot._mantic_substitute(primary, question, "bundle", chart_b64=None, time_budget=budget)
+            assert question.id_of_question is not None
+            await bot._gather_predictions_with_wall_clock([task], question.id_of_question, budget)
+        assert fallback_started.is_set()
+        assert [drop.model for drop in bot._forecaster_drops] == [
+            OPUS_FORECASTER.model,
+            MANTIC_FALLBACK_FORECASTER.model,
+        ]
+
+    @pytest.mark.asyncio
+    async def test_slow_primary_leaves_time_for_substitute(self, monkeypatch):
+        clock = [0.0]
+        monkeypatch.setattr("metaculus_bot.time_budget.time", SimpleNamespace(monotonic=lambda: clock[0]))
+        monkeypatch.setattr("metaculus_bot.forecaster.MANTIC_FALLBACK_RESERVE_S", 0.05, raising=False)
+        bot = make_e2e_bot(AggregationStrategy.MEAN, min_forecasters_to_publish=1)
+        bot._forecaster_llms = [OPUS_FORECASTER]
+        question = make_real_binary_question()
+        budget = QuestionTimeBudget(total_s=0.1, started_at=0, close_time=None, close_limited=True)
+
+        async def predict(_question, _research, llm, _chart):
+            if llm is OPUS_FORECASTER:
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    clock[0] = 0.05
+            assert budget.remaining_s() > 0
+            return ReasonedPrediction(prediction_value=0.3, reasoning="fallback")
+
+        with patch.object(bot, "_make_prediction", side_effect=predict):
+            primary = bot._forecaster_with_soft_deadline(
+                question, "bundle", OPUS_FORECASTER, qid=question.id_of_question
+            )
+            task = bot._mantic_substitute(primary, question, "bundle", chart_b64=None, time_budget=budget)
+            assert question.id_of_question is not None
+            predictions, errors, _ = await bot._gather_predictions_with_wall_clock(
+                [task], question.id_of_question, budget
+            )
+        assert not errors
+        assert predictions[0].prediction_value == pytest.approx(0.3)
+        assert budget.remaining_s() > 0
+
+    @pytest.mark.asyncio
+    async def test_both_failures_are_attributed_once(self):
+        bot = make_e2e_bot(AggregationStrategy.MEAN, min_forecasters_to_publish=1)
+        bot._forecaster_llms = [OPUS_FORECASTER]
+        question = make_real_binary_question()
+        budget = bot._build_time_budget(question)
+        with patch.object(bot, "_make_prediction", new=AsyncMock(side_effect=ValueError("failed"))):
+            primary = bot._forecaster_with_soft_deadline(
+                question, "bundle", OPUS_FORECASTER, qid=question.id_of_question
+            )
+            task = bot._mantic_substitute(primary, question, "bundle", chart_b64=None, time_budget=budget)
+            assert question.id_of_question is not None
+            await bot._gather_predictions_with_wall_clock([task], question.id_of_question, budget)
+        assert [drop.model for drop in bot._forecaster_drops] == [
+            OPUS_FORECASTER.model,
+            MANTIC_FALLBACK_FORECASTER.model,
+        ]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("fails", [True, False])
     async def test_substitute_only_after_failure(self, fails, caplog, monkeypatch):
         monkeypatch.setattr("metaculus_bot.time_budget.time", SimpleNamespace(monotonic=lambda: 100.0))
@@ -97,7 +176,7 @@ class TestManticSubstitute:
             return "forecast"
 
         with (
-            patch.object(bot, "run_research", new=AsyncMock(return_value="bundle")),
+            patch.object(bot, "run_research_with_loop", new=AsyncMock(return_value=("bundle", None))),
             patch.object(bot, "_make_prediction", side_effect=predict),
             caplog.at_level(logging.WARNING),
         ):
@@ -119,7 +198,7 @@ class TestOtherManticRoster:
         bot._forecaster_llms = [MANTIC_FALLBACK_FORECASTER]
         budget = bot._build_time_budget(question)
         with (
-            patch.object(bot, "run_research", new=AsyncMock(return_value="bundle")),
+            patch.object(bot, "run_research_with_loop", new=AsyncMock(return_value=("bundle", None))),
             patch.object(bot, "_make_prediction", new=AsyncMock(side_effect=ValueError("failed"))) as predict,
         ):
             _, tasks = await bot._prepare_forecast_tasks(question, budget)
@@ -229,12 +308,11 @@ class TestFallbackFeedsMembers:
         runner = AsyncMock(side_effect=results)
         seen = []
 
-        async def research(question, *, time_budget, result_sink):
+        async def research(question, *, time_budget):
             outcome = await run_gap_fill_passes(
                 question, "bundle", fast_path=False, is_benchmarking=False, time_budget=time_budget
             )
-            result_sink(outcome.v2_result)
-            return outcome.research
+            return outcome.research, outcome.v2_result
 
         async def predict(_question, text, llm, _chart):
             seen.append((text, llm.model))
@@ -242,7 +320,7 @@ class TestFallbackFeedsMembers:
 
         with (
             patch("metaculus_bot.research.agentic_gap_fill.run_agentic_loop", runner),
-            patch.object(bot, "run_research", side_effect=research),
+            patch.object(bot, "run_research_with_loop", side_effect=research),
             patch.object(bot, "_make_prediction", side_effect=predict),
         ):
             comment_research, tasks = await bot._prepare_forecast_tasks(question, budget)
@@ -264,17 +342,16 @@ class TestFallbackFeedsMembers:
         runner = AsyncMock(return_value=LoopResult("", LoopTelemetry(error="failure"), []))
         predict = AsyncMock(return_value="forecast")
 
-        async def research(question, *, time_budget, result_sink):
+        async def research(question, *, time_budget):
             outcome = await run_gap_fill_passes(
                 question, "bundle", fast_path=False, is_benchmarking=False, time_budget=time_budget
             )
             assert outcome.v2_result is not None
-            result_sink(outcome.v2_result)
-            return outcome.research
+            return outcome.research, outcome.v2_result
 
         with (
             patch("metaculus_bot.research.agentic_gap_fill.run_agentic_loop", runner),
-            patch.object(bot, "run_research", side_effect=research),
+            patch.object(bot, "run_research_with_loop", side_effect=research),
             patch.object(bot, "_make_prediction", predict),
         ):
             _, tasks = await bot._prepare_forecast_tasks(make_real_binary_question(), budget)
@@ -291,11 +368,9 @@ class TestManticPublication:
         original_transport = mantic_e2e_harness.install_fake_transport
         attempts = []
 
-        async def research(question, time_budget=None, *, result_sink=None):
+        async def research(question, time_budget=None):
             context = ContinuationContext([], [], FakeLlm([]), OPUS_FORECASTER.model)
-            assert result_sink is not None
-            result_sink(ResearchLoopResult(OPUS_FORECASTER.model, "concluded", "", "peer evidence", context))
-            return "bundle"
+            return "bundle", ResearchLoopResult(OPUS_FORECASTER.model, "concluded", "", "peer evidence", context)
 
         def binary_transport(mp, posts):
             return original_transport(mp, [post for post in posts if post["id"] == BINARY_POST_ID])
@@ -348,7 +423,7 @@ class TestLoopSkippedForecast:
         runner = AsyncMock()
         predict = AsyncMock(return_value="forecast")
 
-        async def research(question, *, time_budget, result_sink):
+        async def research(question, *, time_budget):
             outcome = await run_gap_fill_passes(
                 question,
                 "bundle",
@@ -356,13 +431,11 @@ class TestLoopSkippedForecast:
                 is_benchmarking=skip == "benchmark",
                 time_budget=time_budget,
             )
-            if outcome.v2_result is not None:
-                result_sink(outcome.v2_result)
-            return outcome.research
+            return outcome.research, outcome.v2_result
 
         with (
             patch("metaculus_bot.research.agentic_gap_fill.run_agentic_loop", runner),
-            patch.object(bot, "run_research", side_effect=research),
+            patch.object(bot, "run_research_with_loop", side_effect=research),
             patch.object(bot, "_make_prediction", predict),
         ):
             _, tasks = await bot._prepare_forecast_tasks(question, budget)
@@ -389,7 +462,7 @@ class TestCloseLimitedSurvivors:
             return ReasonedPrediction(prediction_value=0.3, reasoning=f"Model: {llm.model}")
 
         with (
-            patch.object(bot, "run_research", new=AsyncMock(return_value="bundle")),
+            patch.object(bot, "run_research_with_loop", new=AsyncMock(return_value=("bundle", None))),
             patch.object(bot, "_make_prediction", side_effect=predict),
         ):
             _, tasks = await bot._prepare_forecast_tasks(question, budget)
@@ -411,16 +484,17 @@ class TestCloseLimitedSurvivors:
         context = ContinuationContext([], [], FakeLlm([]), OPUS_FORECASTER.model)
         seen = []
 
-        async def research(_question, *, time_budget, result_sink):
-            result_sink(ResearchLoopResult(OPUS_FORECASTER.model, cause, "findings", "transcript", context))
-            return "bundle and findings"
+        async def research(_question, *, time_budget):
+            return "bundle and findings", ResearchLoopResult(
+                OPUS_FORECASTER.model, cause, "findings", "transcript", context
+            )
 
         async def predict(_question, _research, llm, _chart):
             seen.append(llm)
             return "forecast"
 
         with (
-            patch.object(bot, "run_research", side_effect=research),
+            patch.object(bot, "run_research_with_loop", side_effect=research),
             patch.object(bot, "_make_prediction", side_effect=predict),
         ):
             _, tasks = await bot._prepare_forecast_tasks(make_real_binary_question(), budget)

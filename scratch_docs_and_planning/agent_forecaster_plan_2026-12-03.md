@@ -1,17 +1,16 @@
 # Agentic research and forecasting: one Opus loop, three forecasts (plan, 2026-12-03)
 
-Status: design agreed with the operator in conversation on 2026-12-03; revised the same day after two adversarial reviews (section 14); not yet built. This file is the
-plan a fresh agent executes and audits against. Line numbers and function names were read on
-2026-12-03 at branch `prompt-cleanup-ablations-bench`; re-read each before editing, because the
-backtest unification (backlog task-56) is moving code in the same tree.
+Status: built and committed on branch `prompt-cleanup-ablations-bench`. This file records the agreed
+design and work items for audit against the implementation; verify code references against the
+current tree before relying on them.
 
 ## Status 2026-12-04 (read this first)
 
-Built and committed on branch prompt-cleanup-ablations-bench (commits 7ac807c1 through the latest; `git log --oneline eed07985..HEAD`). Every work item WI-1 to WI-10 is implemented; the build ledger with every ruling is .superpowers/sdd/agent_forecaster_plan_2026-12-03/progress.md. Full suite green (10,783 passed), make lint, typecheck, lint-imports and deps clean. Not pushed.
+Every work item WI-1 to WI-10 is implemented; the build ledger with each ruling is `.superpowers/sdd/agent_forecaster_plan_2026-12-03/progress.md`. The offline suite passed (10,783 tests), and lint, typecheck, lint-imports and deps passed. The branch is not pushed.
 
-Verified live: a Haiku 5.5 smoke on the committed loop and continuation (thinking replayed every turn; every step after the first, including a 12-parallel-call step and the continuation, read the whole previous prompt from cache). Not yet verified live on Opus.
+The live Opus loop-only probe ran on post 45018: 6 steps, 8 tool calls, and the continuation forecast read 43,929 of 49,939 prompt tokens from cache. It cost about $0.51. The 540-second loop deadline is kept deliberately; the loop is also bounded by each question's remaining research time. The operator-dispatched GitHub Actions smoke across all question types replaces section 9 checks 2 and 3 and covers the Astra check. It must still be run. A separate cents-level Mantic check is needed for the direct Anthropic route; the Metaculus smoke cannot exercise that route, and the operator must approve the spend.
 
-Remaining, tracked in Backlog.md: task-60 (pre-merge: one Opus loop-only probe, an operator-dispatched Actions smoke, push and CI, the era label at merge), task-61 (post-merge checks), task-62 (AskNews wallet depleted; the bot runs without it until recharged), task-63 (model-ability fit review, separate work). Decisions 41 to 45 record the design. Deviations from this plan: the probabilistic tooling was kept because live code still calls it; Astra was not probed separately (operator: the Actions smoke covers it).
+Remaining, tracked in Backlog.md: task-60 (Actions smoke, push and CI, the Mantic direct-route check, and the era label at merge), task-61 (post-merge checks), task-62 (AskNews wallet depleted; the bot runs without it until recharged), task-63 (model-ability fit review, separate work). Decisions 41 to 45 record the design. Deviations from this plan: the probabilistic tooling was kept because live code still calls it; Astra was not probed separately because the Actions smoke covers it.
 
 ## 0. Start here (for the agent executing this plan)
 
@@ -391,29 +390,16 @@ tools, cache writes and reads, parser calls and fallbacks, states the estimate u
 line, reports Mantic separately, and the operator sees the measured total before activation if it
 exceeds $3.
 
-## 9. Paid probes before merge (each needs the operator's approval at the time)
+## 9. Paid checks before merge (each needs the operator's approval at the time)
 
-The live CLI hard-codes `publish_reports_to_metaculus=True` (`cli.py`), so no existing command runs the
-pipeline without publishing. Add one spend-gated probe script beside
-`scripts/probes/forecaster_timing_probe.py` that builds `TemplateForecaster` with publishing off and
-benchmarking off, behind `--i-accept-spend`. With publishing off the time budget is the static one, not
-close-derived, so close-limited behaviour is covered by the controlled-clock tests, not by the probe.
-
-1. **Astra on the donated key, and its cost and time at high effort**: one production-prompt call on
-   archived research through `make probe_forecaster_timing ARGS="--qid <id> --model gpt-6.2-astra
-   --i-accept-spend"` after the roster edit exists locally (the probe takes roster names). About $0.60.
-2. **Opus loop and continuation, live, no publish**: three open questions (binary, numeric, multiple
-   choice) through the new probe script, loop and continuation only. Record wall time, steps, tool
-   calls, cache reads and writes per phase, output tokens per step, gate rejections, and dollars. About
-   $1.20 each.
-3. **One full question end to end without publishing**, through the same script: three members, the
-   mean, the comment, the rendered peer transcript and its token count, and the all-in cost of section 8.
-   About $2.75.
-
-Stop conditions: no cache reads from step two, or a full rewrite on the concluding turn or the forecast
-(fix WI-1 first); loop wall time whose 90th percentile does not fit the research-phase budget (lower the
-call cap and re-probe; effort stays medium unless the operator changes it); Astra not served on either
-key (the operator chooses a substitute); a forecast visible in the peer transcript (fix WI-6).
+The Opus loop-only probe on post 45018 is complete. The operator-dispatched
+GitHub Actions smoke across all question types replaces the planned live checks 2
+and 3 and covers Astra, so no separate Astra probe is needed. It must confirm
+member attribution, per-question cost, loop telemetry, peer-transcript size,
+fallback reasons and continuation attribution; task-60 records the exact reads.
+The smoke runs Metaculus only. A separate cents-level Mantic check must verify
+the direct Anthropic route, including thinking-block replay and continuation
+cache reads, with the operator's approval before it runs.
 
 ## 10. Backtests
 

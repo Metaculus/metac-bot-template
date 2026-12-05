@@ -13,6 +13,7 @@ import pytest
 from matplotlib import pyplot as plt
 from numpyro import distributions as dist
 from numpyro import handlers
+from scipy.stats import ttest_1samp
 
 from metaculus_bot.constants import FLAGSHIP_TIER, SMALL_TIER, ModelRelease
 from metaculus_bot.performance_analysis import model_ability_plots as plots
@@ -55,6 +56,7 @@ from metaculus_bot.performance_analysis.model_ability import (
 )
 from metaculus_bot.performance_analysis.model_ability_checks import (
     HierarchyTruth,
+    calibration_recovery_replications,
     calibration_truth,
     held_out_scores,
     model_recovery_replications,
@@ -62,13 +64,13 @@ from metaculus_bot.performance_analysis.model_ability_checks import (
     paired_mean_differences,
     posterior_predictive_table,
     prior_predictive_table,
+    questions_resolved_before,
     recovery_table,
-    simulate_calibration_scores,
     simulate_hierarchical_scores,
     simulate_model_scores,
     worst_rows,
 )
-from metaculus_bot.scoring_common import binary_log_score
+from metaculus_bot.scoring_common import baseline_to_peer_factor, binary_log_score
 
 CHAIN_MODELS = ("gpt-a", "claude-b", "gemini-c", "grok-d", "gpt-e", "claude-f", "gemini-g", "grok-h")
 QUESTIONS_PER_WINDOW = 100
@@ -100,6 +102,7 @@ def member_row(key: int, model: str, *, score: float = 10.0, question_type: str 
         "title": f"question {key}",
         "submitted_at": START + timedelta(days=key),
         "config_era": "early" if key < 200 else "late",
+        "options": ["a", "b", "c"],
     }
     return row | overrides
 
@@ -144,6 +147,19 @@ def recovered(chain_data: AbilityData, true_theta: np.ndarray):
 
 
 class TestPrepareAbilityData:
+    def test_multiple_choice_score_contrasts_use_option_count(self) -> None:
+        rows = pd.DataFrame(
+            [
+                member_row(1, "gpt-a", question_type="multiple_choice", score=20, options=["a", "b", "c"]),
+                member_row(1, "gpt-b", question_type="multiple_choice", score=10, options=["a", "b", "c"]),
+                member_row(2, "gpt-a", question_type="multiple_choice", score=20, options=["a", "b", "c", "d"]),
+                member_row(2, "gpt-b", question_type="multiple_choice", score=10, options=["a", "b", "c", "d"]),
+            ]
+        )
+        data = prepare_ability_data(rows, min_rows_per_model=1)
+        wide = data.rows.pivot(index="forecast_key", columns="model", values="score")
+        np.testing.assert_allclose(wide["gpt-a"] - wide["gpt-b"], [10 * np.log(3), 10 * np.log(4)])
+
     def test_binary_scores_use_the_common_clamp(self) -> None:
         rows = chain_rows()
         binary = pd.DataFrame(
@@ -154,8 +170,12 @@ class TestPrepareAbilityData:
         )
         data = prepare_ability_data(pd.concat([rows, binary], ignore_index=True))
         scores = data.rows.set_index(["forecast_key", "model"])["score"]
-        assert scores[("metaculus:900", "gpt-a")] == pytest.approx(binary_log_score(COMMON_BINARY_CLAMP[0], True))
-        assert scores[("metaculus:900", "claude-b")] == pytest.approx(binary_log_score(0.6, True))
+        assert scores[("metaculus:900", "gpt-a")] == pytest.approx(
+            binary_log_score(COMMON_BINARY_CLAMP[0], True) * baseline_to_peer_factor("binary")
+        )
+        assert scores[("metaculus:900", "claude-b")] == pytest.approx(
+            binary_log_score(0.6, True) * baseline_to_peer_factor("binary")
+        )
 
     @pytest.mark.parametrize("probability", [0.02, 0.1, 0.5, 0.93, 0.98])
     def test_vectorized_binary_score_matches_the_scoring_rule(self, probability: float) -> None:
@@ -322,6 +342,40 @@ class TestHierarchyDesign:
 
 
 class TestQuestionLikelihood:
+    def test_forward_training_uses_only_outcomes_available_at_cutoff(self) -> None:
+        rows = pd.DataFrame(
+            [member_row(1, model, actual_resolve_time="2026-09-30T23:00:00Z") for model in ("gpt-a", "gpt-b")]
+            + [member_row(2, model, actual_resolve_time="2026-10-02T00:00:00Z") for model in ("gpt-a", "gpt-b")]
+        )
+        data = prepare_ability_data(rows, min_rows_per_model=1)
+        assert questions_resolved_before(data, pd.Timestamp("2026-10-01T00:00:00Z")).tolist() == [True, False]
+
+    def test_held_out_evaluator_matches_difference_density(self) -> None:
+        data = prepare_ability_data(
+            pd.DataFrame(
+                [
+                    member_row(1, "gpt-a", score=12),
+                    member_row(1, "gpt-b", score=-5),
+                    member_row(2, "gpt-a", score=3),
+                    member_row(2, "gpt-b", score=4),
+                ]
+            ),
+            min_rows_per_model=1,
+        )
+        inference = az.from_dict(
+            {
+                "posterior": {
+                    "theta": np.array([[[0.0, 0.0]]]),
+                    "sigma_type": np.array([[[10.0]]]),
+                    "kappa": np.array([[[1.0, 2.0]]]),
+                }
+            }
+        )
+        actual = question_log_likelihood(data, inference)[0, 0]
+        variance = 10.0**2 + 20.0**2
+        expected = [-0.5 * np.log(2 * np.pi * variance) - 0.5 * difference**2 / variance for difference in (17.0, -1.0)]
+        np.testing.assert_allclose(actual, expected)
+
     def test_two_rows_integrate_to_the_density_of_their_difference(self) -> None:
         residuals = np.array([12.0, -5.0, 3.0, 4.0])
         scale = np.array([10.0, 20.0, 15.0, 5.0])
@@ -446,10 +500,9 @@ class TestCalibrationGeneratorRecovery:
             noise_sd=np.linspace(0.9, 0.2, len(CHAIN_MODELS)),
             rng=rng,
         )
-        data = relabel_with_scores(chain_data, simulate_calibration_scores(chain_data, truth, rng))
-        inference = fit_ability(data, seed=5, **POOLED_SETTINGS)
-        table = recovery_table(data, truth.ability, inference)
-        assert table["covered"].sum() >= len(CHAIN_MODELS) - 1
+        table = calibration_recovery_replications(chain_data, truth, replications=8, seed=5, **POOLED_SETTINGS)
+        coverage_by_replication = table.groupby("replicate")["covered"].mean()
+        assert ttest_1samp(coverage_by_replication, 0.9, alternative="less").pvalue > 0.01
 
 
 class TestRawComparisons:

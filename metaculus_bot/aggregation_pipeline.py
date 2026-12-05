@@ -322,11 +322,7 @@ class AggregationPipeline:
             # is empty and majority_votes_discrete([]) is False).
             return self._maybe_snap_to_integers(lone, question)
 
-        base_combine_strategy = (
-            self._conditional_stacking_base_strategy(question)
-            if self.strategy == AggregationStrategy.CONDITIONAL_STACKING
-            else AggregationStrategy.MEAN
-        )
+        base_combine_strategy = AggregationStrategy.MEAN
         strategy_name = base_combine_strategy.value
         self._log_base_combine_strategy(len(predictions), strategy_name, expected=expected)
 
@@ -484,7 +480,7 @@ class AggregationPipeline:
         combined = self._combine_by_type(
             predictions,
             question,
-            self._conditional_stacking_base_strategy(question),
+            AggregationStrategy.MEAN,
             error_context="base-combine fallback",
         )
         return self._apply_platt_calibration(self._maybe_snap_to_integers(combined, question), question)
@@ -493,11 +489,6 @@ class AggregationPipeline:
         """The stacker's output becomes the report's prediction: record the method, then post-process."""
         self._record_numeric_combine_method(question, NUMERIC_COMBINE_METHOD_STACKED)
         return self._apply_platt_calibration(self._maybe_snap_to_integers(stacked, question), question)
-
-    @staticmethod
-    def _conditional_stacking_base_strategy(question: MetaculusQuestion) -> AggregationStrategy:
-        """Use the equal-weight mean for every supported question type."""
-        return AggregationStrategy.MEAN
 
     @staticmethod
     def _numeric_combine_strategy(question: MetaculusQuestion, strategy: AggregationStrategy) -> AggregationStrategy:
@@ -511,7 +502,7 @@ class AggregationPipeline:
         so every believed bin keeps a third of the mass a member gave it (+69), and
         ``aggregate_numeric(..., "mean")`` already computes it. The elicitation is decided per
         question, so an ensemble never mixes the two kinds of member. Production's CONDITIONAL_STACKING
-        does not reach this: it pools every CDF question by MEAN (``_conditional_stacking_base_strategy``),
+        does not reach this: it pools every CDF question by MEAN,
         so the rule matters only under an explicit MEDIAN strategy, such as a backtest arm.
         """
         if isinstance(question, (NumericQuestion, DateQuestion)) and elicit_per_bin(numeric_view(question)):
@@ -538,7 +529,7 @@ class AggregationPipeline:
         )
 
         effective_strategy = (
-            self._conditional_stacking_base_strategy(question)
+            AggregationStrategy.MEAN
             if self.strategy == AggregationStrategy.CONDITIONAL_STACKING
             else self._numeric_combine_strategy(question, self.strategy)
         )

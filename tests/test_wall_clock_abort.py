@@ -97,7 +97,7 @@ async def test_abort_with_three_or_more_forecasters_publishes(monkeypatch, mock_
 
     bot = _make_bot(mock_general_llm, n_forecasters=4, min_forecasters_to_publish=3)
     bot._get_notepad = AsyncMock(return_value=MagicMock(total_research_reports_attempted=0))
-    bot.run_research = AsyncMock(return_value="research")
+    bot.run_research_with_loop = AsyncMock(return_value=("research", None))
 
     # 3 fast, 1 slow (will be cancelled).
     call_count = {"n": 0}
@@ -129,7 +129,7 @@ async def test_abort_with_fewer_than_min_forecasters_skips_publish(monkeypatch, 
 
     bot = _make_bot(mock_general_llm, n_forecasters=4, min_forecasters_to_publish=3)
     bot._get_notepad = AsyncMock(return_value=MagicMock(total_research_reports_attempted=0))
-    bot.run_research = AsyncMock(return_value="research")
+    bot.run_research_with_loop = AsyncMock(return_value=("research", None))
 
     call_count = {"n": 0}
 
@@ -173,7 +173,7 @@ async def test_tight_budget_skips_stacking_forces_fallback_base_mean(
         aggregation_strategy=AggregationStrategy.CONDITIONAL_STACKING,
     )
     bot._get_notepad = AsyncMock(return_value=MagicMock(total_research_reports_attempted=0))
-    bot.run_research = AsyncMock(return_value="research")
+    bot.run_research_with_loop = AsyncMock(return_value=("research", None))
 
     async def fast(*args, **kwargs) -> ReasonedPrediction[PredictionTypes]:
         return ReasonedPrediction(prediction_value=0.6, reasoning="ok")
@@ -219,7 +219,7 @@ async def test_tight_budget_under_stacking_forces_fallback_mean(monkeypatch, moc
         aggregation_strategy=AggregationStrategy.STACKING,
     )
     bot._get_notepad = AsyncMock(return_value=MagicMock(total_research_reports_attempted=0))
-    bot.run_research = AsyncMock(return_value="research")
+    bot.run_research_with_loop = AsyncMock(return_value=("research", None))
 
     async def fast(*args, **kwargs) -> ReasonedPrediction[PredictionTypes]:
         return ReasonedPrediction(prediction_value=0.6, reasoning="ok")

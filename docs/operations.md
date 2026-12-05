@@ -2389,9 +2389,11 @@ ensembles. Repeat `--run-dir` to pool runs with disjoint question IDs. Use `--ar
 `--max-size`, `--max-cost` and `--top` to limit the ensemble search; `--json-output <file>` saves the tables.
 Scores use resolved outcomes and the saved published forecast's spot-peer score; questions without that anchor
 are listed and excluded from score summaries. Unknown call costs are listed and cannot satisfy a finite cost limit.
-Correlations average each member's draws within a question. Simulated ensembles use the draw indices all their
-members share, and every candidate is scored on the questions all selected members answered, so the ranking compares
-like with like; exclude a member with sparse coverage to rank on more questions.
+Correlations average each member's draws within a question. Binary correlations compare event probabilities across
+questions, numeric and discrete correlations compare the median's normalized CDF-grid position across questions,
+and multiple-choice component correlations compare answer-probability vectors within questions. Simulated ensembles
+use only the question and draw pairs shared by the full selected panel, so candidate subsets are ranked on identical
+observations; exclude a member with sparse coverage to rank on more questions.
 
 `make backtest_view` starts a local Streamlit app. Enter one or more comma-separated run directories to compare
 members and inspect forecasts, replies, errors, costs and saved prompts. The viewer does not call models.

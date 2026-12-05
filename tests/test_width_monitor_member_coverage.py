@@ -22,6 +22,35 @@ def _record(*, resolution: float | str, timestamp: str | None, members: dict[str
 
 
 class TestMemberIntervalCoverage:
+    @pytest.mark.parametrize(
+        ("resolution", "expected"),
+        [(2.0, 1.0), (98.0, 1.0), (1.9, 0.0), (98.1, 0.0)],
+    )
+    def test_declared_endpoints_are_included(self, resolution: float, expected: float) -> None:
+        row = _record(
+            resolution=resolution,
+            timestamp="2026-08-01T00:00:00Z",
+            members={"member-a": [[5, 2], [95, 98]]},
+        )
+        result = next(result for result in compute_member_interval_coverage([row]) if result.era == "all")
+        assert result.coverage == expected
+
+    @pytest.mark.parametrize(
+        ("resolution", "percentiles", "expected"),
+        [
+            ("below_lower_bound", [[0, -10], [10, 0], [100, 110]], 1.0),
+            ("below_lower_bound", [[0, -5], [10, 5], [100, 110]], 0.0),
+            ("above_upper_bound", [[0, -10], [90, 100], [100, 110]], 1.0),
+            ("above_upper_bound", [[0, -10], [90, 95], [100, 105]], 0.0),
+        ],
+    )
+    def test_out_of_range_uses_interpolated_declared_interval(
+        self, resolution: str, percentiles: list[list[float]], expected: float
+    ) -> None:
+        row = _record(resolution=resolution, timestamp="2026-08-01T00:00:00Z", members={"member-a": percentiles})
+        result = next(result for result in compute_member_interval_coverage([row]) if result.era == "all")
+        assert result.coverage == expected
+
     def test_coverage_uses_each_members_own_5th_to_95th_interval_and_era(self) -> None:
         data = [
             _record(

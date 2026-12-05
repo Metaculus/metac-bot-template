@@ -2,10 +2,8 @@
 
 Keeps ``ResearchOrchestrator`` thin: this module owns prompt/tool/config
 construction and the soft-fail boundary, and the orchestrator just gathers the
-returned section. The pass never raises and returns ``""`` when disabled,
-benchmarking, unsupported question type, or on any failure.
-
-The archive sink receives the trace; the result sink carries the per-question continuation and peer transcript.
+returned section. The pass returns an empty result when disabled, benchmarking,
+given an unsupported question type, or on failure.
 """
 
 import dataclasses
@@ -84,6 +82,16 @@ def _exit_cause(telemetry: LoopTelemetry, config: LoopConfig) -> str:
     return "no_action"
 
 
+def _fallback_reason(telemetry: LoopTelemetry) -> str | None:
+    if telemetry.error:
+        return "error"
+    if telemetry.refusal:
+        return "refusal"
+    if telemetry.tool_calls == 0:
+        return "zero_tool_calls"
+    return None
+
+
 async def _run_with_fallback(
     system_prompt: str,
     user_brief: str,
@@ -123,16 +131,7 @@ async def _run_with_fallback(
 
     driver = selected_loop_config()
     result, config = await run_driver(driver)
-    telemetry = result.telemetry
-    reason = (
-        "error"
-        if telemetry.error
-        else "refusal"
-        if telemetry.refusal
-        else "zero_tool_calls"
-        if telemetry.tool_calls == 0
-        else None
-    )
+    reason = _fallback_reason(result.telemetry)
     if driver == GAP_FILL_V2_DEFAULT_CONFIG and reason is not None:
         remaining = remaining_research_s() if remaining_research_s is not None else float("inf")
         can_run = remaining >= GAP_FILL_V2_FALLBACK_CONFIG.wall_deadline_s + GAP_FILL_V2_RESEARCH_MARGIN_S
@@ -152,37 +151,42 @@ async def _run_with_fallback(
     return result, config, driver
 
 
+@dataclasses.dataclass(frozen=True)
+class GapFillResult:
+    findings: str = ""
+    archive_payload: dict[str, Any] | None = None
+    research_loop_result: ResearchLoopResult | None = None
+
+
 async def run_gap_fill_v2(
     question: MetaculusQuestion,
     bundle_markdown: str,
     *,
     is_benchmarking: bool,
-    archive_sink: Callable[[dict[str, Any]], None] | None = None,
-    result_sink: Callable[[ResearchLoopResult], None] | None = None,
     on_error: Callable[[BaseException], None] | None = None,
     image_output_dir: Path | str = "research_outputs",
     remaining_research_s: Callable[[], float] | None = None,
-) -> str:
-    """Run the agentic gap-fill v2 loop and return its findings section.
+) -> GapFillResult:
+    """Run the agentic gap-fill v2 loop and return its findings and trace.
 
-    Returns ``""`` with zero LLM calls when ``GAP_FILL_V2_ENABLED`` is off, when benchmarking
+    Returns an empty result with zero LLM calls when ``GAP_FILL_V2_ENABLED`` is off, when benchmarking
     (live search sees post-resolution information, the prediction-market provider's leakage
     rule), or for a question type the dry-run scaffold has no template for; soft-fails to
-    ``""`` on any error. The archive sink receives the trace; the result sink receives the forecast context.
+    an empty result on error.
     ``on_error`` reports construction failures and primary-loop fallback events, never flag-off,
     benchmarking or unsupported-type skips.
     """
     if not env_flag_enabled(GAP_FILL_V2_ENABLED_ENV):
-        return ""
+        return GapFillResult()
     if is_benchmarking:
-        return ""
+        return GapFillResult()
     if not isinstance(question, _SupportedQuestion):
         # Every type the bot forecasts has a template, so only a conditional question reaches this branch.
         logger.info(
             "Gap-fill v2 skipped: unsupported question type %s",
             type(question).__name__,
         )
-        return ""
+        return GapFillResult()
     try:
         # UTC, so the driver's "today" matches the forecaster bundle's "Today:" line regardless of host timezone.
         today = datetime.now(UTC).strftime("%Y-%m-%d")
@@ -205,36 +209,30 @@ async def run_gap_fill_v2(
                 remaining_research_s=remaining_research_s,
                 on_error=on_error,
             )
-        if archive_sink is not None:
-            archive_payload: dict[str, Any] = {
-                "transcript": result.transcript,
-                "delivered_evidence": [
-                    item.model_dump(exclude={"source_start_char", "source_end_char"})
-                    for item in result.delivered_evidence
-                ],
-                "telemetry": dataclasses.asdict(result.telemetry),
-            }
-            if result.image_views:
-                archive_payload["images"] = persist_image_views(
-                    result.image_views,
-                    result.image_sources,
-                    output_dir=image_output_dir,
-                    image_observations=result.image_observations,
-                )
-            archive_sink(archive_payload)
-        if result_sink is not None:
-            result_sink(
-                ResearchLoopResult(
-                    driver_model=driver.model,
-                    exit_cause=_exit_cause(result.telemetry, config),
-                    findings=result.findings_markdown,
-                    peer_transcript=render_peer_transcript(result.transcript),
-                    continuation_context=result.continuation_context,
-                )
+        archive_payload: dict[str, Any] = {
+            "transcript": result.transcript,
+            "delivered_evidence": [
+                item.model_dump(exclude={"source_start_char", "source_end_char"}) for item in result.delivered_evidence
+            ],
+            "telemetry": dataclasses.asdict(result.telemetry),
+        }
+        if result.image_views:
+            archive_payload["images"] = persist_image_views(
+                result.image_views,
+                result.image_sources,
+                output_dir=image_output_dir,
+                image_observations=result.image_observations,
             )
-        return result.findings_markdown
+        research_result = ResearchLoopResult(
+            driver_model=driver.model,
+            exit_cause=_exit_cause(result.telemetry, config),
+            findings=result.findings_markdown,
+            peer_transcript=render_peer_transcript(result.transcript),
+            continuation_context=result.continuation_context,
+        )
+        return GapFillResult(result.findings_markdown, archive_payload, research_result)
     except _GAP_FILL_V2_SOFT_FAIL_EXCEPTIONS as exc:
         logger.exception("Gap-fill v2 seam failed; continuing without v2 findings")
         if on_error is not None:
             on_error(exc)
-        return ""
+        return GapFillResult()

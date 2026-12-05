@@ -37,6 +37,7 @@ from metaculus_bot.performance_analysis.model_ability import (
     restrict_design,
     subset_questions,
 )
+from metaculus_bot.scoring_common import baseline_to_peer_factor
 
 PREDICTIVE_DRAWS = 400
 LOWER_TAIL_QUANTILE = 0.05
@@ -77,7 +78,9 @@ def calibration_truth(sharpness: np.ndarray, noise_sd: np.ndarray, rng: np.rando
         forecast = expit(model_sharpness * latent + model_noise * rng.normal(size=latent.size))
         score_yes = binary_score_on_outcome(forecast)
         score_no = binary_score_on_outcome(1.0 - forecast)
-        expected.append(float(np.mean(truth * score_yes + (1.0 - truth) * score_no)))
+        expected.append(
+            float(np.mean(truth * score_yes + (1.0 - truth) * score_no)) * baseline_to_peer_factor("binary")
+        )
     return CalibrationTruth(np.asarray(sharpness), np.asarray(noise_sd), np.asarray(expected))
 
 
@@ -91,7 +94,7 @@ def simulate_calibration_scores(data: AbilityData, truth: CalibrationTruth, rng:
         + truth.noise_sd[data.model_index] * rng.normal(size=len(data.scores))
     )
     on_outcome = np.where(happened[data.question_index], forecast, 1.0 - forecast)
-    return binary_score_on_outcome(on_outcome)
+    return binary_score_on_outcome(on_outcome) * baseline_to_peer_factor("binary")
 
 
 def recovery_table(
@@ -341,18 +344,22 @@ def held_out_scores(
     data: AbilityData,
     test: np.ndarray,
     *,
+    train: np.ndarray | None = None,
     spec: Spec,
     seed: int,
     releases: Mapping[str, ModelRelease] = MODEL_RELEASES,
     design: HierarchyDesign | None = None,
     **fit_settings: Any,
 ) -> pd.DataFrame:
-    """Fit on the questions outside `test` and score the `test` questions; the strict gate applies to the fit.
+    """Fit on `train` and score `test`; by default train on all questions outside `test`.
 
     The hierarchical design (cells, trend, endpoint coding) comes from all the data, so a model or a period seen only
     in the test questions is placed by its priors, as a new model would be.
     """
-    train_data, train_rows = subset_questions(data, ~test)
+    train = ~test if train is None else train
+    if np.any(train & test):
+        raise ValueError("training and test questions overlap")
+    train_data, train_rows = subset_questions(data, train)
     test_data, test_rows = subset_questions(data, test)
     if spec is Spec.HIERARCHICAL:
         design = hierarchy_design(data, releases) if design is None else design
@@ -385,6 +392,13 @@ def questions_submitted_from(data: AbilityData, cutoff: pd.Timestamp) -> np.ndar
     """One flag per question: forecast on or after `cutoff` (a time-ordered hold-out for new models)."""
     submitted = data.rows.groupby("forecast_key")["submitted_at"].min()
     return (submitted.loc[list(data.question_keys)] >= cutoff).to_numpy()
+
+
+def questions_resolved_before(data: AbilityData, cutoff: pd.Timestamp) -> np.ndarray:
+    """One flag per question: outcome was available strictly before the cutoff."""
+    resolved = pd.to_datetime(data.rows["actual_resolve_time"], utc=True)
+    by_question = resolved.groupby(data.rows["forecast_key"]).max()
+    return (by_question.loc[list(data.question_keys)] < cutoff).to_numpy()
 
 
 def kfold_by_question(data: AbilityData, *, spec: Spec, folds: int, seed: int, **fit_settings: Any) -> pd.DataFrame:

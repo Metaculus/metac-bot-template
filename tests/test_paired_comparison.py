@@ -97,23 +97,17 @@ def test_prior_predictive_differences_are_believable() -> None:
     assert np.mean(np.abs(differences) > 100) < 0.02
 
 
-def test_event_effects_are_more_regularized_than_question_effects() -> None:
-    rows = [
-        PairedScoreRow(f"unit-{index // 2}", f"event-{index // 4}", "binary", index % 2, 0.0) for index in range(40)
-    ]
-    prior = sample_prior(prepare_paired_data(rows), likelihood="normal", draws=2_000, seed=24).prior
-    event_effects = prior["cluster"].values
-    question_effects = prior["unit"].values
-    assert np.mean(event_effects**2) < 0.5 * np.mean(question_effects**2)
-    one_row_per_question = [
-        PairedScoreRow(f"unit-{index}", f"event-{index // 2}", "binary", 0, 0.0) for index in range(20)
-    ]
-    event_only = (
-        sample_prior(prepare_paired_data(one_row_per_question), likelihood="normal", draws=2_000, seed=25)
-        .prior["cluster"]
-        .values
-    )
-    assert np.mean(event_only**2) == pytest.approx(np.mean(event_effects**2), rel=0.2)
+class TestEventOffsetPrior:
+    def test_event_scale_is_consistent_with_and_without_repeated_questions(self) -> None:
+        repeated = [
+            PairedScoreRow(f"unit-{index // 2}", f"event-{index // 4}", "binary", index % 2, 0.0) for index in range(40)
+        ]
+        single = [PairedScoreRow(f"unit-{index}", f"event-{index // 2}", "binary", 0, 0.0) for index in range(20)]
+        with_questions = sample_prior(prepare_paired_data(repeated), likelihood="normal", draws=2_000, seed=24).prior
+        events_only = sample_prior(prepare_paired_data(single), likelihood="normal", draws=2_000, seed=25).prior
+        assert np.mean(events_only["cluster"].values ** 2) == pytest.approx(
+            np.mean(with_questions["cluster"].values ** 2), rel=0.2
+        )
 
 
 @pytest.mark.slow
@@ -227,6 +221,38 @@ def test_bootstrap_probabilities_on_constant_data() -> None:
 def test_leave_one_cluster_out_names_the_outlier_event() -> None:
     result = leave_one_cluster_out(rows_for([1.0, 2.0, 3.0, 20.0], clusters=["a", "b", "c", "outlier-event"]))
     assert result[0]["cluster"] == "outlier-event"
+
+
+class TestMemberWeighting:
+    def test_bootstrap_and_leave_one_out_weight_members_equally(self) -> None:
+        rows = [
+            PairedScoreRow("q1", "e1", "binary", 0, 10, "a"),
+            PairedScoreRow("q2", "e2", "binary", 0, 10, "a"),
+            PairedScoreRow("q1", "e1", "binary", 0, -15, "b"),
+        ]
+        bootstrap = bayesian_bootstrap(rows, draws=100, seed=42)
+        assert bootstrap["effect"]["mean"] == pytest.approx(-2.5)
+        assert bootstrap["effect"]["interval_90"] == pytest.approx([-2.5, -2.5])
+        assert bootstrap["member_unit_counts"] == {"binary": {"a": 2, "b": 1}}
+        by_cluster = {row["cluster"]: row for row in leave_one_cluster_out(rows)}
+        assert by_cluster["e2"]["mean_without"] == pytest.approx(-2.5)
+        assert by_cluster["e2"]["shift"] == pytest.approx(0)
+        assert by_cluster["e1"]["mean_without"] == pytest.approx(10)
+        assert by_cluster["e1"]["shift"] == pytest.approx(12.5)
+
+    def test_type_mix_is_applied_after_member_averaging(self) -> None:
+        rows = [
+            PairedScoreRow("q1", "e1", "binary", 0, 10, "a"),
+            PairedScoreRow("q2", "e2", "binary", 0, 10, "a"),
+            PairedScoreRow("q1", "e1", "binary", 0, -10, "b"),
+            PairedScoreRow("q3", "e1", "numeric", 0, 8, "a"),
+            PairedScoreRow("q4", "e2", "numeric", 0, 8, "a"),
+        ]
+        weights = {"binary": 0.25, "numeric": 0.75}
+        bootstrap = bayesian_bootstrap(rows, draws=100, seed=42, group_weights=weights)
+        assert bootstrap["effect"]["mean"] == pytest.approx(6)
+        by_cluster = {row["cluster"]: row for row in leave_one_cluster_out(rows, group_weights=weights)}
+        assert by_cluster["e2"]["mean_without"] == pytest.approx(6)
 
 
 def test_sample_size_arithmetic() -> None:

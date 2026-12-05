@@ -40,7 +40,6 @@ from metaculus_bot.constants import MC_PROB_MAX, MC_PROB_MIN
 from metaculus_bot.forecaster import TemplateForecaster
 from metaculus_bot.numeric.config import PCHIP_CDF_POINTS
 from metaculus_bot.numeric.pchip_processing import create_pchip_numeric_distribution
-from metaculus_bot.research.agentic.types import ResearchLoopResult
 from metaculus_bot.time_budget import QuestionTimeBudget
 from tests.pipeline_test_helpers import make_real_mc_question, make_real_numeric_question
 
@@ -78,18 +77,17 @@ def _bot() -> TemplateForecaster:
     )
 
 
-def _research_stub() -> tuple[Callable[..., Awaitable[str]], list[int]]:
+def _research_stub() -> tuple[Callable[..., Awaitable[tuple[str, None]]], list[int]]:
     call_qids: list[int] = []
 
     async def run_research(
         question: NumericQuestion | MultipleChoiceQuestion,
         time_budget: QuestionTimeBudget | None = None,
-        result_sink: Callable[[ResearchLoopResult], None] | None = None,
-    ) -> str:
-        del time_budget, result_sink
+    ) -> tuple[str, None]:
+        del time_budget
         assert question.id_of_question is not None
         call_qids.append(question.id_of_question)
-        return _REPORT_NAMES[len(call_qids) - 1]
+        return _REPORT_NAMES[len(call_qids) - 1], None
 
     return run_research, call_qids
 
@@ -195,7 +193,7 @@ async def test_numeric_two_report_fanout_produces_exact_pointwise_mean_report(
         )
 
     monkeypatch.setenv("NUMERIC_STACKING_ENABLED", "false")
-    monkeypatch.setattr(bot, "run_research", run_research)
+    monkeypatch.setattr(bot, "run_research_with_loop", run_research)
     monkeypatch.setattr(bot, "_make_prediction", model_call)
 
     reports = await bot.forecast_questions([question])
@@ -273,7 +271,7 @@ async def test_mc_two_report_fanout_preserves_option_order_and_normalizes_final_
         )
 
     monkeypatch.setenv("MC_STACKING_ENABLED", "false")
-    monkeypatch.setattr(bot, "run_research", run_research)
+    monkeypatch.setattr(bot, "run_research_with_loop", run_research)
     monkeypatch.setattr(bot, "_make_prediction", model_call)
 
     reports = await bot.forecast_questions([question])

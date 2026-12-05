@@ -16,6 +16,7 @@ from metaculus_bot.backtest.ability_report import write_model_ability_report
 from metaculus_bot.backtest.analysis.data import load_runs
 from metaculus_bot.backtest.analysis.report import analyze
 from metaculus_bot.backtest.experiments import EXPERIMENTS
+from metaculus_bot.backtest.experiments.prompt_trim import PRODUCTION_PROMPT_ARM_NAME
 from metaculus_bot.backtest.legacy import convert_benchmarker, convert_legacy_run
 from metaculus_bot.backtest.manifest import build_contexts, build_manifest, load_manifest, write_manifest
 from metaculus_bot.backtest.model_call import CallKey
@@ -24,8 +25,6 @@ from metaculus_bot.backtest.report import ReportInputs, RunData
 from metaculus_bot.backtest.run_dir import load_rows, read_run_meta, row_key
 from metaculus_bot.backtest.runner import RunOptions, run_experiment
 from metaculus_bot.constants import (
-    BACKTEST_REPORT_CROSS_POLLINATION_SEED,
-    BACKTEST_REPORT_PROMPT_TRIM_SEED,
     BACKTEST_SYNC_CONCURRENCY,
 )
 from metaculus_bot.performance_analysis.posterior_summary import DEFAULT_CHAINS, DEFAULT_DRAWS, DEFAULT_TUNE
@@ -227,35 +226,28 @@ def _report(args: argparse.Namespace) -> int:
     questions = args.questions or (json.loads(args.questions_file.read_text()) if args.questions_file else None)
     output = args.report_dir or args.run_dir[0]
     output.mkdir(parents=True, exist_ok=True)
-    treatment, reference = (
-        args.compare.split(":", 1)
-        if args.compare
-        else experiment.default_comparisons[0]
-        if experiment.default_comparisons
-        else (None, "production_prompt")
-    )
+    if args.compare:
+        treatment, reference = args.compare.split(":", 1)
+    elif experiment.default_comparisons:
+        treatment, reference = experiment.default_comparisons[0]
+    else:
+        treatment, reference = None, PRODUCTION_PROMPT_ARM_NAME
     inputs = ReportInputs(
-        runs,
-        treatment,
-        reference,
-        labels,
-        tuple(questions) if questions else None,
-        experiment.ensemble_method,
-        _mapping(args.type_weights, float),
-        args.mcmc_draws,
-        args.mcmc_tune,
-        args.mcmc_chains,
-        args.mcmc_seed
-        if args.mcmc_seed is not None
-        else (
-            BACKTEST_REPORT_CROSS_POLLINATION_SEED
-            if experiment.name == "cross_pollination"
-            else BACKTEST_REPORT_PROMPT_TRIM_SEED
-        ),
-        output,
-        args.smoke_checks,
-        args.model_ability,
-        args.model_ability_arm,
+        runs=runs,
+        treatment_arm=treatment,
+        reference_arm=reference,
+        models=labels,
+        question_ids=tuple(questions) if questions else None,
+        ensemble_method=experiment.ensemble_method,
+        type_weights=_mapping(args.type_weights, float),
+        mcmc_draws=args.mcmc_draws,
+        mcmc_tune=args.mcmc_tune,
+        mcmc_chains=args.mcmc_chains,
+        mcmc_seed=args.mcmc_seed if args.mcmc_seed is not None else experiment.report_seed,
+        output_dir=output,
+        smoke_checks=args.smoke_checks,
+        model_ability=args.model_ability,
+        model_ability_arm=args.model_ability_arm,
     )
     experiment.write_report(inputs)
     write_model_ability_report(inputs)

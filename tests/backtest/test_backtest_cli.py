@@ -52,9 +52,14 @@ def test_manifest_defaults_to_latest_research_archive() -> None:
 
 @pytest.mark.parametrize(
     ("experiment_name", "seed"),
-    [("cross_pollination", BACKTEST_REPORT_CROSS_POLLINATION_SEED), ("prompt_trim", BACKTEST_REPORT_PROMPT_TRIM_SEED)],
+    [
+        ("cross_pollination", BACKTEST_REPORT_CROSS_POLLINATION_SEED),
+        ("prompt_trim", BACKTEST_REPORT_PROMPT_TRIM_SEED),
+        ("section_strip", BACKTEST_REPORT_PROMPT_TRIM_SEED),
+        ("production", BACKTEST_REPORT_PROMPT_TRIM_SEED),
+    ],
 )
-def test_report_uses_legacy_experiment_seed(
+def test_report_uses_experiment_seed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, experiment_name: str, seed: int
 ) -> None:
     fixture = Path("tests/fixtures/backtest_legacy")

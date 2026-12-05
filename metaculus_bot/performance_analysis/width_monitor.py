@@ -47,7 +47,6 @@ from metaculus_bot.performance_analysis.cohorts import (
 from metaculus_bot.performance_analysis.collector import build_performance_dataset, load_dataset
 from metaculus_bot.performance_analysis.eras import B4E9DF0_MERGED_AT, WIDENING_FLIP_MERGED_AT
 from metaculus_bot.performance_analysis.markdown import markdown_table
-from metaculus_bot.performance_analysis.member_replay import member_cdf, member_scoring_inputs
 from metaculus_bot.performance_analysis.outer_tail import render_starved_outer_tails, scan_outer_tails
 from metaculus_bot.performance_analysis.scaling import NUMERIC_TYPES, cdf_and_grid
 from metaculus_bot.time_utils import parse_iso_utc
@@ -446,23 +445,21 @@ def _has_member_interval_anchors(percentiles: list) -> bool:
     )
 
 
-def _member_interval_reading(record: dict, percentiles: list) -> PitReading | None:
-    """Read one member's PIT on the record's grid, preserving set-valued OOB resolutions."""
+def _member_interval_covered(record: dict, percentiles: list) -> bool | None:
+    """Compare the resolution with the member's declared interval."""
     if not _has_member_interval_anchors(percentiles):
         return None
-    inputs_record = record
-    if isinstance(record.get("resolution_parsed"), str):
-        inputs_record = {**record, "resolution_parsed": (record.get("scaling") or {}).get("range_min")}
-    inputs = member_scoring_inputs(inputs_record)
-    if inputs is None:
-        return None
-    cdf = member_cdf(percentiles, inputs)
-    member_record = {
-        **record,
-        "our_forecast_values": cdf,
-        "per_model_numeric_percentiles": {"member": percentiles},
-    }
-    return compute_pit_reading(member_record)
+    points = sorted((float(q), float(value)) for q, value in percentiles)
+    quantiles, values = zip(*points, strict=True)
+    low, high = np.interp([5, 95], quantiles, values)
+    resolution = record.get("resolution_parsed")
+    if resolution == "below_lower_bound":
+        return bool(low < record["scaling"]["range_min"])
+    if resolution == "above_upper_bound":
+        return bool(high > record["scaling"]["range_max"])
+    if isinstance(resolution, (int, float)) and not isinstance(resolution, bool):
+        return bool(low <= resolution <= high)
+    return None
 
 
 def compute_member_interval_coverage(
@@ -486,10 +483,9 @@ def compute_member_interval_coverage(
                     era_excluded[(era, model)] = era_excluded.get((era, model), 0) + 1
                     all_excluded[model] = all_excluded.get(model, 0) + 1
                 continue
-            reading = _member_interval_reading(record, percentiles)
-            if reading is None:
+            covered = _member_interval_covered(record, percentiles)
+            if covered is None:
                 continue
-            covered = reading.intersects(0.05, 0.95)
             by_era_model.setdefault((era, model), []).append(covered)
             all_model.setdefault(model, []).append(covered)
 

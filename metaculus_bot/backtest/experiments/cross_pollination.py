@@ -17,6 +17,7 @@ from metaculus_bot.backtest.manifest import QuestionContext
 from metaculus_bot.backtest.model_call import follow_up_messages
 from metaculus_bot.backtest.models import BacktestModel
 from metaculus_bot.backtest.prompting import render_prompt
+from metaculus_bot.constants import BACKTEST_REPORT_CROSS_POLLINATION_SEED
 
 Variant = Literal["peers_full", "peers_forecasts", "second_look"]
 
@@ -176,4 +177,5 @@ CROSS_POLLINATION = Experiment(
     "median",
     (),
     write_report,
+    report_seed=BACKTEST_REPORT_CROSS_POLLINATION_SEED,
 )

@@ -492,8 +492,7 @@ Spread thresholds live in `constants.py`, one per question type:
 `NUMERIC_STACKING_ENABLED` to `false`, so even when spread exceeds the threshold, the per-type gate in
 `route_after_forecasts` (`stacking_route.py`) bypasses the stacker and forces the
 base-combine path. In effect, **prod publishes the MEAN of the raw forecasts for binary and multiple choice and the
-pointwise MEAN of the members' CDFs for numeric, discrete and date questions**
-(`AggregationPipeline._conditional_stacking_base_strategy`). The stacker chain
+pointwise MEAN of the members' CDFs for numeric, discrete and date questions**. The stacker chain
 stays fully wired and is exercised in
 production tests. `AggregationPipeline` owns the aggregation configuration,
 per-question metadata, and counters. Its explicit operations are `base_combine`,

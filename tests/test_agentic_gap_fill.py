@@ -18,11 +18,10 @@ import pytest
 from forecasting_tools import GeneralLlm
 
 from metaculus_bot.constants import GAP_FILL_V2_DEFAULT_CONFIG, GAP_FILL_V2_FALLBACK_CONFIG
-from metaculus_bot.prompts import MARKET_SNAPSHOT_SECTION_HEADER, binary_prompt
 from metaculus_bot.research.agentic import run_agentic_loop as _real_run_agentic_loop
-from metaculus_bot.research.agentic.driver_prompt import _DRIVER_ROLE, _template_skeleton, build_system_prompt
+from metaculus_bot.research.agentic.driver_prompt import _DRIVER_ROLE
 from metaculus_bot.research.agentic.types import EvidencePassage, LoopConfig, LoopTelemetry, ToolOutcome, ToolSpec
-from metaculus_bot.research.agentic_gap_fill import run_gap_fill_v2, selected_loop_config
+from metaculus_bot.research.agentic_gap_fill import GapFillResult, run_gap_fill_v2, selected_loop_config
 from metaculus_bot.research.orchestrator import ResearchOrchestrator
 from metaculus_bot.research.persistence import ResearchPersistenceWriter
 from tests.agentic_fakes import FakeLlm
@@ -145,7 +144,9 @@ class TestRunGapFillV2Seam:
         llm_patch, tools_patch = _patch_loop_internals(fake_llm)
         with llm_patch, tools_patch:
             result = await run_gap_fill_v2(make_real_binary_question(), BUNDLE, is_benchmarking=False)
-        assert result == ""
+        assert result.findings == ""
+        assert result.archive_payload is None
+        assert result.research_loop_result is None
         assert fake_llm.calls == []
 
     @pytest.mark.asyncio
@@ -155,7 +156,9 @@ class TestRunGapFillV2Seam:
         llm_patch, tools_patch = _patch_loop_internals(fake_llm)
         with llm_patch, tools_patch:
             result = await run_gap_fill_v2(make_real_binary_question(), BUNDLE, is_benchmarking=True)
-        assert result == ""
+        assert result.findings == ""
+        assert result.archive_payload is None
+        assert result.research_loop_result is None
         assert fake_llm.calls == []
 
     @pytest.mark.asyncio
@@ -181,11 +184,11 @@ class TestRunGapFillV2Seam:
         with llm_patch, tools_patch:
             result = await run_gap_fill_v2(question, BUNDLE, is_benchmarking=False)
 
-        assert "## Agentic Research Findings" in result
-        assert _FINDING["claim"] in result
-        assert f"Source: {_SOURCE_URL}" in result
-        assert "Evidence (source text; rendered; ev_1):" in result
-        assert "> The unemployment rate was 4.1 percent in June." in result
+        assert "## Agentic Research Findings" in result.findings
+        assert _FINDING["claim"] in result.findings
+        assert f"Source: {_SOURCE_URL}" in result.findings
+        assert "Evidence (source text; rendered; ev_1):" in result.findings
+        assert "> The unemployment rate was 4.1 percent in June." in result.findings
         messages = [record.getMessage() for record in caplog.records]
         assert any("GAP_FILL_V2:" in m for m in messages)
         assert not any("GHOST_FORECAST:" in m for m in messages)
@@ -242,7 +245,7 @@ class TestRunGapFillV2Seam:
             result = await run_gap_fill_v2(
                 make_real_binary_question(), BUNDLE, is_benchmarking=False, on_error=errors.append
             )
-        assert result == ""
+        assert result.findings == ""
         assert any("Gap-fill v2 seam failed" in record.getMessage() for record in caplog.records)
         # on_error is the orchestrator's only crash signal for this path (no marker, no payload): counter path (b).
         assert len(errors) == 1
@@ -257,7 +260,7 @@ class TestRunGapFillV2Seam:
         result = await run_gap_fill_v2(
             make_real_binary_question(), BUNDLE, is_benchmarking=False, on_error=errors.append
         )
-        assert result == ""
+        assert result.findings == ""
         assert errors == []
 
     @pytest.mark.asyncio
@@ -265,18 +268,18 @@ class TestRunGapFillV2Seam:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
-        captured: list[dict] = []
         fake_llm = _happy_path_llm()
         llm_patch, tools_patch = _patch_loop_internals(fake_llm)
         with llm_patch, tools_patch:
-            await run_gap_fill_v2(
+            result = await run_gap_fill_v2(
                 make_real_binary_question(),
                 BUNDLE,
                 is_benchmarking=False,
-                archive_sink=captured.append,
             )
-        assert len(captured) == 1
-        payload = captured[0]
+        assert result.archive_payload is not None
+        assert result.research_loop_result is not None
+        payload = result.archive_payload
+        assert result.research_loop_result.findings == result.findings
         assert payload["telemetry"]["findings_count"] == 1
         assert payload["telemetry"]["tool_calls"] == 3  # set_research_plan + fetch + conclude
         assert payload["delivered_evidence"] == [
@@ -293,249 +296,6 @@ class TestRunGapFillV2Seam:
         roles = [message["role"] for message in payload["transcript"]]
         assert roles[0] == "system"
         assert "tool" in roles
-        assert "ghost" not in payload
-
-    @pytest.mark.asyncio
-    async def test_archive_sink_has_no_ghost_after_loop(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """No ghost turn (loop concludes without an explicit conclude call that
-        triggers the ghost phase) → payload carries ghost=None, not a missing key."""
-        monkeypatch.setenv("GAP_FILL_V2_ENABLED", "true")
-        captured: list[dict] = []
-        # A search then two no-tool-call turns (nudge, then stop): conclude never runs, so the ghost phase is skipped.
-        fake_llm = FakeLlm(
-            [
-                _response(tool_calls=[_tool_call("c1", "search_web", {"query": "q"})]),
-                _response(content="no more tool calls"),
-                _response(content="still nothing to do"),
-            ]
-        )
-        llm_patch, tools_patch = _patch_loop_internals(fake_llm)
-        with llm_patch, tools_patch:
-            await run_gap_fill_v2(
-                make_real_binary_question(),
-                BUNDLE,
-                is_benchmarking=False,
-                archive_sink=captured.append,
-            )
-        assert len(captured) == 1
-        assert "ghost" not in captured[0]
-
-
-class TestDriverSystemPromptBaseRateTriage:
-    """The BASE-RATE bullet must triage: research uncertain / niche / CONDITIONAL
-    rates, skip common-knowledge ones instead of burning budget re-verifying."""
-
-    def test_system_prompt_carries_research_and_skip_triggers(self) -> None:
-        prompt = build_system_prompt("2026-07-16")
-        assert "BASE-RATE targets" in prompt
-        assert "RESEARCH the rate when ANY of these hold" in prompt
-        assert "CONDITIONAL" in prompt
-        assert "SKIP the lookup" in prompt
-        assert "common knowledge" in prompt
-        assert "real denominator and count" in prompt
-
-    def test_base_rate_bullet_carries_process_change_check(self) -> None:
-        """BTF-2 lesson: a rate from a changed regime (new gatekeeper, rule, or
-        coalition) is itself a finding — the bullet must prompt the process-still-
-        holds check, not just the denominator lookup."""
-        # Collapse whitespace so assertions don't depend on line-wrap positions.
-        collapsed = " ".join(build_system_prompt("2026-07-16").split())
-        assert "check whether the process that generated the class still holds" in collapsed
-        assert "same decision-maker, same rule or procedure, same coalition" in collapsed
-        assert "A rate drawn from a changed regime is itself a finding worth recording" in collapsed
-
-
-class TestDriverSystemPromptLiveDataSource:
-    """Nebraska/Texas lesson (44554 vs 44556): a question resolving off a live
-    tracker needs that tracker's CURRENT reading, and a target phrased as the
-    tracker's value on the resolution date cannot be answered by any search. The
-    numeric default already covers a measured quantity; this bullet covers the
-    same failure on binary and MC questions that resolve off an instrument."""
-
-    def test_system_prompt_makes_the_current_reading_a_verify_target(self) -> None:
-        collapsed = " ".join(build_system_prompt("2026-07-21").split())
-        assert "resolves off a live data source" in collapsed
-        assert "tracker, index, average, counter, or dashboard" in collapsed
-        assert "its CURRENT reading, together with the date it was last updated, is a verify target" in collapsed
-
-    def test_system_prompt_bans_future_dated_targets(self) -> None:
-        collapsed = " ".join(build_system_prompt("2026-07-21").split())
-        assert "Never make a target of what that source will read on the resolution date" in collapsed
-
-
-class TestDriverSystemPromptCatalyst:
-    """BTF-2 lesson: exact-entity search misses scheduled 'catalyst' events that
-    change what the deciding actor wants (their case: 17 searches about a bill,
-    never searched the summit that made the government want it passed). The
-    CATALYST bullet must push a calendar/agenda search, not an entity search,
-    and stay detached (no read on what an empty calendar implies)."""
-
-    def test_system_prompt_carries_catalyst_target(self) -> None:
-        collapsed = " ".join(build_system_prompt("2026-07-16").split())
-        assert "CATALYST targets" in collapsed
-        assert "spend 1-2 searches on the calendar around the question" in collapsed
-        assert "scheduled event, deadline, or process change inside the question window" in collapsed
-        assert "changes what the key actor wants" in collapsed
-        # Search the surrounding agenda, not the entity — the whole point.
-        assert "search the surrounding agenda, not the entity name" in collapsed
-        # An empty calendar is a recordable finding too.
-        assert 'a dated "no scheduled catalyst found inside the window" is a finding' in collapsed
-
-    def test_catalyst_bullet_stays_detached(self) -> None:
-        """The empty-calendar finding must be stated plainly with no read on the
-        outcome — consistent with the detachment lint (bans likely/suggests/
-        indicates in findings). The old draft's 'supports the status-quo lean'
-        would editorialize likelihood; the shipped text must not."""
-        collapsed = " ".join(build_system_prompt("2026-07-16").split())
-        assert "stated plainly with no read on what it means for the outcome" in collapsed
-        assert "supports the status-quo lean" not in collapsed
-        assert "supports the lean" not in collapsed
-
-
-class TestDriverSystemPromptResearchPlan:
-    """W1: STEP 1 directs the driver to keep the dry run private but emit its
-    outputs via set_research_plan, and to build the gap list from the briefing
-    alone (v1-analyzer style) with both verify- and fill-targets."""
-
-    def test_step1_requires_set_research_plan(self) -> None:
-        collapsed = " ".join(build_system_prompt("2026-07-21").split())
-        assert "set_research_plan" in collapsed
-        assert "REQUIRED before any research tool" in collapsed
-        assert "external tool calls are rejected until you call it" in collapsed
-
-    def test_step1_keeps_dry_run_private_but_emits_outputs(self) -> None:
-        collapsed = " ".join(build_system_prompt("2026-07-21").split())
-        assert "This reasoning stays PRIVATE" in collapsed
-        assert "dry-run forecast as the template's STRUCTURED FORECAST block" in collapsed
-        assert "sensitive assumptions that would most move that forecast if wrong" in collapsed
-
-    def test_step1_gap_list_from_briefing_alone_with_both_target_kinds(self) -> None:
-        collapsed = " ".join(build_system_prompt("2026-07-21").split())
-        assert "Build the gap list from the BRIEFING ALONE" in collapsed
-        assert "what load-bearing fact is missing or unverified" in collapsed
-        assert "rank the most forecast-moving gap first" in collapsed
-        # Both verify-targets (assumptions to check) AND fill-targets (absent facts).
-        assert "verify-targets (assumptions to check against a primary source)" in collapsed
-        assert "fill-targets (facts the briefing simply does not contain)" in collapsed
-
-    def test_step2_references_the_ranked_gaps(self) -> None:
-        collapsed = " ".join(build_system_prompt("2026-07-21").split())
-        assert "Work your ranked gaps in order" in collapsed
-        assert "per-turn budget line shows the time, tool calls and turns you have left" in collapsed
-        assert "lists your plan's gap ids" in collapsed
-        # The old label claimed a live "outstanding" list the loop cannot compute (findings carry no gap id).
-        assert "outstanding gaps" not in collapsed
-
-    def test_step2_carries_derivation_license(self) -> None:
-        """W3: STEP 2 grants a narrow synthesis license — the driver may put
-        decision-relevant arithmetic in the ``derivation`` field, with every input
-        quoted. The saw-tooth-style per-year bound table is the exemplar shape."""
-        collapsed = " ".join(build_system_prompt("2026-07-21").split())
-        assert "YOU MAY DERIVE" in collapsed
-        assert "put the arithmetic in the finding's `derivation` field" in collapsed
-        # Every input number must be a quoted value in the same finding.
-        assert "Every input number in the derivation must ALSO appear" in collapsed
-        assert "no likelihood language, no new facts" in collapsed
-        # Exemplar: derive a per-year bound table from quoted record data.
-        assert "per-year bound table" in collapsed
-
-
-class TestDriverSystemPromptConcludeGate:
-    """W2: STEP 3 must describe the conclude gate — the required gap_accounting
-    (per-gap gap_id / actions_taken / status), the three statuses, and what gets
-    an early conclude rejected (missing gap, too few calls, unmet fetch floor)."""
-
-    def test_step3_requires_gap_accounting(self) -> None:
-        collapsed = " ".join(build_system_prompt("2026-07-21").split())
-        assert "conclude REQUIRES a `gap_accounting` list" in collapsed
-        assert "one entry per gap in your research plan" in collapsed
-        # The three per-entry fields are named.
-        assert "gap_id:" in collapsed
-        assert "actions_taken:" in collapsed
-        assert "status:" in collapsed
-
-    def test_step3_lists_the_three_statuses(self) -> None:
-        collapsed = " ".join(build_system_prompt("2026-07-21").split())
-        assert "`resolved`" in collapsed
-        assert "`unresolved_parked`" in collapsed
-        assert "`not_decision_relevant_on_inspection`" in collapsed
-
-    def test_step3_describes_what_gets_rejected(self) -> None:
-        collapsed = " ".join(build_system_prompt("2026-07-21").split())
-        assert "An EARLY conclude" in collapsed
-        assert "REJECTED" in collapsed
-        assert "a plan gap is missing from the accounting" in collapsed
-        assert "fewer external tool calls than you have plan gaps" in collapsed
-        assert "the fetch floor is unmet" in collapsed
-        assert "Snippet-only research does not clear this floor" in collapsed
-        # The deadline exemption is stated, but not as a loophole to coast to.
-        assert "forced deadline conclusion is exempt" in collapsed
-        assert "do not coast to the deadline to dodge it" in collapsed
-
-
-class TestDriverSystemPromptMotivation:
-    """The system prompt says why verification and depth are valued: a wrong fact is costlier than a
-    missing one (an unverified snippet once swung a whole ensemble), and depth on the few
-    decision-relevant gaps beats breadth."""
-
-    def test_prompt_frames_wrong_facts_as_costly(self) -> None:
-        collapsed = " ".join(build_system_prompt("2026-07-21").split())
-        assert "A wrong fact does more damage than a missing one" in collapsed
-        # The concrete blow-up: an unverified snippet swung a whole ensemble.
-        assert "swung an entire ensemble the wrong way" in collapsed
-
-    def test_prompt_frames_a_search_excerpt_as_a_lead(self) -> None:
-        collapsed = " ".join(build_system_prompt("2026-07-21").split())
-        assert "a search excerpt is a lead, not a confirmation" in collapsed
-
-    def test_prompt_values_depth_over_breadth(self) -> None:
-        collapsed = " ".join(build_system_prompt("2026-07-21").split())
-        assert "Real depth on the two or three gaps that actually move the forecast" in collapsed
-
-
-class TestDriverSystemPromptCorrectionComparison:
-    """Discrepancies are presented as driver-reported claims for forecasters to
-    compare with the briefing and cited excerpts, because source attribution does
-    not establish that the interpretation is correct."""
-
-    def test_discrepancy_rule_requires_comparison_and_primary_source_support(self) -> None:
-        collapsed = " ".join(build_system_prompt("2026-07-21").split())
-        assert "The claim must state BOTH sides plainly" in collapsed
-        assert "for comparison with the briefing" in collapsed
-        assert "Search snippets and generated reader answers carry their own origin labels" in collapsed
-        assert "fetch the primary source when a correction depends on what the source itself says" in collapsed
-        assert 'will be demoted to "possible corrections"' not in collapsed
-        assert "will NOT supersede the briefing" not in collapsed
-
-
-class TestDriverTemplateSkeletonCarriesTheMarketClause:
-    """The skeleton is the panel's real prompt with only the research slot placeholdered, and
-    the driver dry-runs the forecast against it. The market-reading clause is gated on the
-    research carrying MARKET_SNAPSHOT_SECTION_HEADER, so a header-free placeholder silently
-    dropped a clause every prod question's real prompt carries (the provider emits that header
-    whenever it rendered anything, deliberate-empty sentence included). The placeholder now
-    carries the header; these pins keep the two from drifting apart again."""
-
-    _CLAUSE_PHRASE = "Weigh a matched market by its `signal`"
-
-    def test_binary_skeleton_carries_the_market_reading_rules(self) -> None:
-        skeleton = _template_skeleton(make_real_binary_question())
-        assert MARKET_SNAPSHOT_SECTION_HEADER in skeleton
-        assert self._CLAUSE_PHRASE in skeleton
-
-    def test_mc_and_numeric_skeletons_carry_it_too(self) -> None:
-        for question in (make_real_mc_question(), make_real_numeric_question()):
-            skeleton = _template_skeleton(question)
-            assert MARKET_SNAPSHOT_SECTION_HEADER in skeleton
-            assert self._CLAUSE_PHRASE in skeleton
-
-    def test_a_header_free_render_still_omits_the_clause(self) -> None:
-        """The gate itself is unchanged: research with no market section (a benchmark run, a
-        flag-off run, a soft-failed provider) gets no clause. Pinned here so a future fix to
-        the skeleton cannot be mistaken for the gate having been loosened."""
-        prompt = binary_prompt(make_real_binary_question(), "## News Articles (AskNews)\nSome prose.")
-        assert MARKET_SNAPSHOT_SECTION_HEADER not in prompt
-        assert self._CLAUSE_PHRASE not in prompt
 
 
 @pytest.fixture
@@ -556,7 +316,7 @@ class TestOrchestratorAgenticResearch:
             patch(
                 "metaculus_bot.research.agentic_gap_fill.run_gap_fill_v2",
                 new_callable=AsyncMock,
-                return_value="## Agentic Research Findings\n\nEvidence",
+                return_value=GapFillResult("## Agentic Research Findings\n\nEvidence"),
             ) as agentic,
         ):
             research = await orch.run_research(make_real_binary_question())
@@ -629,14 +389,10 @@ class TestOrchestratorAgenticResearch:
             bundle,
             *,
             is_benchmarking,
-            archive_sink=None,
-            result_sink=None,
             on_error=None,
             remaining_research_s=None,
         ):
-            if archive_sink is not None:
-                archive_sink(trace)
-            return "## Agentic Research Findings\n\nClaim: something."
+            return GapFillResult("## Agentic Research Findings\n\nClaim: something.", trace)
 
         with (
             patch.object(orch, "_select_research_providers", return_value=[(provider, "native_search")]),
@@ -779,17 +535,17 @@ class TestGapFillV2CrashCounter:
             bundle,
             *,
             is_benchmarking,
-            archive_sink=None,
-            result_sink=None,
             on_error=None,
             remaining_research_s=None,
         ):
             """Mirrors the loop's soft-fail: swallows the crash, stamps telemetry.error, archives the payload, returns ""."""
-            if archive_sink is not None:
-                archive_sink(
-                    {"transcript": [], "telemetry": {"steps": 0, "error": "APIConnectionError('boom')"}, "ghost": None}
-                )
-            return ""
+            return GapFillResult(
+                archive_payload={
+                    "transcript": [],
+                    "telemetry": {"steps": 0, "error": "APIConnectionError('boom')"},
+                    "ghost": None,
+                }
+            )
 
         with (
             patch.object(orch, "_select_research_providers", return_value=[(provider, "native_search")]),
@@ -837,14 +593,12 @@ class TestGapFillV2CrashCounter:
             bundle,
             *,
             is_benchmarking,
-            archive_sink=None,
-            result_sink=None,
             on_error=None,
             remaining_research_s=None,
         ):
-            if archive_sink is not None:
-                archive_sink({"transcript": [], "telemetry": {"steps": 0, "error": None}, "ghost": None})
-            return ""  # nothing to research — a legitimate empty run, not a crash
+            return GapFillResult(
+                archive_payload={"transcript": [], "telemetry": {"steps": 0, "error": None}, "ghost": None}
+            )
 
         with (
             patch.object(orch, "_select_research_providers", return_value=[(provider, "native_search")]),

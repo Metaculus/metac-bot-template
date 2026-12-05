@@ -166,6 +166,41 @@ async def test_rejected_batch_leaves_models_free_to_run_sync(setup_run) -> None:
     assert all(row.status == "scored" for row in load_rows(setup_run["run_dir"] / "calls.jsonl"))
 
 
+class TestBatchTransportSwitch:
+    async def test_unknown_submission_blocks_sync(self, setup_run) -> None:
+        server = FakeBatchServer()
+        server.fail_submit = True
+
+        def factory(model, **kwargs):
+            return BatchCoordinator(
+                model, **kwargs, client=httpx.AsyncClient(transport=httpx.MockTransport(server)), poll_interval=0
+            )
+
+        options = replace(setup_run["options"], batch_api=True, arm_names=("first_answer",))
+        with pytest.raises(httpx.ReadError):
+            await runner.run_experiment(setup_run["run_dir"], options, batch_client_factory=factory)
+        with pytest.raises(batch_call.BatchError, match="unknown outcome"):
+            await setup_run["execute"](replace(options, batch_api=False))
+        assert not setup_run["calls"]
+
+    async def test_accepted_uncollected_batch_blocks_sync(self, setup_run, monkeypatch) -> None:
+        monkeypatch.setattr(batch_call, "LOOKUP_RETRY_BACKOFF_SECONDS", 0.0)
+        server = FakeBatchServer()
+        server.fail_get = True
+
+        def factory(model, **kwargs):
+            return BatchCoordinator(
+                model, **kwargs, client=httpx.AsyncClient(transport=httpx.MockTransport(server)), poll_interval=0
+            )
+
+        options = replace(setup_run["options"], batch_api=True, arm_names=("first_answer",))
+        with pytest.raises(httpx.ReadError):
+            await runner.run_experiment(setup_run["run_dir"], options, batch_client_factory=factory)
+        with pytest.raises(batch_call.BatchError, match="batch-api"):
+            await setup_run["execute"](replace(options, batch_api=False))
+        assert not setup_run["calls"]
+
+
 async def test_reply_received_row_is_rescored_without_a_call(setup_run) -> None:
     await setup_run["execute"]()
     path = setup_run["run_dir"] / "calls.jsonl"
@@ -365,7 +400,8 @@ async def test_account_refusal_stops_all_models(setup_run) -> None:
     assert any(row.status == "skipped_spend_cap" for row in load_rows(setup_run["run_dir"] / "calls.jsonl"))
 
 
-async def test_batch_empty_reply_is_failed_and_retried(setup_run) -> None:
+@pytest.mark.parametrize("failure", ["empty", "http_error"])
+async def test_batch_empty_reply_is_failed_and_retried(setup_run, failure) -> None:
     server = FakeBatchServer()
 
     def factory(model, **kwargs):
@@ -374,9 +410,16 @@ async def test_batch_empty_reply_is_failed_and_retried(setup_run) -> None:
             if request.url.path.endswith("/results"):
                 payload = response.json()
                 batch_id = request.url.path.split("/")[-2]
-                content = "" if batch_id == "0" else first_reply("binary", "retried")
+                content = "" if batch_id == "0" and failure == "empty" else first_reply("binary", "retried")
                 for row in payload["data"]:
-                    row["response"]["body"]["choices"][0]["message"]["content"] = content
+                    if (
+                        batch_id == "0"
+                        and failure == "http_error"
+                        and row["custom_id"] == server.batches["0"]["requests"][0]["custom_id"]
+                    ):
+                        row["response"] = {"status_code": 500, "body": {"error": "failed"}}
+                    else:
+                        row["response"]["body"]["choices"][0]["message"]["content"] = content
                 return httpx.Response(200, json=payload)
             return response
 
@@ -387,10 +430,12 @@ async def test_batch_empty_reply_is_failed_and_retried(setup_run) -> None:
     options = replace(setup_run["options"], batch_api=True, arm_names=("first_answer",), models=CHEAP_MODELS[:1])
     run = setup_run["run_dir"]
     await runner.run_experiment(run, options, batch_client_factory=factory, parser_factory=lambda _: None)
-    assert all(row.status == "api_error" for row in load_rows(run / "calls.jsonl"))
+    assert any(row.status == "api_error" for row in load_rows(run / "calls.jsonl"))
     await runner.run_experiment(run, options, batch_client_factory=factory, parser_factory=lambda _: None)
     assert len(server.batches) == 2
     assert all(row.status == "scored" for row in load_rows(run / "calls.jsonl"))
+    await runner.run_experiment(run, options, batch_client_factory=factory, parser_factory=lambda _: None)
+    assert len(server.batches) == 2
 
 
 async def test_retry_submitted_after_empty_reply_is_recovered_after_crash(setup_run, monkeypatch) -> None:
@@ -661,8 +706,9 @@ async def test_journaled_dependent_freezes_failed_peer_parent(setup_run) -> None
     parent.status, parent.reply_text = "api_error", None
     append_row(path, parent)
     record = {
-        "event": "intent",
+        "event": "accepted",
         "intent_id": "test",
+        "batch_id": "test-batch",
         "model_label": "deepseek",
         "custom_ids": ["id"],
         "calls": [

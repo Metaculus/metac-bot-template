@@ -19,9 +19,16 @@ import litellm.exceptions as litellm_exc
 import pytest
 
 from metaculus_bot import fallback_openrouter
-from metaculus_bot.credit_telemetry import DONATED_KEY_ALIAS, PERSONAL_KEY_ALIAS, ROLE_METADATA_KEY, llm_call_metadata
+from metaculus_bot.credit_telemetry import (
+    DIRECT_KEY_ALIAS,
+    DONATED_KEY_ALIAS,
+    KEY_ALIAS_METADATA_KEY,
+    PERSONAL_KEY_ALIAS,
+    ROLE_METADATA_KEY,
+    llm_call_metadata,
+)
 from metaculus_bot.forecaster import ContinuationForecaster
-from metaculus_bot.llm_configs import OPUS_FORECASTER, forecaster_role
+from metaculus_bot.llm_configs import MANTIC_DIRECT_OPUS_MODEL, OPUS_FORECASTER, forecaster_role
 from metaculus_bot.research.agentic import llm as agentic_llm
 from metaculus_bot.research.agentic.loop import run_agentic_loop
 from metaculus_bot.research.agentic.types import ContinuationContext, LoopConfig
@@ -84,23 +91,6 @@ class TestKwargsPassthrough:
         assert kwargs["api_key"] == _PERSONAL
 
     @pytest.mark.asyncio
-    async def test_tool_choice_is_forwarded_when_given(
-        self, acompletion: AsyncMock, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The ghost phase sends the research turns' tools with ``tool_choice="none"`` so the cached
-        prompt prefix (which includes the tool definitions) still matches; both must reach litellm."""
-        _set_keys(monkeypatch, donated=None, personal=_PERSONAL)
-        monkeypatch.setattr(agentic_llm, "should_route_via_donated_key", lambda model: False)
-        call = agentic_llm.build_default_llm_call(_config())
-        tools = [{"type": "function", "function": {"name": "fetch"}}]
-
-        await call(_messages(), tools, tool_choice="none")
-
-        kwargs = _last_kwargs(acompletion)
-        assert kwargs["tools"] == tools
-        assert kwargs["tool_choice"] == "none"
-
-    @pytest.mark.asyncio
     async def test_existing_prefix_not_doubled(self, acompletion: AsyncMock, monkeypatch: pytest.MonkeyPatch) -> None:
         _set_keys(monkeypatch, donated=None, personal=_PERSONAL)
         monkeypatch.setattr(agentic_llm, "should_route_via_donated_key", lambda model: False)
@@ -161,20 +151,17 @@ class TestKeyRouting:
         assert second.kwargs["api_key"] == _PERSONAL
 
     @pytest.mark.asyncio
-    async def test_fallback_retry_keeps_tools_and_tool_choice(
-        self, acompletion: AsyncMock, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_fallback_retry_keeps_tools(self, acompletion: AsyncMock, monkeypatch: pytest.MonkeyPatch) -> None:
         _set_keys(monkeypatch, donated=_DONATED, personal=_PERSONAL)
         monkeypatch.setattr(agentic_llm, "should_route_via_donated_key", lambda model: True)
         monkeypatch.setattr(agentic_llm, "should_retry_with_general_key", lambda exc: True)
         acompletion.side_effect = [RuntimeError("401 unauthorized: invalid api key"), {"ok": True}]
         tools = [{"type": "function", "function": {"name": "fetch"}}]
 
-        await agentic_llm.build_default_llm_call(_config())(_messages(), tools, tool_choice="none")
+        await agentic_llm.build_default_llm_call(_config())(_messages(), tools)
 
         for attempt in acompletion.await_args_list:
             assert attempt.kwargs["tools"] == tools
-            assert attempt.kwargs["tool_choice"] == "none"
 
     @pytest.mark.asyncio
     async def test_credit_role_metadata_names_the_key_each_attempt_bills(
@@ -439,7 +426,7 @@ class TestAnthropicCaching:
         assert _last_kwargs(acompletion)["extra_body"]["provider"] == {"only": ["anthropic"], "allow_fallbacks": False}
 
     @pytest.mark.asyncio
-    async def test_direct_route_falls_back_and_strips_only_old_thinking(
+    async def test_direct_route_falls_back_before_first_assistant_turn(
         self, acompletion: AsyncMock, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("PERSONAL_ANT_KEY", "direct-key")
@@ -447,20 +434,26 @@ class TestAnthropicCaching:
         monkeypatch.setattr(agentic_llm, "should_retry_with_general_key", lambda exc: True)
         error = litellm_exc.AuthenticationError(message="invalid key", model="x", llm_provider="anthropic")
         acompletion.side_effect = [error, {"ok": True}, {"ok": True}]
-        call = agentic_llm.build_default_llm_call(LoopConfig(model="anthropic/claude-test", route="anthropic"))
-        messages = [*_messages(), {"role": "assistant", "content": "old", "thinking_blocks": [{"signature": "sig"}]}]
+        call = agentic_llm.build_default_llm_call(LoopConfig(model=OPUS_FORECASTER.model, route="anthropic"))
+        messages = _messages()
         await call(messages, None)
-        assert acompletion.await_args_list[0].kwargs["model"] == "anthropic/claude-test"
+        assert acompletion.await_args_list[0].kwargs["model"] == MANTIC_DIRECT_OPUS_MODEL
         assert acompletion.await_args_list[0].kwargs["api_key"] == "direct-key"
-        assert acompletion.await_args_list[1].kwargs["model"] == "openrouter/anthropic/claude-test"
-        assert "thinking_blocks" not in acompletion.await_args_list[1].kwargs["messages"][2]
-        messages += [
-            {"role": "assistant", "content": "new", "reasoning_details": [{"signature": "new"}]},
-            {"role": "user", "content": "continue"},
-        ]
-        await call(messages, None)
-        assert _last_kwargs(acompletion)["messages"][3]["reasoning_details"] == [{"signature": "new"}]
-        assert "thinking_blocks" in messages[2]
+        assert acompletion.await_args_list[0].kwargs["metadata"][KEY_ALIAS_METADATA_KEY] == DIRECT_KEY_ALIAS
+        assert acompletion.await_args_list[1].kwargs["model"] == OPUS_FORECASTER.model
+
+    @pytest.mark.asyncio
+    async def test_direct_route_does_not_switch_after_assistant_turn(
+        self, acompletion: AsyncMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("PERSONAL_ANT_KEY", "direct-key")
+        monkeypatch.setattr(agentic_llm, "should_retry_with_general_key", lambda exc: True)
+        error = litellm_exc.AuthenticationError(message="invalid key", model="x", llm_provider="anthropic")
+        acompletion.side_effect = error
+        call = agentic_llm.build_default_llm_call(LoopConfig(model=OPUS_FORECASTER.model, route="anthropic"))
+        with pytest.raises(litellm_exc.AuthenticationError):
+            await call([*_messages(), {"role": "assistant", "content": "prior"}], None)
+        assert acompletion.await_count == 1
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -508,6 +501,29 @@ class TestAnthropicCaching:
 
 
 class TestContinuationLedger:
+    @pytest.mark.asyncio
+    async def test_continuation_uses_single_attempt_transport(
+        self, acompletion: AsyncMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _set_keys(monkeypatch, donated=None, personal=_PERSONAL)
+        acompletion.side_effect = [
+            {"choices": [{"message": {"role": "assistant", "content": "done"}}]},
+            {"choices": [{"message": {"role": "assistant", "content": "done"}}]},
+            {"choices": [{"message": {"role": "assistant", "content": "forecast"}}]},
+        ]
+        retry = AsyncMock(side_effect=lambda operation, **kwargs: operation())
+
+        async def invoke_once(operation, **kwargs):
+            return await operation()
+
+        retry.side_effect = invoke_once
+        monkeypatch.setattr(agentic_llm, "invoke_with_transient_retry", retry)
+        result = await run_agentic_loop("system", "brief", [], LoopConfig(model=OPUS_FORECASTER.model))
+        assert result.continuation_context is not None
+        calls_before = retry.await_count
+        await ContinuationForecaster(OPUS_FORECASTER.model, result.continuation_context).invoke("question")
+        assert retry.await_count == calls_before
+
     @pytest.mark.asyncio
     async def test_roles_reach_cost_report(self, acompletion: AsyncMock, monkeypatch: pytest.MonkeyPatch) -> None:
         _set_keys(monkeypatch, donated=None, personal=_PERSONAL)

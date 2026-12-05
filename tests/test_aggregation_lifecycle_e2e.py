@@ -136,7 +136,7 @@ class TestSharedQidReportLifecycle:
         bot = _bot(fallback=False)
         question = _question()
         original_report_pipeline = bot._research_and_make_predictions
-        research = AsyncMock(side_effect=["report A research", "report B research"])
+        research = AsyncMock(side_effect=[("report A research", None), ("report B research", None)])
 
         async def model_call(
             _question: BinaryQuestion,
@@ -156,7 +156,7 @@ class TestSharedQidReportLifecycle:
         assert bot._pipeline.stacker_llm is not None
         stacker_invoke = AsyncMock(side_effect=RuntimeError("stacker unavailable"))
         with (
-            patch.object(bot, "run_research", research),
+            patch.object(bot, "run_research_with_loop", research),
             patch.object(bot, "_make_prediction", new=model_call),
             patch.object(bot, "_research_and_make_predictions", new=_interleave_report_tasks(original_report_pipeline)),
             patch.object(bot._pipeline.stacker_llm, "invoke", new=stacker_invoke),
@@ -220,7 +220,7 @@ The fallback model reconciles the disagreement.
             return fallback_response
 
         with (
-            patch.object(bot, "run_research", new=AsyncMock(return_value="research")),
+            patch.object(bot, "run_research_with_loop", new=AsyncMock(return_value=("research", None))),
             patch.object(bot, "_make_prediction", new=model_call),
             patch.object(GeneralLlm, "invoke", new=external_llm_call),
         ):
@@ -252,7 +252,7 @@ The fallback model reconciles the disagreement.
         bot = _bot(fallback=True)
         question = _question()
         original_report_pipeline = bot._research_and_make_predictions
-        research = AsyncMock(side_effect=["failed report research", "stacked report research"])
+        research = AsyncMock(side_effect=[("failed report research", None), ("stacked report research", None)])
 
         async def model_call(
             _question: BinaryQuestion,
@@ -279,7 +279,7 @@ The low call remains plausible after comparing both models.
         assert bot._pipeline.stacker_llm is not None
         stacker_invoke = AsyncMock(return_value=stacker_response)
         with (
-            patch.object(bot, "run_research", research),
+            patch.object(bot, "run_research_with_loop", research),
             patch.object(bot, "_make_prediction", new=model_call),
             patch.object(bot, "_research_and_make_predictions", new=_interleave_report_tasks(original_report_pipeline)),
             patch.object(bot._pipeline.stacker_llm, "invoke", new=stacker_invoke),

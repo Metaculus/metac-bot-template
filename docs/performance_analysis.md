@@ -142,8 +142,7 @@ from the newest round plus a fresh paced pull:
   `to_thread` workers.
 
 `scripts/research_sync/` holds the launchd job, wired to `sync_all` for the same
-reason. The telemetry archive also feeds `make score_ghosts` (the gap-fill v2
-ghost-vs-published log-score gate, ~0 scoreable until v2-era questions resolve). Dated
+reason. The telemetry archive also feeds `make score_ghosts`, which compares the pre-research dry run with the Opus continuation forecast. Concluding ghost markers are historical and stop at the agent-forecaster merge. Dated
 round outputs land under `scratch/residual_<date>/` (gitignored).
 
 Per-question tracing is a first-class phase, not optional. Operator directive
@@ -253,11 +252,9 @@ unambiguous derived lists. Those three arguments default to None so older caller
 the backfill paths, keep working.
 
 **`gap_fill_v2`** carries the agentic loop's trace when the v2 loop ran, and the key is
-written only in that case so records stay compact when the flag is off. It holds four
-keys: `transcript`, `telemetry`, `ghost` (nullable), and, since 2026-09-09, `ghost_v1`,
-the v1 ghost forecast, also nullable. `_stamp_v1_ghost` in
-`metaculus_bot/research/gap_fill_stages.py` writes `ghost_v1`, and writes None when the
-v1 ghost did not run or did not survive its budget.
+written only in that case so records stay compact when the flag is off. It holds
+`transcript`, `delivered_evidence`, `telemetry` and, when images were viewed, `images`.
+Older records also carry `ghost` and `ghost_v1`.
 
 **`provider_diagnostics_block`** is the rendered `## Provider Diagnostics` markdown.
 Since the diagnostics seam landed (2026-07) it is no longer embedded in `research_text`,
@@ -839,9 +836,10 @@ the same-model gaps across periods and exports dark SVG and PNG figures to `scra
 longer `notebooks/model_ability.py` documents the pooled specification. Both save fits and tables under
 `scratch/model_ability/fits/`, one folder per index build.
 
-**The response is the member's own score, never a peer score.** `own_score` in `members.parquet` is the Metaculus
-baseline log score of the member's declared forecast scored alone (`member_replay.replay_solo_score`). It is
-absolute, so the strength of the other bots, which has risen over time, does not enter it. Binary scores are
+**The response is the member's own score, expressed in spot-peer point units.** `own_score` in `members.parquet` is the Metaculus
+baseline log score of the member's declared forecast scored alone (`member_replay.replay_solo_score`), converted to
+spot-peer points using the factor appropriate to each question and option count. It is absolute, so the strength of
+the other bots, which has risen over time, does not enter it. Binary scores are
 recomputed from `prob_on_outcome` with the 2% and 98% clamp, because comment values are post-clamp and the clamp was
 1% and 99% before the widening flip. Numeric scores at the grid's floor (`score_censored`) are kept as observed: the
 floor is what such a forecast earns.
@@ -854,16 +852,23 @@ is one natural cubic spline in release date shared by all vendors, with knots at
 percentiles of the fitted models' dates; the tier effect separates small or fast models (Sonnet, Flash, the fast Grok
 variants) from flagships; dates and tiers live in `constants.MODEL_RELEASES` (receipt in `docs/constants.md`). Each
 deviation (vendor, model, model by type, model by period) is a unit normal times a learned spread with a half-normal
-prior of scale `SPREAD_PRIOR_SD` (5 points), non-centered. Periods are the config eras, so a model whose scores drift
-with a pipeline change gets a deviation in that period, and the drift widens its interval instead of moving its
-ability. OpenRouter's free route of a model is fitted as the same model plus a route term coded plus or minus one
+prior of scale `SPREAD_PRIOR_SD` (5 spot-peer points), non-centered. This scale retains a broad prior on model differences;
+halving or doubling the spread priors shifts the current members' posterior means by at most 0.22 points on the new
+score scale. Periods are the config eras, so a model whose scores drift
+with a pipeline change gets a deviation in that period. Period deviations are not centered within a model, so for a
+model seen in one period some signal is assigned to the period term and excluded from the headline, shrinking its
+ability toward vendor, trend and tier. OpenRouter's free route of a model is fitted as the same model plus a route term coded plus or minus one
 half, so the ability is the average of the routes; for grok-4-fast the route term is aliased with its weeks, since
 the two routes never overlapped. Abilities are centered across the fitted models within each type, and the headline
 averages them with `PRODUCTION_TYPE_MIX` (Metaculus since May 2026: binary 0.497, numeric 0.214, multiple choice
 0.169, discrete 0.12, from backlog task-52). The earlier specification (`Spec.POOLED`) has one ability per model with
-a zero-sum normal prior of sd 20 and no period or type terms. On the 2026-12-03 build the hierarchical fit predicts
-held-out questions about as well in random cross-validation and much better for questions after 1 October 2026
-fitted on earlier ones, where the newest models have few or no rows; the review notebook has the numbers.
+a zero-sum normal prior of sd 20 and no period or type terms. On the 2026-12-03 index, hierarchical minus pooled
+summed held-out log predictive density is +7.13 (SE 6.38) in ten-fold cross-validation over 1,004 questions, and
++25.78 (SE 2.22) on 89 questions submitted from 1 October 2026, using only outcomes resolved before that cutoff for
+training. The review notebook reports the other sensitivity checks.
+The analogous comparison on 157 questions submitted from 1 August is +30.33 (SE 2.79); the two holdouts overlap.
+On that October holdout, linear, quadratic and reduced-knot trends differ from the baseline spline by +0.19, -0.09
+and +0.01 in summed log predictive density, with standard errors 0.25, 0.17 and 0.09 respectively.
 Comparisons across eras still rest on chains of shared questions; `linking_table` reports each pair's direct
 overlap, hops and weakest link, and the preparation step raises if the model graph is disconnected.
 
@@ -889,11 +894,13 @@ simulated from either specification on the real model-by-question pattern; recov
 scored by the real rule, which tests the mean-points estimand on skewed scores; prior and posterior predictive checks
 per model and per type; and refits with `gemini-3.1-pro-preview` split by config era. The normal noise does not
 reproduce the lower tail of each model's scores, which are more often close to their co-members and occasionally much
-further away; the recovery checks show the ability intervals hold up under scores like that.
+further away. In eight hierarchical replications using skewed binary scores, 184 of 200 nominal 90% intervals covered
+their simulated abilities (92%; replication-level coverage ranged from 76% to 100%). The fitted-Gaussian recovery
+covered 195 of 200 (97.5%). Every recovery fit passed the strict sampler gate.
 
-**Reading rules.** The headline is the production-mix average of per-type abilities; in the pooled specification each
-type was instead weighted by its rows over its noise variance (`type_weights`), which gave multiple choice 42% of the
-weight from 13% of the rows. A model id run at another reasoning effort is treated as the same model. The newest
+**Reading rules.** The fit treats questions as independent, so related questions about one event can make intervals, pairwise probabilities and held-out standard errors overconfident. The headline is the production-mix average of per-type abilities; in the pooled specification each
+type was instead weighted by its rows over its noise variance (`type_weights`), which gave multiple choice 16% of the
+weight from 13% of the rows on the spot-peer scale. A model id run at another reasoning effort is treated as the same model. The newest
 members' estimates lean on the vendor and trend structure, because none of them shares many questions with older
 models; their narrower intervals come from that structure, not from new links. Two same-model gaps from the pooled
 fit are explained in the review notebook: grok-4-fast's free and paid routes (the OpenAI co-members, not grok, moved
@@ -1188,7 +1195,7 @@ split boundary. Per-era rows report training and test counts, fitted parameters 
 change with resolution-day cluster intervals; the pooled row averages the held-out question changes. Positive change
 means the fitted layer would have helped, but a layer still requires a decisive out-of-sample era test before shipping.
 
-The MC discrimination table compares the published forecast, each complete member vector, and the ghost when an
+The concluding ghost comparison has data only before the agent-forecaster merge. The MC discrimination table compares the published forecast, each complete member vector, and the ghost when an
 archive is supplied. It reports top accuracy, normalized rank and probability of the winning option, counterfactual
 spot peer and paired delta where both forecasts can be scored, and symmetric counts for member-only and published-
 only top rankings. Top accuracy scores the first tied option in option order when a ballot ties at the top; the two

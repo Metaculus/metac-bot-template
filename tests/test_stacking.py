@@ -848,7 +848,7 @@ class TestStackingResearchAndMakePredictions:
 
         with (
             patch.object(bot, "_get_notepad") as mock_notepad,
-            patch.object(bot, "run_research", return_value="test research"),
+            patch.object(bot, "run_research_with_loop", return_value=("test research", None)),
             patch.object(
                 bot,
                 "_gather_predictions_with_wall_clock",
@@ -907,7 +907,7 @@ class TestStackingResearchAndMakePredictions:
 
         with (
             patch.object(bot, "_get_notepad") as mock_notepad,
-            patch.object(bot, "run_research", return_value="test research"),
+            patch.object(bot, "run_research_with_loop", return_value=("test research", None)),
             patch.object(
                 bot,
                 "_gather_predictions_with_wall_clock",
@@ -1151,7 +1151,7 @@ class TestStackingGuardsAndReasoning:
         # Mock internals to avoid network
         with (
             patch.object(bot, "_get_notepad") as mock_notepad,
-            patch.object(bot, "run_research", return_value="test research"),
+            patch.object(bot, "run_research_with_loop", return_value=("test research", None)),
             patch.object(
                 bot,
                 "_gather_predictions_with_wall_clock",

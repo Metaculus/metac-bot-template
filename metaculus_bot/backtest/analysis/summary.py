@@ -7,7 +7,7 @@ from typing import Any
 from metaculus_bot.backtest.analysis.correlations import Member
 from metaculus_bot.backtest.analysis.data import AnalysisRun
 from metaculus_bot.backtest.manifest import manifest_resolution, rebuild_question
-from metaculus_bot.backtest.report import anchored_peer_points
+from metaculus_bot.backtest.metrics import anchored_peer_points
 
 
 def member_summary(runs: list[AnalysisRun], member: Member, qtypes: set[str] | None = None) -> dict[str, Any]:

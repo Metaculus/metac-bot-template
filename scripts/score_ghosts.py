@@ -1,20 +1,13 @@
-"""Score gap-fill v2 ghost forecasts against resolutions (paired vs published).
+"""Score pre-research dry runs against same-run Opus continuation forecasts.
 
-The agentic gap-fill loop (v2) logs an unpublished "ghost" forecast per question for
-telemetry. Comparing those ghosts to the actually-published forecast on resolved
-questions is the NAMED GATE for retiring v1 gap-fill: if the v2-driven ghost
-consistently out-scores the published forecast, v2 is carrying its weight.
+The continuation comparison pairs ``GHOST_PRE_JSON`` with the raw Opus member forecast
+from the same question and run, then scores both against the resolution. Fallback and
+single-call forecasts are counted separately. Date forecasts are not scored.
 
-Marker sources: ``GHOST_FORECAST_JSON`` (full fidelity, which makes numeric ghosts scoreable)
-is preferred over the legacy lossy ``GHOST_FORECAST`` summary for the same qid. ``GHOST_PRE_JSON``
-(the turn-one dry run) feeds the pre-identity split: a concluding ghost byte-identical to its
-dry run measures the driver's prior, not the loop's research, so the retirement gate reads the
-loop-moved subset, never the pool. Two same-driver paired reads then score two ghost variants of
-the same question in the same run against the resolution: pre versus post (delta = post minus
-pre, what v2's own research did to the driver) and plain versus with-v1
-(``GHOST_FORECAST_V1_JSON``, the ghost re-asked with gap-fill v1's section since 2026-09-09;
-delta = v1's marginal value on the driver, the mirror read). A date ghost is counted by type but
-unscoreable while the residual dataset excludes date questions.
+Historical reads compare concluding ghosts with published forecasts and with pre-research
+and v1 variants. The concluding ``GHOST_FORECAST_JSON`` and legacy ``GHOST_FORECAST``
+markers were retired at the agent-forecaster merge, so those reads cover older questions only.
+The full-fidelity JSON marker is preferred over the lossy summary when both are available.
 
 All markers are harvested into ``backtests/telemetry_archive/`` by ``make sync_telemetry``;
 resolved-question records come from a perf dataset JSON (``--perf-json``) or a live read-only
@@ -204,7 +197,7 @@ def _pre_identity(ghost: dict, pre_by_qid: dict[int, dict]) -> bool | None:
     """Whether the concluding ghost is byte-identical to the pre-research dry run.
 
     ``True``/``False`` only when both halves are JSON payloads FROM THE SAME RUN
-    (the two markers serialize through the same ``_summarize_ghost`` path, so dict
+    (the two markers were serialized by the same code path, so dict
     equality IS the byte-identity the split needs). ``None`` when there is nothing
     to compare: no ``GHOST_PRE_JSON`` for this qid, a legacy summary-only ghost
     (the pre marker and the JSON ghost landed in the same merge, so a legacy ghost
@@ -761,7 +754,7 @@ def render_report(summary: dict) -> str:
     """Human-readable summary. A positive mean delta = ghost out-scores published."""
     lines = ["=== Ghost-forecast scoring (gap-fill v2 ghost vs published) ===", *_inventory_lines(summary)]
     if summary["n_scored"] == 0:
-        lines.append("Scored ghosts: n=0 — waiting on resolutions (v2 live in prod 2026-07-21; expected today).")
+        lines.append("Scored concluding ghosts: n=0; these markers were retired at the agent-forecaster merge.")
     else:
         lines.append(f"Scored ghosts: {summary['n_scored']}")
     for qtype in ("binary", "multiple_choice", "numeric"):
@@ -815,7 +808,9 @@ def _load_records(perf_json: str | None, tournament: str | None) -> list[dict]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Score gap-fill v2 ghost forecasts vs published on resolutions.")
+    parser = argparse.ArgumentParser(
+        description="Score pre-research forecasts, Opus continuations and historical ghosts."
+    )
     parser.add_argument("--archive-dir", default="backtests/telemetry_archive", help="Telemetry archive dir")
     parser.add_argument("--perf-json", default=None, help="Pre-built performance-analysis dataset JSON")
     parser.add_argument("--tournament", default=None, help="Live read-only pull for this tournament slug (free)")

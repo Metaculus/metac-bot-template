@@ -39,9 +39,11 @@ def _correlation(left: list[float], right: list[float], *, rank: bool = False) -
 def correlations(
     rows: list[CallRow], members: list[Member] | None = None
 ) -> dict[tuple[Member, Member], dict[str, float | int | None]]:
-    """Return scalar and component correlations with their question counts."""
+    """Return binary, numeric median-position and multiple-choice component correlations."""
     draws: dict[tuple[int, Member], list[float | list[float]]] = defaultdict(list)
+    question_types: dict[int, str] = {}
     for row in rows:
+        question_types[row.question_id] = row.qtype
         if row.forecast is not None:
             draws[(row.question_id, (row.arm, row.model))].append(row.forecast)
     forecasts: dict[tuple[int, Member], list[float]] = {}
@@ -53,16 +55,23 @@ def correlations(
     members = sorted(members if members is not None else {member for _, member in forecasts})
     question_ids = sorted({qid for qid, _ in forecasts})
     return {
-        (left, right): _pair_correlations(left, right, question_ids, forecasts)
+        (left, right): _pair_correlations(left, right, question_ids, forecasts, question_types=question_types)
         for left, right in combinations_with_replacement(members, 2)
     }
 
 
 def _pair_correlations(
-    left: Member, right: Member, question_ids: list[int], forecasts: dict[tuple[int, Member], list[float]]
+    left: Member,
+    right: Member,
+    question_ids: list[int],
+    forecasts: dict[tuple[int, Member], list[float]],
+    *,
+    question_types: dict[int, str],
 ) -> dict[str, float | int | None]:
     scalar_left: list[float] = []
     scalar_right: list[float] = []
+    numeric_left: list[float] = []
+    numeric_right: list[float] = []
     component_pearson: list[float] = []
     component_spearman: list[float] = []
     component_questions = 0
@@ -72,10 +81,11 @@ def _pair_correlations(
             continue
         if len(a) != len(b):
             raise ValueError(f"inconsistent forecast dimensions for question {qid}")
-        if len(a) == 1:
+        qtype = question_types[qid]
+        if qtype == "binary":
             scalar_left.append(a[0])
             scalar_right.append(b[0])
-        else:
+        elif qtype == "multiple_choice":
             component_questions += 1
             pearson = _correlation(a, b)
             spearman = _correlation(a, b, rank=True)
@@ -83,13 +93,26 @@ def _pair_correlations(
                 component_pearson.append(pearson)
             if spearman is not None:
                 component_spearman.append(spearman)
+        elif qtype in {"numeric", "discrete"}:
+            numeric_left.append(_cdf_median_position(a))
+            numeric_right.append(_cdf_median_position(b))
+        else:
+            raise ValueError(f"unsupported question type for correlations: {qtype}")
     return {
         "binary_questions": len(scalar_left),
         "pearson": _correlation(scalar_left, scalar_right),
         "spearman": _correlation(scalar_left, scalar_right, rank=True),
+        "numeric_questions": len(numeric_left),
+        "numeric_pearson": _correlation(numeric_left, numeric_right),
+        "numeric_spearman": _correlation(numeric_left, numeric_right, rank=True),
         "component_questions": component_questions,
         "component_pearson_questions": len(component_pearson),
         "component_spearman_questions": len(component_spearman),
         "component_pearson": fmean(component_pearson) if component_pearson else None,
         "component_spearman": fmean(component_spearman) if component_spearman else None,
     }
+
+
+def _cdf_median_position(cdf: list[float]) -> float:
+    """Return the CDF median's position on a zero-to-one grid scale."""
+    return float(np.interp(0.5, cdf, np.linspace(0, 1, len(cdf))))

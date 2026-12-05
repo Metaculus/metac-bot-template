@@ -692,7 +692,7 @@ class TestForecastersUsedDisclosure:
             patch.object(
                 bot, "_get_notepad", new=AsyncMock(return_value=MagicMock(total_research_reports_attempted=0))
             ),
-            patch.object(bot, "run_research", new=AsyncMock(return_value="research body")),
+            patch.object(bot, "run_research_with_loop", new=AsyncMock(return_value=("research body", None))),
             patch.object(
                 bot,
                 "_forecaster_with_soft_deadline",
@@ -2323,7 +2323,7 @@ class TestOfflineAssemblySmoke:
             return prediction
 
         with (
-            patch.object(bot, "run_research", new=AsyncMock(return_value=research)),
+            patch.object(bot, "run_research_with_loop", new=AsyncMock(return_value=(research, None))),
             patch.object(bot, "_forecaster_with_soft_deadline", new=AsyncMock(side_effect=return_prediction)),
         ):
             reports = await bot.forecast_questions([q])

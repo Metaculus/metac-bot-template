@@ -69,7 +69,7 @@ def _make_bot(strategy: AggregationStrategy, n_forecasters: int = 3) -> Template
         is_benchmarking=True,
         min_forecasters_to_publish=1,
     )
-    bot.run_research = AsyncMock(return_value="stubbed research")
+    bot.run_research_with_loop = AsyncMock(return_value=("stubbed research", None))
     return bot
 
 
@@ -114,7 +114,7 @@ def _serve_survivors(bot: TemplateForecaster, survivors: list[ReasonedPrediction
 
     # AsyncMock wraps a plain side_effect in a coroutine, so each fan-out call awaits
     # either the next survivor or the simulated failure.
-    bot._forecaster_with_soft_deadline = cast(Any, AsyncMock(side_effect=forecaster))
+    bot._make_prediction = cast(Any, AsyncMock(side_effect=forecaster))
 
 
 def _marker_lines(caplog: pytest.LogCaptureFixture, prefix: str) -> list[str]:

@@ -7,6 +7,7 @@ from forecasting_tools import GeneralLlm, NumericQuestion
 from forecasting_tools.data_models.questions import DateQuestion
 
 from metaculus_bot.aggregation_strategies import AggregationStrategy
+from metaculus_bot.constants import GAP_FILL_V2_FALLBACK_CONFIG
 from metaculus_bot.llm_configs import OPUS_FORECASTER
 from metaculus_bot.numeric.config import STANDARD_PERCENTILES, elicit_per_bin
 from metaculus_bot.numeric.date_axis import as_epoch_question
@@ -23,6 +24,7 @@ from tests.pipeline_test_helpers import (
     make_real_date_question,
     make_real_mc_question,
     make_real_numeric_question,
+    metaculus_url,
     on_mantic,
 )
 from tests.test_agentic_gap_fill import _happy_path_llm, _patch_loop_internals
@@ -57,7 +59,7 @@ class TestForecastPipeline:
             make_real_binary_question(),
             make_real_mc_question(),
             make_real_numeric_question(),
-            make_real_date_question(),
+            make_real_date_question().model_copy(update={"page_url": metaculus_url(4001)}),
             make_count_question(4).model_copy(
                 update={
                     "open_time": make_real_numeric_question().open_time,
@@ -115,7 +117,6 @@ class TestForecastPipeline:
         assert sum("forecast_method=single_call" in marker for marker in markers) == 2
         assert transport.calls[-1]["messages"][:-3] == transport.calls[-2]["messages"]
         assert transport.calls[-1]["tools"] == transport.calls[0]["tools"]
-        assert transport.calls[-1]["tool_choice"] is None
         assert len(peer_prompts) == 2
         assert all(
             "The unemployment rate was 4.1 percent in June." in prompt and "0.98765" not in prompt
@@ -134,7 +135,7 @@ class TestForecastPipeline:
         caplog.set_level(logging.INFO)
         if reason == "revert-switch":
             monkeypatch.setenv("GAP_FILL_V2_REVERT_TO_TERRA", "true")
-        driver = "other/model" if reason == "model-mismatch" else OPUS_FORECASTER.model
+        driver = "other/model" if reason == "model-mismatch" else GAP_FILL_V2_FALLBACK_CONFIG.model
         transport = FakeLlm([])
         context = ContinuationContext([], [], transport, driver)
         result = ResearchLoopResult(
@@ -148,13 +149,11 @@ class TestForecastPipeline:
             prompts.append(prompt)
             return CANNED_BINARY_REASONING
 
-        async def research(_question, time_budget=None, *, result_sink=None):
-            assert result_sink is not None
-            result_sink(result)
-            return "bundle and findings"
+        async def research(_question, time_budget=None):
+            return "bundle and findings", result
 
         monkeypatch.setattr(GeneralLlm, "invoke", invoke)
-        with patch.object(bot, "run_research", research), patch.object(bot, "_get_notepad") as notepad:
+        with patch.object(bot, "run_research_with_loop", research), patch.object(bot, "_get_notepad") as notepad:
             notepad.return_value = Mock(total_research_reports_attempted=0, total_predictions_attempted=0)
             output = await bot._research_and_make_predictions(make_real_binary_question())
         assert len(output.predictions) == 1

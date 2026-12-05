@@ -20,38 +20,8 @@ from metaculus_bot.backtest.experiments.cross_pollination_aggregate import (
 )
 from metaculus_bot.backtest.experiments.cross_pollination_rows import STAGE_FIRST, UPDATE_VARIANTS, CallRow
 from metaculus_bot.backtest.manifest import Manifest, manifest_resolution, rebuild_question
+from metaculus_bot.backtest.metrics import forecast_distance
 from metaculus_bot.scoring_common import baseline_to_peer_factor
-
-
-def forecast_distance(qtype: str, a: float | Sequence[float], b: float | Sequence[float]) -> float:
-    if qtype == "binary":
-        if isinstance(a, Sequence) or isinstance(b, Sequence):
-            raise TypeError("binary forecasts must be scalar")
-        return abs(float(a) - float(b)) * 100.0
-    if not isinstance(a, Sequence) or not isinstance(b, Sequence):
-        raise TypeError(f"{qtype} forecasts must be vectors")
-    if qtype == "multiple_choice":
-        if len(a) != len(b) or not a:
-            raise ValueError("multiple-choice forecast vectors must have the same nonzero length")
-        differences = [abs(float(left) - float(right)) for left, right in zip(a, b, strict=True)]
-        return sum(differences) * 50.0
-    if qtype in {"numeric", "discrete"}:
-        if len(a) < 2 or len(b) < 2:
-            raise ValueError(f"{qtype} CDFs must contain at least two points")
-
-        def interpolate(values: Sequence[float], index: int, count: int) -> float:
-            position = index * (len(values) - 1) / (count - 1)
-            lower = math.floor(position)
-            upper = min(math.ceil(position), len(values) - 1)
-            fraction = position - lower
-            return float(values[lower]) * (1 - fraction) + float(values[upper]) * fraction
-
-        point_count = max(len(a), len(b))
-        differences = [
-            abs(interpolate(a, index, point_count) - interpolate(b, index, point_count)) for index in range(point_count)
-        ]
-        return statistics.fmean(differences) * 100.0
-    raise ValueError(f"unknown question type {qtype!r}")
 
 
 def _scores_by_question_draw(scores: Sequence[AggregateScore]) -> dict[tuple[int, int], dict[str, AggregateScore]]:

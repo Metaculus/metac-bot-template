@@ -117,9 +117,15 @@ class ResearchOrchestrator:
         self,
         question: MetaculusQuestion,
         time_budget: QuestionTimeBudget | None = None,
-        *,
-        result_sink: Callable[[ResearchLoopResult], None] | None = None,
     ) -> str:
+        research, _ = await self.run_research_with_loop(question, time_budget)
+        return research
+
+    async def run_research_with_loop(
+        self,
+        question: MetaculusQuestion,
+        time_budget: QuestionTimeBudget | None = None,
+    ) -> tuple[str, ResearchLoopResult | None]:
         """Build one question's research bundle, inside its time budget if it has one.
 
         ``time_budget`` is None for every caller that isn't the per-question
@@ -132,13 +138,13 @@ class ResearchOrchestrator:
         cache_key, cached = self._lookup_research_cache(question)
         if cached is not None:
             logger.info(f"Using cached research for question {cache_key}")
-            return cached
+            return cached, None
 
         async with self._concurrency_limiter:
             cache_key, cached = self._lookup_research_cache(question)
             if cached is not None:
                 logger.info(f"Using cached research for question {cache_key} (double-check)")
-                return cached
+                return cached, None
 
             fast_path = time_budget is not None and time_budget.fast_path
             providers = self._select_research_providers(fast_path=fast_path)
@@ -162,8 +168,6 @@ class ResearchOrchestrator:
             research, gap_fill_v2_payload, v2_result = await self._run_gap_fill_passes(
                 question, research, fast_path=fast_path, time_budget=time_budget
             )
-            if result_sink is not None and v2_result is not None:
-                result_sink(v2_result)
 
             # Deliberately kept out of the returned research. See docs/research.md "Orchestrator implementation notes".
             diagnostics_block = format_provider_diagnostics_block(provider_results)
@@ -199,7 +203,7 @@ class ResearchOrchestrator:
                 ):  # HARNESS-SCAN-EXEMPT-broad-except — archive write is best-effort; never blocks the forecast
                     logger.exception("Research sink failed for qid=%d; continuing", qid)
 
-            return research
+            return research, v2_result
 
     def pop_provider_diagnostics(self, qid: int | None) -> str:
         """Return-and-clear the comment-bound provider-diagnostics block for a question.

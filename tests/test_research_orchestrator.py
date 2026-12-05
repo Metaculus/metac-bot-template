@@ -11,6 +11,7 @@ Verifies that the orchestrator:
 
 import asyncio
 import logging
+import re
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -18,15 +19,20 @@ import litellm.exceptions as litellm_exc
 import pytest
 from forecasting_tools import GeneralLlm
 
+from main import TemplateForecaster
+from metaculus_bot.aggregation_strategies import AggregationStrategy
+from metaculus_bot.llm_retry import TRANSIENT_RETRY_MAX_ELAPSED_S
 from metaculus_bot.prompts import SUMMARIZER_SOFT_FAIL_BANNER
+from metaculus_bot.research.agentic_gap_fill import GapFillResult
 from metaculus_bot.research.asknews_summarization import summarize_asknews
 from metaculus_bot.research.gap_fill_stages import run_gap_fill_passes
-from metaculus_bot.research.orchestrator import ResearchOrchestrator
+from metaculus_bot.research.orchestrator import ResearchOrchestrator, _demote_inner_headings
 from metaculus_bot.research.provider_diagnostics import (
     format_provider_diagnostics_block,
     pop_provider_detail,
     record_provider_detail,
 )
+from metaculus_bot.research.section_format import provider_header
 from scripts.telemetry.markers import MARKER_SPECS
 
 
@@ -281,7 +287,6 @@ class TestAskNewsSummarization:
         Locks the Round-2 broad-retry wiring: SUMMARIZER_LLM is allowed_tries=1, so
         this gated wrapper is its sole retry layer.
         """
-        import litellm.exceptions as litellm_exc
 
         invoke = AsyncMock(side_effect=[litellm_exc.Timeout("blip", model="m", llm_provider="openrouter"), "summary"])
         with (
@@ -301,9 +306,6 @@ class TestAskNewsSummarization:
         EXCEPTIONS catches, so after the gate blocks the retry the orchestrator returns
         the raw articles (one invoke, no deadline-risking re-fire).
         """
-        import litellm.exceptions as litellm_exc
-
-        from metaculus_bot.llm_retry import TRANSIENT_RETRY_MAX_ELAPSED_S
 
         invoke = AsyncMock(side_effect=litellm_exc.Timeout("stall", model="m", llm_provider="openrouter"))
         clock = iter([0.0] + [TRANSIENT_RETRY_MAX_ELAPSED_S + 5.0] * 20)
@@ -456,7 +458,7 @@ class TestAskNewsSummarization:
             patch(
                 "metaculus_bot.research.agentic_gap_fill.run_gap_fill_v2",
                 new_callable=AsyncMock,
-                return_value="## Agentic Research Findings\n\nagentic findings",
+                return_value=GapFillResult("## Agentic Research Findings\n\nagentic findings"),
             ) as agentic,
             patch.object(mock_llm, "invoke", new_callable=AsyncMock) as summarize,
         ):
@@ -581,8 +583,6 @@ class TestProviderSelection:
         and any in-body h1/h2 subheadings are demoted so the whole snapshot is
         a well-formed section within the combined research doc.
         """
-        from metaculus_bot.research.orchestrator import _demote_inner_headings
-        from metaculus_bot.research.section_format import provider_header
 
         body = (
             "Caveat: only reproduces text as fetched; forecaster must judge relevance.\n\n"
@@ -659,8 +659,6 @@ class TestIntegrationWithTemplateForecaster:
 
     @pytest.mark.asyncio
     async def test_bot_run_research_delegates_to_orchestrator(self, question):
-        from main import TemplateForecaster
-        from metaculus_bot.aggregation_strategies import AggregationStrategy
 
         sentinel = GeneralLlm(model="test/sentinel", temperature=0.0)
         bot = TemplateForecaster(
@@ -678,8 +676,6 @@ class TestIntegrationWithTemplateForecaster:
     @pytest.mark.asyncio
     async def test_bot_run_research_patchable_at_bot_level(self, question):
         """Existing tests patch bot.run_research directly; this must still work."""
-        from main import TemplateForecaster
-        from metaculus_bot.aggregation_strategies import AggregationStrategy
 
         sentinel = GeneralLlm(model="test/sentinel", temperature=0.0)
         bot = TemplateForecaster(
@@ -692,8 +688,6 @@ class TestIntegrationWithTemplateForecaster:
 
     def test_provider_failure_count_exposed_via_bot(self, question):
         """Bot exposes the provider-failure count from the orchestrator for alerting."""
-        from main import TemplateForecaster
-        from metaculus_bot.aggregation_strategies import AggregationStrategy
 
         sentinel = GeneralLlm(model="test/sentinel", temperature=0.0)
         bot = TemplateForecaster(
@@ -707,8 +701,6 @@ class TestIntegrationWithTemplateForecaster:
     async def test_summarizer_soft_fail_reaches_bot_alertable_count(self, question):
         """End-to-end wiring for the summarizer counter: a real soft-fail inside the
         orchestrator has to reach the number cli.py exits on."""
-        from main import TemplateForecaster
-        from metaculus_bot.aggregation_strategies import AggregationStrategy
 
         sentinel = GeneralLlm(model="test/sentinel", temperature=0.0)
         bot = TemplateForecaster(
@@ -1052,7 +1044,6 @@ class TestDemoteInnerHeadings:
     """
 
     def test_demotes_h1_and_h2_to_at_least_h3(self) -> None:
-        from metaculus_bot.research.orchestrator import _demote_inner_headings
 
         body = "# Historical Context\nbody\n## Recent Developments\nmore\n### Already deep\nkept"
         out = _demote_inner_headings(body)
@@ -1065,7 +1056,6 @@ class TestDemoteInnerHeadings:
         assert "\n## " not in out, "no h2 on any line"
 
     def test_inline_hash_not_treated_as_heading(self) -> None:
-        from metaculus_bot.research.orchestrator import _demote_inner_headings
 
         body = "Issue #42 and C# are not headings\n# Real Heading"
         out = _demote_inner_headings(body)
@@ -1078,9 +1068,6 @@ class TestDemoteInnerHeadings:
         The first section of the combined string must be the minimum heading
         level so the framework wouldn't raise on it.
         """
-        import re
-
-        from metaculus_bot.research.orchestrator import _demote_inner_headings
 
         # Simulate the assembly: h2 provider header + a body that had its own h1.
         provider_body = "# Historical Context\nstuff\n## Recent\nmore"

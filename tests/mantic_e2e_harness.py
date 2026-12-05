@@ -479,10 +479,10 @@ class ManticRun:
 
 
 async def _stub_research(
-    question: MetaculusQuestion, time_budget: QuestionTimeBudget | None = None, *, result_sink: Any = None
-) -> str:
+    question: MetaculusQuestion, time_budget: QuestionTimeBudget | None = None
+) -> tuple[str, None]:
     """Stand in for ``TemplateForecaster.run_research`` with its real signature: no provider runs."""
-    return _RESEARCH_TEXT
+    return _RESEARCH_TEXT, None
 
 
 def run_mantic_mode(
@@ -518,7 +518,7 @@ def run_mantic_mode(
             min_forecasters_to_publish=FORECASTS_PER_QUESTION,
             metaculus_client=ManticClient(token=FAKE_TOKEN),
         )
-        mp.setattr(bot, "run_research", _stub_research)
+        mp.setattr(bot, "run_research_with_loop", _stub_research)
 
         with _captured_bot_logs() as records:
             reports = asyncio.run(bot.forecast_on_tournament(MANTIC_TOURNAMENT_ID, return_exceptions=True))

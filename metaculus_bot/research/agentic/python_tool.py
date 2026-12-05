@@ -14,12 +14,10 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
-from metaculus_bot.constants import GAP_FILL_V2_EVIDENCE_PASSAGE_MAX_CHARS
+from metaculus_bot.constants import GAP_FILL_V2_EVIDENCE_PASSAGE_MAX_CHARS, PYTHON_OUTPUT_LIMIT, PYTHON_TIMEOUT_S
 from metaculus_bot.research.agentic.types import EvidencePassage, ToolOutcome
 
 logger = logging.getLogger(__name__)
-PYTHON_TIMEOUT_S = 120.0
-PYTHON_OUTPUT_LIMIT = 8000
 PYTHON_ENVIRONMENT = {"PATH": os.defpath, "LANG": "C.UTF-8"}
 UNSHARE_ARGV = ("unshare", "--user", "--map-root-user", "--pid", "--fork", "--net")
 
@@ -105,9 +103,9 @@ async def run_python(
     rendered = output.decode("utf-8", errors="replace")
     if clipped:
         rendered += "\n[truncated output]"
-    body = f"Code:\n{code}\nInput files: {', '.join(inputs) or 'none'}\nOutput:\n{rendered}"
-    evidence_body = body[:GAP_FILL_V2_EVIDENCE_PASSAGE_MAX_CHARS]
     output_header = f"Code:\n{code}\nInput files: {', '.join(inputs) or 'none'}\nOutput:\n"
+    body = output_header + rendered
+    evidence_body = body[:GAP_FILL_V2_EVIDENCE_PASSAGE_MAX_CHARS]
     passages = (
         [
             EvidencePassage(

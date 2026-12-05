@@ -45,7 +45,7 @@ def _json_ghost(qid: int, payload: dict, run_date: str = "2026-07-17T00:00:00Z",
 def _pre_ghost(qid: int, payload: dict, run_date: str = "2026-07-17T00:00:00Z", run_id: str = "run-1") -> dict:
     """A harvested GHOST_PRE_JSON record — the turn-one, pre-research dry run.
     Same post-id qid space and the same ``forecast_json`` field as the concluding
-    ghost (both serialize through ``_summarize_ghost``)."""
+    ghost (both were serialized by the same code path)."""
     return {
         "marker": "ghost_pre_json",
         "qid": qid,

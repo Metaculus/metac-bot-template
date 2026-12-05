@@ -94,7 +94,9 @@ class TestModelAbilityReport:
 
     def test_enabled_uses_shared_fit_and_writes_structured_results(self, inputs: ReportInputs) -> None:
         enabled = replace(inputs, model_ability=True, model_ability_arm="reference")
-        posterior = az.from_dict({"posterior": {"theta": np.array([[[-2.0, 2.0], [-1.0, 1.0]]])}})
+        posterior = az.from_dict(
+            {"posterior": {"theta": np.array([[[-2.0, 2.0], [-1.0, 1.0]]]), "sigma_type": np.array([[[2.0], [2.0]]])}}
+        )
         summary = inputs.output_dir / "SUMMARY.md"
         summary.write_text("existing report\n")
         with (
@@ -108,6 +110,12 @@ class TestModelAbilityReport:
         assert output["n_rows"] == 4
         assert {row["model"] for row in output["abilities"]} == {"haiku", "sol"}
         assert output["pairwise"][0]["difference"] == pytest.approx(-3.0)
+        assert output["type_weights"] == [
+            {"question_type": "binary", "rows": 4, "share_of_rows": 1.0, "noise_sd": 2.0, "share_of_weight": 1.0}
+        ]
+        assert any(
+            line.split("|")[1:3] == [" binary ", " 4 "] for line in summary.read_text().splitlines() if "|" in line
+        )
         assert summary.stat().st_size > len("existing report\n")
 
     def test_cli_runs_ability_after_experiment_report(self, inputs: ReportInputs) -> None:

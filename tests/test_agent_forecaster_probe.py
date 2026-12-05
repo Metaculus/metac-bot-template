@@ -181,8 +181,8 @@ class TestAgentForecasterProbe:
             def __init__(self) -> None:
                 self._forecaster_llms = [OPUS_FORECASTER]
 
-            async def run_research(self, *args: Any, **kwargs: Any) -> str:
-                return "research"
+            async def run_research_with_loop(self, *args: Any, **kwargs: Any) -> tuple[str, None]:
+                return "research", None
 
             async def forecast_questions(self, questions: list[BinaryQuestion]) -> list[object]:
                 await agentic_gap_fill.run_agentic_loop("system", "brief", [], LoopConfig(model="test"))

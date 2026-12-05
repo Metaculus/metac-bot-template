@@ -70,7 +70,7 @@ class _LoopState:
     explicit_conclude: bool = False
     stop_loop: bool = False
     # Per-run log prefix (question ref), so internal-tool handlers can emit
-    # markers keyed the same way as the ghost phase (GHOST_PRE at plan-set time).
+    # markers keyed the same way as GHOST_PRE at plan-set time.
     log_prefix: str = ""
     fallback_config: bool = False
     # Turn-one research plan (W1). None until set_research_plan runs; external
@@ -128,22 +128,32 @@ def _get_field(value: Any, field: str) -> Any:
     return getattr(value, field, None)
 
 
-def _parse_response_message(response: Any) -> dict[str, Any]:
-    choices = _get_field(response, "choices")
-    if not isinstance(choices, list) or not choices:
-        raise ValueError("LLM response missing choices[0].message")
-    message = _get_field(choices[0], "message")
-    if message is None:
-        raise ValueError("LLM response missing choices[0].message")
+def cache_token_usage(response: Any) -> tuple[int, int]:
+    usage = _get_field(response, "usage")
+    details = _get_field(usage, "prompt_tokens_details")
+    read = _get_field(details, "cached_tokens") or _get_field(usage, "cache_read_input_tokens") or 0
+    write = (
+        _get_field(details, "cache_write_tokens")
+        or _get_field(details, "cache_creation_tokens")
+        or _get_field(usage, "cache_creation_input_tokens")
+        or _get_field(usage, "cache_write_input_tokens")
+        or 0
+    )
+    return read, write
 
-    content = _get_field(message, "content")
-    tool_calls_raw = _get_field(message, "tool_calls")
+
+def parse_response_message(response: Any) -> dict[str, Any]:
+    return parse_replay_message(_replay_response_message(response))
+
+
+def parse_replay_message(message: dict[str, Any]) -> dict[str, Any]:
+    content = message.get("content")
+    tool_calls_raw = message.get("tool_calls")
     tool_calls: list[dict[str, Any]] = []
     if tool_calls_raw:
         if not isinstance(tool_calls_raw, list):
             raise ValueError("assistant tool_calls was not a list")
         tool_calls = [_normalize_tool_call(entry, index) for index, entry in enumerate(tool_calls_raw)]
-
     assistant: dict[str, Any] = {"role": "assistant", "content": content if isinstance(content, str) else ""}
     if tool_calls:
         assistant["tool_calls"] = tool_calls
@@ -151,26 +161,17 @@ def _parse_response_message(response: Any) -> dict[str, Any]:
 
 
 def _replay_response_message(response: Any) -> dict[str, Any]:
-    message = _get_field(_get_field(response, "choices")[0], "message")
-    if isinstance(message, dict):
-        raw = message
-    elif hasattr(message, "model_dump"):
-        raw = message.model_dump(exclude_none=True)
-    else:
-        raw = {"content": _get_field(message, "content"), "tool_calls": _get_field(message, "tool_calls")}
+    choices = _get_field(response, "choices")
+    if not isinstance(choices, list) or not choices:
+        raise ValueError("LLM response missing choices[0].message")
+    message = _get_field(choices[0], "message")
+    if message is None:
+        raise ValueError("LLM response missing choices[0].message")
+    raw = message if isinstance(message, dict) else message.model_dump(exclude_none=True)
     replay: dict[str, Any] = {"role": "assistant", "content": raw.get("content")}
     calls = raw.get("tool_calls")
     if calls:
-        replay["tool_calls"] = [
-            call
-            if isinstance(call, dict)
-            else {
-                "id": call.id,
-                "type": "function",
-                "function": {"name": call.function.name, "arguments": call.function.arguments},
-            }
-            for call in calls
-        ]
+        replay["tool_calls"] = calls
     fields = raw.get("provider_specific_fields") or {}
     for key in ("reasoning_details", "thinking_blocks"):
         value = raw.get(key) or fields.get(key)
@@ -223,7 +224,7 @@ def _must_conclude(state: _LoopState, config: LoopConfig, now: Callable[[], floa
     """True once any of the three budgets leaves only the concluding turn.
 
     The step cap counts too: the final turn is reserved for ``conclude``, so a driver that
-    researches until told to stop still concludes explicitly (gap accounting, ghost phase)
+    researches until told to stop still concludes explicitly (gap accounting)
     rather than being cut off mid-research (Q14333 smoke, 2026-09-22).
     """
     return (

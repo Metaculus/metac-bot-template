@@ -34,8 +34,10 @@ class TestCorrelations:
         assert pair["pearson"] == pytest.approx(-1)
         assert pair["spearman"] == pytest.approx(-1)
 
-    def test_discrete_components_and_arms_remain_distinct(self) -> None:
+    def test_multiple_choice_components_and_arms_remain_distinct(self) -> None:
         rows = [row(1, "a", 1, [0.1, 0.4, 0.9]), row(1, "a", 1, [0.2, 0.6, 0.8], "other")]
+        for item in rows:
+            item.qtype = "multiple_choice"
         pair = correlations(rows)[(("other", "a"), ("production_prompt", "a"))]
         assert pair["component_questions"] == 1
         component = pair["component_pearson"]
@@ -131,6 +133,28 @@ class TestAnalysisReport:
         assert removed_a["paired_questions"] == 1
         assert removed_a["change"] == pytest.approx(removed_a["production"] - result["all_members"]["production"])
 
+    def test_candidate_scores_only_draws_shared_by_the_full_panel(self) -> None:
+        path = Path(__file__).parents[1] / "fixtures" / "backtest_legacy" / "cross_pollination_main" / "manifest.json"
+        manifest = load_manifest(path)
+        entry = next(item for item in manifest.questions if item.qtype == "binary")
+        rows = [row(entry.question_id, "a", 1, 0.2), row(entry.question_id, "a", 2, 0.99)]
+        rows.append(row(entry.question_id, "b", 1, 0.6))
+        question = rebuild_question(entry)
+        for item in rows:
+            assert isinstance(item.forecast, float)
+            item.score = score_forecast(question, manifest_resolution(entry, question), item.forecast)
+            item.cost_usd = 0.1
+        metadata = {"arms": {"production_prompt": {"draws": 2, "models": {"a": {}, "b": {}}}}}
+
+        result = analyze(
+            [AnalysisRun(path.parent, replace(manifest, questions=[entry]), rows, metadata)], min_size=1, max_size=1
+        )
+
+        candidate = next(item for item in result["ensembles"] if item["members"] == [("production_prompt", "a")])
+        expected = evaluate({entry.question_id: entry}, [rows[0]], [("production_prompt", "a")])
+        assert candidate["draws"] == expected["draws"] == 1
+        assert candidate["production"] == pytest.approx(expected["production"])
+
 
 class TestMissingData:
     def test_unknown_cost_is_not_reported_as_free(self) -> None:
@@ -149,6 +173,8 @@ class TestMissingData:
 
     def test_undefined_component_correlation_is_counted_separately(self) -> None:
         rows = [row(1, "a", 1, [0.5, 0.5]), row(1, "b", 1, [0.1, 0.9])]
+        for item in rows:
+            item.qtype = "multiple_choice"
         pair = correlations(rows)[(("production_prompt", "a"), ("production_prompt", "b"))]
         assert pair["component_questions"] == 1
         assert pair["component_pearson_questions"] == 0
@@ -263,3 +289,19 @@ class TestForecastOnlyCorrelation:
         assert pair["binary_questions"] == 2
         assert pair["pearson"] == pytest.approx(1)
         assert "mixed_pearson" not in pair
+
+    def test_numeric_and_discrete_cdfs_use_cross_question_median_correlations(self) -> None:
+        rows = [
+            row(1, "a", 1, [0.0, 0.6, 0.7, 0.8, 1.0]),
+            row(1, "b", 1, [0.0, 0.1, 0.2, 0.7, 1.0]),
+            row(2, "a", 1, [0.0, 0.1, 0.2, 0.7, 1.0]),
+            row(2, "b", 1, [0.0, 0.6, 0.7, 0.8, 1.0]),
+        ]
+        rows[0].qtype = rows[1].qtype = "numeric"
+        pair = correlations(rows)[(("production_prompt", "a"), ("production_prompt", "b"))]
+
+        assert pair["component_questions"] == 0
+        assert pair["component_pearson"] is None
+        assert pair["numeric_questions"] == 2
+        assert pair["numeric_pearson"] == pytest.approx(-1)
+        assert pair["numeric_spearman"] == pytest.approx(-1)

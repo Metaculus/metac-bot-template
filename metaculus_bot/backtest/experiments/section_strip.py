@@ -10,6 +10,7 @@ from metaculus_bot.backtest.model_call import first_messages
 from metaculus_bot.backtest.models import BacktestModel
 from metaculus_bot.backtest.prompting import render_prompt
 from metaculus_bot.backtest.report import write_report
+from metaculus_bot.constants import BACKTEST_REPORT_PROMPT_TRIM_SEED
 from metaculus_bot.performance_analysis.research_tags import GFV2_SECTION_TITLE
 
 V1_SECTION_HEADER = "## Targeted Gap-Fill (second pass)"
@@ -124,4 +125,5 @@ SECTION_STRIP = Experiment(
     "mean",
     tuple((name, "full_research") for name in ("minus_gap_fill_v1", "minus_gap_fill_v2", "minus_both_gap_fills")),
     write_report,
+    report_seed=BACKTEST_REPORT_PROMPT_TRIM_SEED,
 )

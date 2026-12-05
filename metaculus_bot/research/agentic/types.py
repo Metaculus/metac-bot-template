@@ -1,7 +1,6 @@
 """The agentic loop's data types: tool contracts, findings, the plan, and the loop's config, telemetry and result.
 
-Field rationale lives in docs/agentic_gap_fill.md ("The findings gates", "The bounds", "Telemetry",
-"The ghost forecast"); each field here carries at most one line of why.
+Field rationale lives in docs/agentic_gap_fill.md.
 """
 
 from __future__ import annotations
@@ -131,8 +130,7 @@ class ResearchPlan(BaseModel):
     """The driver's turn-one research plan, emitted via set_research_plan (W1).
 
     The private dry run stays in the driver's reasoning; its outputs surface
-    here. ``dry_run_forecast`` is the qtype-shaped structured-block payload (same
-    schema family as the ghost) used only for the GHOST_PRE telemetry delta;
+    here. ``dry_run_forecast`` is the structured-block payload used for GHOST_PRE telemetry;
     ``sensitive_assumptions`` are the 3-5 assumptions that would most move the
     forecast if wrong; ``gaps`` is the ranked work-list (capped at
     ``GAP_FILL_V2_MAX_GAPS``). W2 reads ``gaps`` for conclude-time accounting.
@@ -230,7 +228,6 @@ class ContinuationContext:
     tools_json: list[dict[str, Any]]
     llm_call: LlmCall
     driver_model: str
-    telemetry: LoopTelemetry | None = None
 
 
 @dataclass(slots=True)

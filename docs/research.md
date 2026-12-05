@@ -31,15 +31,18 @@ Every question goes through `ResearchOrchestrator.run_research`
    header (`provider_header`, `research/section_format.py`) and the sections
    are joined with `---` rules. Any stray `#`/`##` heading inside a provider's
    body is demoted two levels so it never competes with the section headers.
-5. **Gap-fill.** Two second-pass gap-fill passes (v1 and v2) run concurrently on
-   the assembled bundle and append their own sections. See "Gap-fill" below.
+5. **Agentic research loop.** Opus 5.5 at medium effort researches the assembled
+   bundle with tools including Python, then forecasts by continuing the same
+   conversation. Gap-fill v1 was removed (backlog decision-43). Astra and Sol
+   read the bundle and Opus's peer transcript.
 6. **Diagnostics + persistence.** A provider-diagnostics block (which provider
    succeeded, char counts, latency) is logged and stashed for the published
    Metaculus comment, but is deliberately kept OUT of the text forecasters read.
    If a research sink is wired, the full record is written for backtest replay.
 
-The single string returned from `run_research` is what every forecaster in the
-ensemble reads verbatim.
+The research bundle is read by Astra and Sol alongside Opus's peer transcript.
+Opus reads the bundle in its research conversation and continues that
+conversation to forecast.
 
 `research/section_format.py` also owns `detect_providers` and `detect_gap_fill`,
 which decode section headers for both the log and comment backfill scripts. The
@@ -74,13 +77,6 @@ briefing. Alertable by operator decision 2026-07-26 on quality grounds: provider
 from POST-summarizer text, so a permanently dead summarizer would otherwise degrade every briefing
 while AskNews keeps reporting `status="ok"`.
 
-**`gap_fill_v1_error_count`.** A v1 analyzer, schema or resolver failure is alertable even though
-the stage returns the surviving first-pass research and publication continues. The v1 stage reports
-one failure per pass through its callback, including partial schema drift, while a valid empty
-analysis and legitimate triage drops stay at zero; an unexpected escape from the stage guard is
-counted like the v2 escape path. It is surfaced as `gap_fill_v1_errors` in the forecaster snapshot,
-the run summary and `alertable_count`, separately from budget cuts and v2 failures.
-
 **`gap_fill_v2_error_count`.** Genuine gap-fill-v2 CRASHES only, not idle "driver found nothing"
 runs and not deadline hits. It mirrors `provider_failure_count`: surfaced to the forecaster as
 `_gap_fill_v2_error_count` and folded into `alertable_count`, so a dead v2 feature reddens CI. A
@@ -96,7 +92,7 @@ its own alertable counter (`_time_budget_fast_path_count`, forecaster-side); wit
 the band just above the threshold, where the research window can still sit under research's
 configured worst case, degraded silently and the end-of-run census read all-clear. It is
 deduplicated per question through the `_research_budget_cut_seen` set, so a question losing a
-provider AND both gap-fill passes counts once, and fast-path questions are excluded so nothing
+provider and the research loop counts once, and fast-path questions are excluded so nothing
 double-charges.
 
 **`run_research`: the deadline-cancelled provider.** A provider cancelled at the research-phase
@@ -2037,245 +2033,14 @@ so the fetcher's skip, the provider's extraction and the rung-0 translation cann
 what counts as a FRED, Yahoo or Kalshi URL. The provider now reads ids out of the `fredgraph`
 CSV/XLS and the `query1` chart endpoint, and the fetcher's skip accepts the regional Yahoo hosts.
 
-## Gap-fill (two passes, both concurrent, both on in prod)
+## Agentic research loop
 
-After the primary + add-on bundle is assembled, two independent gap-fill passes
-run **concurrently** in one `asyncio.gather` inside `run_research`
-(`research/orchestrator.py`), so the research-phase wall-clock is `max(v1, v2)`,
-not the sum. Each runs inside its
-own try/except so a defect in one can never zero the other's output. Both consume
-the pre-gap-fill bundle, which means the v2 driver's brief does not see v1's
-addendum; v2's section appends after v1's.
-
-### v1: targeted gap-fill (`research/targeted.py` `run_gap_fill_pass`)
-
-Three stages, gated by `GAP_FILL_ENABLED` (and skipped when the first-pass bundle is
-shorter than `GAP_FILL_MIN_RESEARCH_CHARS`, or when the question's close-derived time
-budget drops it: the fast path, or a research phase that ran out of budget):
-
-1. A non-grounded OpenRouter analyzer LLM (`GAP_FILL_ANALYZER_MODEL`, low effort)
-   reads the first-pass research and emits a JSON list of up to `GAP_FILL_MAX_GAPS`
-   factual gaps, ranked by decision-relevance, so the trailing slot holds the least
-   forecast-moving gap. Since 2026-09-09 each gap carries three grades the code reads:
-   `answerable_now`, `already_in_first_pass` and `same_need_as` (the prompt's
-   `GRADE EVERY GAP` clause, `docs/prompts.md` "Research-side prompt rules"). The parser
-   keeps one slot per listed item, so a malformed item (not an object, or no gap text)
-   becomes an empty slot rather than shifting every later `same_need_as` pointer.
-2. `triage_gaps` drops the gaps whose grades fail, dedupes restatements, and caps the
-   survivors at `GAP_FILL_MAX_GAPS`, all before any resolver call; the
-   `GAP_FILL_V1_TRIAGE` marker records the counts. The rules, the decisions behind them
-   and the receipts are in "v1 triage" below.
-3. Each survivor is resolved by a parallel OpenAI native web search
-   (`GAP_FILL_RESOLVER_MODEL` at `GAP_FILL_RESOLVER_REASONING_EFFORT`, via
-   OpenRouter on the donated key), briefed with the gap, the suggested query, the
-   question title, and since 2026-09-09 the resolution criteria and fine print, so a
-   "which figure resolves this" gap is answered against the criteria rather than the
-   title (receipt q44267, `docs/prompts.md` "Research-side prompt rules").
-   Because the searches run in parallel, latency is the slowest call, not the sum.
-   The addendum numbers the survivors `### Gap 1..K` in analyzer order, and that index
-   is the index into the raw record's `gaps` and `results`; a dropped gap's analyzer
-   position is in the record's `dropped` list.
-
-The resolver migrated off direct-Google grounding on 2026-06-25, which is why
-`GOOGLE_API_KEY` is no longer required for gap-fill, and its model went sol → terra on
-2026-07-20: terra was preferred-or-within-noise in all three 2026-07 blind role audits
-at ~40-50% lower cost, which matters here because these searches are the single biggest
-research line item at ~44% of spend. The whole pass never raises
-(it returns `""` on any error) and appends its results under
-`## Targeted Gap-Fill (second pass)`.
-
-### v1 triage: the grade filter (`research/targeted.py` `triage_gaps`)
-
-The lean-out of gap-fill v1 shipped 2026-09-09 on an operator ruling: lean by GRADE, in code, never
-by position, with no second LLM pass and the cap left at 4. The 2026-09-09 cost pass found that
-about a third of v1's resolver calls, roughly $0.21 of its $0.71 a question, bought nothing on the
-archive: future-dated asks were 18% of gaps and a third of gap-one slots, 47% of the forced
-current-reading gaps came back with a reading the first pass already carried with its date, and one
-question in three carried a paraphrase pair, usually gap 2 restating gap 1. A positional cap of 2
-would have saved more ($0.30) but dropped the useful gap on 4 of 6 traced questions, because the
-analyzer's ranking is unreliable (`scratch/cost_pass_2026-09-09/v1_gap_redundancy/REDUNDANCY.md`,
-`scratch/cost_pass_2026-09-09/v1_vs_v2/TRACES_SYNTHESIS.md`).
-
-The analyzer grades every gap on three fields, and `triage_gaps` applies them in this order, one
-reason per gap so the marker's counts partition the list:
-
-1. **Grades.** `answerable_now` false (the gap can only be answered by an observation not yet
-   made or a result not yet published; the prompt carries no run date, so the grade is defined
-   by whether the observation exists, not by a date) drops the gap as `not_answerable`;
-   `already_in_first_pass` true (the first pass already states the value or fact with its date)
-   drops it as `in_first_pass`. These are the two discipline rules the ANSWERABLE NOW block
-   already stated, made checkable.
-2. **Dedupe.** `same_need_as` is the 1-based position of an earlier gap in the same list that the
-   same fact from the same source would answer, else null. It is followed to the NEED it names, the
-   root of its pointer chain, not to the literal gap: a restatement of a need that a kept gap is
-   searching, or that the first pass already answers, is dropped as `same_need`; a restatement of
-   a need nobody covers, because its earlier phrasing was future-dated or ungraded, becomes the
-   need's carrier and is kept, and every later restatement of that need, whether it points at the
-   carrier or at the original phrasing, is dropped. So gap 3 restating gap 2 restating gap 1
-   collapses onto gap 1; a future-dated gap 1 with two present-tense rewordings as gaps 2 and 3
-   keeps gap 2 only; a first-pass-answered gap 1 and its rewording as gap 2 keeps neither, whatever
-   gap 2's own `already_in_first_pass` says.
-3. **Schema drift fails shut.** Only the two booleans are required. A gap missing either of them, or
-   carrying a string where a boolean belongs, or pointing at itself, forward, at zero or with a
-   non-integer, or sitting in an empty slot, is dropped as `schema`, never read as passing: a grade
-   that defaulted to passing would spend exactly the money the grade exists to save. An ABSENT
-   `same_need_as` key still reads as null for compatibility with archived outputs. New analyzer
-   calls enforce all six fields with strict JSON Schema and `provider.require_parameters=true`;
-   providers must support the schema rather than silently dropping it. A `same_need_as` the analyzer
-   did type is still validated. An
-   analyzer that ignores the schema wholesale shows up as `dropped_schema=listed` on every question,
-   and the marker line is emitted at WARNING in exactly that case (the same level as
-   `GAP_FILL_ANALYZER_FAILED`, because v1 has gone dark while the analyzer still bills), while a
-   question whose gaps all fail on legitimate grades stays at INFO, because that is the filter
-   working. Any schema drop reports a v1 failure, including partial schema drift. The forecast
-   proceeds using successful research, then the run exits 1 through its degradation accounting.
-   A valid empty list or gaps dropped solely on legitimate grades do not count as failures.
-4. **The cap last.** `GAP_FILL_MAX_GAPS` applies to the survivors, so a dropped gap never displaces
-   a kept one; a survivor past the cap is dropped as `over_cap`. The analyzer is still asked for at
-   most that many, so this binds only when it over-lists.
-
-Three records make the filter measurable after the GitHub Actions logs expire. The
-`GAP_FILL_V1_TRIAGE` marker (`docs/telemetry_markers.md`) carries `listed`, `kept` and a count per
-reason, and is emitted for every question whose analyzer answered, so `listed=0` means the analyzer
-answered and produced no parsable gaps (an unparseable reply lands there too, traced only by the
-`GapFill: could not parse analyzer JSON` warning in the run log) and a dead analyzer stays
-`GAP_FILL_ANALYZER_FAILED` alone. One INFO line per dropped gap
-(`GapFill: dropped gap #<position> reason=<reason> same_need_as=<pointer>: <text>`) makes a run log
-readable by eye. And the raw research record (`provider="gap_fill"`) carries the dropped gaps under
-`dropped`, each with its analyzer `position` and `reason`, beside the kept `gaps` and their
-`results`; that list is the precision check on the analyzer's grading (are the dropped gaps really
-junk?) for the next redundancy audit. Since 2026-09-09 that record is written whenever the analyzer
-answered, including the zero-gap and all-dropped cases (where `gaps` is empty), so a presence or
-provider-mix count off the raw archive must filter on a non-empty `gaps`, with 2026-09-09 as the
-era boundary; before it, a question with no searched gap wrote no record. The saving itself is
-confirmed only by a paid run, which is the operator's call.
-
-### v1 implementation notes (`research/targeted.py`)
-
-The prose below was carried as comment blocks inside `metaculus_bot/research/targeted.py` until
-2026-09-09, when the AST smell scanner's comment rules were applied to that module. Each block left
-one line of why in the code plus a pointer to this section, and the entries here are in file order,
-each naming the function it came from. No executable code changed in that pass.
-
-**`_GAP_FILL_SOFT_FAIL_EXCEPTIONS` (module level).** The tuple is `(Exception,)`, and the breadth is
-deliberate. It names the exceptions that trigger a soft-fail, meaning a `""` return, out of
-`run_gap_fill_pass`. Failures return the surviving research and notify `on_error` once per pass,
-so publishing can finish before the run exits 1. Listing specific exception classes was tractable while both stages
-ran on google-genai. After the 2026-05-20 migration of the analyzer to OpenRouter and litellm it is
-not, because the analyzer can now raise `litellm.APIError`, `openai.AuthenticationError`,
-`anthropic.RateLimitError` and more. Catching `Exception` is what matches the stated policy, and it
-keeps the catch in one place. `CancelledError` still propagates, because it inherits from
-`BaseException` rather than from `Exception`.
-
-**`extract_disagreement_crux`: the retry around the analyzer call.** The call goes through
-`invoke_with_broad_retry`, a broad retry gated at 30 seconds, because `DISAGREEMENT_ANALYZER_LLM` is
-configured `allowed_tries=1` in `llm_configs.py`. The retry recovers a fast blip or an empty response
-while obeying the universal "no retry after 30 s" deadline rule. Its `wall_timeout` mirrors the
-`CRUX_SOFT_DEADLINE` `asyncio.wait_for` that the `forecaster.py` call site (around line 697) already
-applies.
-
-**`run_targeted_search`: the wall-clock backstop, and the crux preview in the log line.** The
-backstop is now owned by `invoke_with_transient_retry`, and it shares `NATIVE_SEARCH_WALL_TIMEOUT`
-with the `native_search` research provider because both call the same LLM configuration through
-`build_native_search_llm`. The 2026-05-20 OpenRouter whitespace-drip incident defeated litellm's
-per-HTTP-request timeout, so the wall timeout is the hard cap regardless of what upstream does. The
-transient-retry wrapper additionally recovers from instant aiohttp blips (litellm issue #14895) on
-this `allowed_tries=1` LLM, and its elapsed gate means it never retries a slow stall. The INFO line
-above the call previews the crux with `crux[:100]`, which truncates a string for display and reduces
-no data; that slice carries a `HARNESS-SCAN-EXEMPT-subsampling` pragma for the scanner, held on the
-flagged line by a `# fmt: skip` (see the note at the end of this section).
-
-**`_parse_gap_list`: choosing an extractor, and the raw preview in the warning.** Fenced blocks are
-preferred, through the canonical extractor in `structured_output_schema`, and the fallback is a
-string-literal-aware balanced-brace scan for unfenced payloads with trailing commentary. Both helpers
-live in one module so the brace scanner is fixed in one place. Invalid JSON, an empty response, or a
-missing/non-list `gaps` field raises `ValueError`; only an explicit empty list means no gaps. The parse-failure warning previews the
-analyzer response with `raw[:200]`, another display truncation carrying the same pragma and the same
-`# fmt: skip`.
-
-**`_run_analyzer`: `temperature=None`.** Passing `None` defers reasoning models to the provider
-defaults. It is redundant on forecasting-tools 0.2.92, where the `GeneralLlm` constructor default is
-already `None`, and no `top_p` is set.
-
-**`_run_analyzer`: passing the multiple-choice ballot.** `options` is the multiple-choice ballot and
-is `None` on every other question type. A "no coverage of candidate X" gap is only findable when the
-analyzer knows the candidates (receipt q44952).
-
-**`_run_analyzer`: the wall-clock backstop.** Also owned by `invoke_with_transient_retry`, and given
-slight headroom over the litellm per-request timeout, 135 seconds against 120, so the cleaner
-per-request error fires first when it can. That mirrors `NATIVE_SEARCH_WALL_TIMEOUT` against
-`NATIVE_SEARCH_TIMEOUT`. The wrapper recovers from instant aiohttp blips (litellm issue #14895) on
-this `allowed_tries=1` LLM without retrying a slow stall, which the elapsed gate prevents.
-
-**`_resolve_single_gap`: the wall-clock backstop.** The same `NATIVE_SEARCH_WALL_TIMEOUT` wall, shared
-with the `native_search` provider and the targeted search because all three build the same
-`build_native_search_llm` configuration. The wall timeout is the hard cap regardless of upstream
-whitespace-drip behavior (the 2026-05-20 incident), and the transient-retry wrapper again recovers
-instant aiohttp blips (litellm issue #14895) on an `allowed_tries=1` LLM without retrying a slow stall
-(elapsed gate).
-
-**`run_gap_fill_pass`: the `GAP_FILL_ANALYZER_FAILED` marker.** The warning is a greppable marker
-rather than plain prose because the analyzer gates the entire pass: its death silently zeroes one of
-the largest research spend lines and looks identical to a question that legitimately had no gaps.
-Gap-fill is not one of the orchestrator's `_run_one` providers, so it has no `ProviderResult` and no
-`lost=` token to render, and a `record_provider_detail` entry under a `gap_fill` key would never be
-drained, which was verified, and would just accumulate in the registry. The run-log marker is the
-seam that exists for it, and its spec lives in `scripts/telemetry/markers.py`.
-
-**`run_gap_fill_pass`: the `await asyncio.sleep(0)` on the analyzer-failed path.** A soft-fail there
-is already an async no-op, so the sleep gives the scheduler a checkpoint and satisfies flake8-async's
-ASYNC910 on every path. The no-gaps and all-dropped paths need none: they fall through the
-`asyncio.gather` over an empty task list.
-
-**`run_gap_fill_pass`: `return_exceptions=True` on the gather.** It captures per-gap failures so one
-SDK error cannot take the whole addendum down.
-
-**`run_gap_fill_pass`: the raw-research record.** It stores the raw per-gap search results alongside
-the gaps the resolver searched (`gaps`, aligned with `results` and with the addendum's `Gap N` index)
-and, since 2026-09-09, the gaps triage dropped (`dropped`, each with its analyzer position and reason);
-it is written whenever the analyzer answered, empty `gaps` included (see "v1 triage" for the
-presence-count consequence), and exceptions serialize to their `str` through the logger's encoder.
-
-**The two `# fmt: skip` directives.** Both log lines carry `# fmt: skip` ahead of the
-`HARNESS-SCAN-EXEMPT-subsampling` pragma, and the directive is load-bearing rather than cosmetic. The
-scanner honors a pragma only on the lines the flagged expression itself spans, and without the
-directive Ruff would split the `logger` call across lines and move the trailing comment onto the
-closing parenthesis, at which point the finding returns and the tag reads as stale. Do not drop
-either directive without moving the pragma onto the line that holds the slice.
-
-### v2: agentic gap-fill (`research/agentic_gap_fill.py` `run_gap_fill_v2`)
-
-A bounded agentic tool loop, living in `metaculus_bot/research/agentic/` behind the
-seam `research/agentic_gap_fill.py` `run_gap_fill_v2`, run by a driver LLM
-(`GAP_FILL_V2_DRIVER_MODEL` at
-`GAP_FILL_V2_DRIVER_EFFORT`, both picked by the 2026-07-17 blind driver eval:
-`scratch/driver_replay_2026-07-17/blind_judge_report.md`), gated by
-`GAP_FILL_V2_ENABLED`. It has been on in every bot workflow since 2026-07-21T17:07Z
-(`b4e9df0`), with v1 left on alongside for an overlap window.
-
-The driver is briefed with the forecaster prompt template, privately
-dry-runs a forecast to find fill/verify targets, then iterates over
-four tools (`research/agentic/tools.py`): `search_news` (AskNews, through the same
-rate gate as the primary provider), `search_web` (Exa direct), `fetch` (an
-auto-escalating ladder: plain → local PDF extraction → headless Chromium →
-`read_document`), and `read_document` (acquisition-first: the free rungs, then
-`GAP_FILL_V2_READER_MODEL` via Gemini url_context). Two of those rungs are transports shared
-with the Tier-1 resolution-source ladder rather than copies of it: the Chromium render
-(`research/rendered_fetch.py`, called by the shared `fetch_ladder.rungs._rendered_rung`) and the
-url_context read
-(`research/url_context_reader.py`, with the `Google-Extended` pre-check in
-`research/robots_policy.py`, moved out of `research/agentic/` when the second caller arrived).
-It runs under a wall deadline
-(`GAP_FILL_V2_WALL_DEADLINE`) and a tool-call budget
-(`GAP_FILL_V2_MAX_TOOL_CALLS`), producing anytime output, and soft-fails to `""` at
-every boundary. It appends a detached
-citation-only findings artifact under `## Agentic Research Findings`, leading with a
-`### ⚠ Corrections to the briefing` priority block; a ghost forecast is logged for
-telemetry only (the `GHOST_FORECAST` marker) and never published. Like the other
-leakage-sensitive providers,
-it is benchmarking-guarded off (`is_benchmarking=True` returns `""`). See
-`docs/agentic_gap_fill.md` for the full
-tool loop, escalation ladder, telemetry, and design rationale.
+Gap-fill v1 was removed under backlog decision-43. The current loop runs Opus 5.5
+at medium effort, with a bounded tool budget and wall deadline. Its tools include
+Python execution (`run_python`) so it can compute from retrieved data. The loop
+adds a findings section to the research bundle and returns the conversation for
+Opus to continue into its forecast. Astra and Sol receive the bundle plus the
+peer transcript. See `docs/agentic_gap_fill.md` for loop and tool details.
 
 ## Diagnostics and persistence
 
@@ -2323,14 +2088,13 @@ All six bot workflows
 | `PREDICTION_MARKETS_ENABLED` | prediction-market snapshot |
 | `RESOLUTION_SOURCE_ENABLED` | resolution-source fetcher |
 | `TS_ANCHOR_ENABLED` | time-series anchor (text; chart off) |
-| `GAP_FILL_ENABLED` | v1 targeted gap-fill |
-| `GAP_FILL_V2_ENABLED` | v2 agentic gap-fill |
+| `GAP_FILL_V2_ENABLED` | agentic research loop |
 
 So in production the active research stack is: AskNews (primary, summarized) +
 OpenAI native search + Gemini grounded search + financial data (when classified
 financial) + prediction-market snapshot + Tier-1 resolution-source fetcher +
 time-series
-anchor + both gap-fill passes. Env flags, models, and timeouts live in
+anchor + agentic research loop. Env flags, models, and timeouts live in
 `metaculus_bot/constants.py`; provider models route through the shared
 donated-then-personal OpenRouter fallback (`fallback_openrouter.py`), except
 Gemini grounded search, which uses the personal Google key directly. The Mantic workflow
@@ -2339,7 +2103,7 @@ personal key (`docs/operations.md` "Mantic").
 
 All of that is subject to the question's close-derived time budget: a question on the
 fast path runs the primary plus the cheap hard-capped providers only, with the slow
-optional search providers dropped and BOTH gap-fill passes skipped. The resolution-source
+optional search providers dropped and the agentic research loop skipped. The resolution-source
 fetcher stays in but learns about the fast path too (`resolution_source_provider(...,
 fast_path=)`), and its two EXPENSIVE escalation rungs, the Chromium render and the paid
 `url_context` read, decline on it before any side effect, each recording a `fast_path` skip

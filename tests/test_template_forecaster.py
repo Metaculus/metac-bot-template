@@ -142,7 +142,7 @@ async def test_research_and_make_predictions_with_forecasters(mock_binary_questi
     bot._get_notepad = AsyncMock(
         return_value=MagicMock(total_research_reports_attempted=0, total_predictions_attempted=0)
     )
-    bot.run_research = AsyncMock(return_value="mock research")
+    bot.run_research_with_loop = AsyncMock(return_value=("mock research", None))
     bot._make_prediction = AsyncMock(return_value=ReasonedPrediction(prediction_value=0.5, reasoning="test"))
     bot._gather_results_and_exceptions = AsyncMock(
         return_value=(
@@ -169,7 +169,7 @@ async def test_research_and_make_predictions_with_forecasters(mock_binary_questi
     bot._get_notepad.assert_called_once_with(mock_binary_question)
     # The question travels positionally; the per-question time budget rides alongside
     # it as a keyword so the research phase can bound itself (time_budget.py).
-    (research_args, research_kwargs) = bot.run_research.call_args
+    (research_args, research_kwargs) = bot.run_research_with_loop.call_args
     assert research_args == (mock_binary_question,)
     assert research_kwargs["time_budget"].total_s == PER_QUESTION_WALL_CLOCK_DEADLINE
     # Forecasters receive run_research output verbatim — there is no whole-corpus
@@ -205,7 +205,7 @@ async def test_diagnostics_seam_forecasters_clean_comment_carries_block(mock_gen
     bot._get_notepad = AsyncMock(
         return_value=MagicMock(total_research_reports_attempted=0, total_predictions_attempted=0)
     )
-    bot.run_research = AsyncMock(return_value="clean research")
+    bot.run_research_with_loop = AsyncMock(return_value=("clean research", None))
     bot._research.pop_provider_diagnostics = MagicMock(return_value=diagnostics_block)
     bot._forecaster_with_soft_deadline = AsyncMock(
         return_value=ReasonedPrediction(prediction_value=0.5, reasoning="test")
@@ -509,7 +509,7 @@ async def test_min_forecasters_guard_raises_runtime_error_when_exception_group_n
     bot._get_notepad = AsyncMock(
         return_value=MagicMock(total_research_reports_attempted=0, total_predictions_attempted=0)
     )
-    bot.run_research = AsyncMock(return_value="mock research")
+    bot.run_research_with_loop = AsyncMock(return_value=("mock research", None))
     # Both forecaster tasks succeed; threshold is 3, so we get "Only 2/2" and the
     # min-forecasters guard fires.
     bot._forecaster_with_soft_deadline = AsyncMock(
@@ -540,7 +540,7 @@ async def test_min_forecasters_guard_reraises_exception_group_when_present(mock_
     bot._get_notepad = AsyncMock(
         return_value=MagicMock(total_research_reports_attempted=0, total_predictions_attempted=0)
     )
-    bot.run_research = AsyncMock(return_value="mock research")
+    bot.run_research_with_loop = AsyncMock(return_value=("mock research", None))
     # First forecaster succeeds; second raises. Below the 3/2 threshold, the
     # exception group is wrapped and re-raised.
     call_count = {"n": 0}
@@ -591,7 +591,7 @@ async def test_exception_dropped_forecaster_counts_as_degradation(mock_binary_qu
     bot._get_notepad = AsyncMock(
         return_value=MagicMock(total_research_reports_attempted=0, total_predictions_attempted=0)
     )
-    bot.run_research = AsyncMock(return_value="mock research")
+    bot.run_research_with_loop = AsyncMock(return_value=("mock research", None))
 
     # One forecaster succeeds; the other raises AssertionError mid-prediction
     # (mirrors the real message.content=None -> AssertionError failure).
@@ -603,7 +603,7 @@ async def test_exception_dropped_forecaster_counts_as_degradation(mock_binary_qu
             return ReasonedPrediction(prediction_value=0.5, reasoning="ok")
         raise AssertionError("message.content was None")
 
-    bot._forecaster_with_soft_deadline = cast(Any, one_raises)
+    bot._make_prediction = cast(Any, one_raises)
 
     assert bot._forecasters_dropped_count == 0
     assert bot.alertable_count == 0
@@ -646,7 +646,7 @@ async def test_degraded_publish_states_its_survivor_count_in_the_log(mock_binary
     bot._get_notepad = AsyncMock(
         return_value=MagicMock(total_research_reports_attempted=0, total_predictions_attempted=0)
     )
-    bot.run_research = AsyncMock(return_value="mock research")
+    bot.run_research_with_loop = AsyncMock(return_value=("mock research", None))
 
     call_count = {"n": 0}
 
@@ -658,7 +658,7 @@ async def test_degraded_publish_states_its_survivor_count_in_the_log(mock_binary
             return ReasonedPrediction(prediction_value=0.5, reasoning="Model: openrouter/openai/gpt-5.6-sol\n\nok")
         raise AssertionError("message.content was None")
 
-    bot._forecaster_with_soft_deadline = cast(Any, one_raises)
+    bot._make_prediction = cast(Any, one_raises)
 
     with caplog.at_level("INFO"):
         result = await bot._research_and_make_predictions(mock_binary_question)
@@ -695,7 +695,7 @@ async def test_soft_deadline_timeout_counted_once_through_gather(
     bot._get_notepad = AsyncMock(
         return_value=MagicMock(total_research_reports_attempted=0, total_predictions_attempted=0)
     )
-    bot.run_research = AsyncMock(return_value="mock research")
+    bot.run_research_with_loop = AsyncMock(return_value=("mock research", None))
 
     # Drive the REAL soft-deadline wrapper (don't patch it) so its timeout path
     # runs; patch the inner _make_prediction: one fast, one past the deadline.

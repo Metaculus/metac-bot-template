@@ -62,11 +62,11 @@ def _install_cli_harness(
 
     if not full_research:
 
-        async def stub_research(self: Any, question: Any, time_budget: Any = None, *, result_sink: Any = None) -> str:
+        async def stub_research(self: Any, question: Any, time_budget: Any = None) -> tuple[str, None]:
             del self, question, time_budget
-            return "## Research Summary\n\nOffline end-to-end fixture research.\n"
+            return "## Research Summary\n\nOffline end-to-end fixture research.\n", None
 
-        monkeypatch.setattr(offline.TemplateForecaster, "run_research", stub_research)
+        monkeypatch.setattr(offline.TemplateForecaster, "run_research_with_loop", stub_research)
     else:
         offline._install_provider_stubs(monkeypatch)
 

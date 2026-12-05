@@ -14,8 +14,11 @@ with app.setup:
     from metaculus_bot.performance_analysis import model_ability_checks as checks
     from metaculus_bot.performance_analysis import model_ability_plots as plots
 
-    INDEX_DIR = mo.notebook_dir().parent / "backtests" / "trace_index"
-    FIT_ROOT = mo.notebook_dir().parent / "scratch" / "model_ability" / "fits"
+    notebook_directory = mo.notebook_dir()
+    if notebook_directory is None:
+        raise ValueError("the model-ability notebook must run from a saved file")
+    INDEX_DIR = notebook_directory.parent / "backtests" / "trace_index"
+    FIT_ROOT = notebook_directory.parent / "scratch" / "model_ability" / "fits"
     CURRENT_MEMBERS = ("gpt-6.1-sol", "claude-opus-5.5", "gemini-4-argon", "gemini-3.1-pro-preview")
     RECENT_MEMBERS = (*CURRENT_MEMBERS, "gpt-5.6-sol", "claude-opus-4.8", "gpt-5.5")
     RAW_COMPARISON_MIN_SHARED = 60
@@ -66,7 +69,8 @@ def _():
     ## Methods
 
     - **Score.** The Metaculus baseline log score of a member's own forecast, scored as if it had been published
-      alone (`own_score`). It is absolute, not peer-relative, so the field's strength over time does not enter it.
+      alone (`own_score`) and converted to spot-peer point units. The score is absolute, so the field's strength over
+      time does not enter it.
       Binary scores are recomputed with the 2% and 98% clamp in every era, since comments before May 2026 carry a
       1% clamp.
     - **Ability.** From the model `score = question offset + ability + noise`. The question offset absorbs how

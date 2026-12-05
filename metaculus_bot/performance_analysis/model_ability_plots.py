@@ -133,7 +133,7 @@ def ability_forest(
         ax.axhspan(position - 0.45, position + 0.45, color=HIGHLIGHT_BAND, zorder=0)
     for tick, bold in zip(ax.get_yticklabels(), highlighted, strict=True):
         tick.set_fontweight("bold" if bold else "normal")
-    ax.set_xlabel("Ability: expected own-score points per question, relative to the mean fitted model")
+    ax.set_xlabel("Ability: spot-peer points per question, relative to the mean fitted model")
     fig.suptitle(title, x=0.01, ha="left", fontweight="bold", fontsize=13)
     _horizontal_grid(ax)
     _vendor_legend(ax, [v for v in VENDOR_COLORS if v in set(ordered["vendor"])])
@@ -155,7 +155,7 @@ def difference_forest(pairs: pd.DataFrame, *, title: str, label_column: str = "l
     right = ax.get_xlim()[1]
     for position, probability in zip(positions, pairs["prob_a_better"], strict=True):
         ax.text(right, position, f" P={probability:.2f}", va="center", fontsize=9, color=MUTED_INK)
-    ax.set_xlabel("Difference in expected own-score points per question (first minus second)")
+    ax.set_xlabel("Difference in spot-peer points per question (first minus second)")
     fig.suptitle(title, x=0.01, ha="left", fontweight="bold", fontsize=13)
     _horizontal_grid(ax)
     fig.tight_layout(rect=(0, 0.04, 0.95, 1))
@@ -382,7 +382,7 @@ def ability_by_release(table: pd.DataFrame, trend: pd.DataFrame, *, title: str) 
     ax.axhline(0, color=MUTED_INK, lw=0.8, ls="--")
     ax.xaxis.set_major_formatter(mdates.DateFormatter("%b %Y"))
     ax.set_xlabel("Release date")
-    ax.set_ylabel("Ability (points per question, vs the fitted models' mean)")
+    ax.set_ylabel("Ability (spot-peer points per question, vs the fitted models' mean)")
     ax.set_title(title)
     _vendor_legend(ax, [vendor for vendor in VENDOR_COLORS if vendor in set(table["vendor"])], below=-0.1)
     fig.tight_layout(rect=(0, 0.05, 1, 1))
@@ -413,7 +413,7 @@ def type_ability_grid(table: pd.DataFrame, *, title: str, type_names: Mapping[st
         _horizontal_grid(ax)
     first = np.atleast_1d(axes)[0]
     first.set_yticks(list(positions.values()), list(positions.keys()))
-    fig.supxlabel("Ability within the question type (points per question)", fontsize=10)
+    fig.supxlabel("Ability within the question type (spot-peer points per question)", fontsize=10)
     fig.suptitle(title, x=0.01, ha="left", fontweight="bold", fontsize=13)
     fig.tight_layout(rect=(0, 0.05, 1, 1))
     _caption(fig, INTERVAL_NOTE)
@@ -453,7 +453,7 @@ def ability_robustness_summary(abilities: pd.DataFrame, type_spreads: pd.DataFra
         ability_ax.scatter(rows["ability"], y, color=color, marker="o", s=18, zorder=3, label=variant)
     ability_ax.axvline(0, color=MUTED_INK, lw=0.8, ls="--")
     ability_ax.set_yticks(model_positions, models)
-    ability_ax.set_xlabel("Ability (points per question)")
+    ability_ax.set_xlabel("Ability (spot-peer points per question)")
     ability_ax.set_title("Current members", loc="left")
     _horizontal_grid(ability_ax)
     spread_rows = type_spreads.set_index("variant").loc[variants]

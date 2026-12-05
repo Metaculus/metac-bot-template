@@ -24,6 +24,7 @@ from metaculus_bot.backtest.model_call import first_messages
 from metaculus_bot.backtest.models import BacktestModel
 from metaculus_bot.backtest.prompting import render_prompt
 from metaculus_bot.backtest.report import write_report
+from metaculus_bot.constants import BACKTEST_REPORT_PROMPT_TRIM_SEED
 
 TEMPLATE_START = "Reproduce the following analysis template in your answer:"
 OUTPUT_FORMAT_START = "── STRUCTURED FORECAST"
@@ -206,4 +207,5 @@ PROMPT_TRIM = Experiment(
         (INCIDENT_RULES_ARM.name, "trimmed_prompt"),
     ),
     write_report,
+    report_seed=BACKTEST_REPORT_PROMPT_TRIM_SEED,
 )

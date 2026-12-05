@@ -561,8 +561,8 @@ def _research_tab(forecast: pd.Series, texts: dict[str, object]) -> None:
 
 def _gap_fill_tab(forecast: pd.Series, texts: dict[str, object], telemetry: pd.DataFrame) -> None:
     st.caption(
-        "The ghost forecast is the gap-fill v2 driver's own private forecast from its findings; "
-        "it is logged for evaluation and never published."
+        "The concluding ghost is the gap-fill driver's private forecast from its findings. "
+        "It was retired at the agent-forecaster merge, so it appears only for older questions."
     )
     if pd.notna(forecast["ghost_log_score"]):
         st.markdown(

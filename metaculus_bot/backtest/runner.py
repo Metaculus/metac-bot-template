@@ -17,7 +17,7 @@ from typing import Any
 import openai
 
 import metaculus_bot.backtest.estimate as estimate
-from metaculus_bot.backtest.batch_call import BatchCoordinator, BatchError, recoverable_ids
+from metaculus_bot.backtest.batch_call import BatchCoordinator, BatchError, outstanding_batches, recoverable_ids
 from metaculus_bot.backtest.experiment import Arm, ArmRequest, ArmSkip, Experiment
 from metaculus_bot.backtest.manifest import QuestionContext, build_contexts, load_manifest, render_in_question_clock
 from metaculus_bot.backtest.model_call import (
@@ -319,16 +319,18 @@ class _ExperimentRunner:
         )
 
     def outstanding_prompts(self) -> dict[CallKey, str]:
-        if not self.options.batch_api:
-            return {}
         journal = self.run_dir / "batches.jsonl"
-        recoverable = recoverable_ids(journal)
-        return {
-            CallKey(**item["key"]): item["prompt_sha256"]
-            for record in _read_records(journal)
-            for item in record.get("calls", [])
-            if item["custom_id"] in recoverable
-        }
+        recoverable = outstanding_batches(journal)
+        outstanding = {}
+        for record in _read_records(journal):
+            for item in record.get("calls", []):
+                if item["custom_id"] in recoverable:
+                    key = CallKey(**item["key"])
+                    if not self.options.batch_api and key.model in self.models and key.arm in self.selected:
+                        batch_id = recoverable[item["custom_id"]]
+                        raise BatchError(f"batch {batch_id} has uncollected results; resume with --batch-api")
+                    outstanding[key] = item["prompt_sha256"]
+        return outstanding
 
     def validate_arm_prompts(self, arm: Arm, outstanding: Mapping[CallKey, str]) -> None:
         pending = {

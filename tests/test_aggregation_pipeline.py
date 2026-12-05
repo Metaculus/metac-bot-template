@@ -1099,19 +1099,6 @@ class TestConditionalStackingPoolsCdfQuestionsByMean:
         combined = pipeline._base_combine_fallback([0.2, 0.3, 0.9], _make_binary_question())
         assert combined == pytest.approx(0.467)
 
-    @pytest.mark.parametrize(
-        ("question", "expected"),
-        [
-            pytest.param(make_real_numeric_question(), AggregationStrategy.MEAN, id="numeric"),
-            pytest.param(load_preseason_date_question(), AggregationStrategy.MEAN, id="date"),
-            pytest.param(_MANTIC_DATE_651, AggregationStrategy.MEAN, id="mantic-per-bin-date"),
-            pytest.param(_make_binary_question(), AggregationStrategy.MEAN, id="binary"),
-            pytest.param(_make_mc_question(), AggregationStrategy.MEAN, id="multiple-choice"),
-        ],
-    )
-    def test_the_rule_by_question_type(self, question, expected) -> None:
-        assert AggregationPipeline._conditional_stacking_base_strategy(question) is expected
-
     def test_a_lone_dissenter_keeps_a_third_of_its_mass_where_only_it_expected_the_outcome(self) -> None:
         """Two members agree on a narrow centre and one puts a wide upper tail where the question
         resolves. The median publishes almost nothing there; the mean keeps about a third of the
@@ -1268,7 +1255,7 @@ class TestNumericCombineMethodRecording:
             )
 
         assert isinstance(combined, NumericDistribution)
-        assert pipeline.outcomes == {question.id_of_question: "fallback_base_mean"}, "the historical spelling stays"
+        assert pipeline.outcomes == {question.id_of_question: "fallback_base_mean"}
         assert pipeline.numeric_combine_methods == {question.id_of_question: "mean"}
 
     def test_binary_and_mc_questions_never_write_the_record(self) -> None:

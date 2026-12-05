@@ -303,7 +303,7 @@ def _install_llm_router(monkeypatch: pytest.MonkeyPatch) -> None:
                 mock_response="driving the agentic loop",
                 mock_tool_calls=mock_tool_calls,
             )
-        # The ghost phase calls with tools=None, and _summarize_ghost parses a plain block.
+        # The model returns a structured forecast block.
         return await real_acompletion(**kwargs, mock_response=_CANNED_BINARY)
 
     monkeypatch.setattr(ft_general_llm, "acompletion", general_llm_router)

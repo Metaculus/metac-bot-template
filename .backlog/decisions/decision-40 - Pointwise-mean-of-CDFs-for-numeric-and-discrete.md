@@ -30,6 +30,7 @@ Student-t paired fit (questions nested in tournaments), strict sampler gate pass
 - Numeric family, artifact class, triple era (n=68): mean change +3.3 per question; posterior +1.4 [-2.4, +5.3],
   P(better) 0.81. Worst-decile mean score -88.8 to -61.0; minimum -220.0 to -104.5. By where the outcome fell under the
   median: outside the range +102.5 summed (17), upper tail +150.1 (5), lower tail +10.6 (3), centre -37.7 (43).
+
 - The same cut without Lake Mead (n=67): +1.5 per question; worst-decile mean -61.1 to -49.5; minimum -106.8 to
   -104.5. Upper-tail gains drop from +150.1 to +23.7 summed; the out-of-range and centre rows are unchanged.
 - Tail floor caveat: the replay pins open tails at the 1% grid floor, but production has lifted Metaculus open tails to
@@ -46,6 +47,12 @@ Student-t paired fit (questions nested in tournaments), strict sampler gate pass
 - Binary, artifact, triple era (n=74): -0.06 per question; posterior +0.6 [-2.4, +3.9], P 0.68. Multiple choice,
   artifact, triple era (n=40): +0.56; posterior -0.3 [-3.9, +3.3], P 0.40. Both ties, so both stay on the median.
 - The current four-member roster (sub-era fall_four_member) has no resolved numeric question in the replay yet: no read.
+
+2026-12-04 event-scale prior sensitivity on this same cut: a half-normal scale of 2.5 gave posterior mean +1.37,
+90% interval [-1.06, +3.90], and P(better) 0.836; scale 5 gave +1.39, [-1.62, +4.54], and 0.801. Both fits passed
+the strict sampler gate with no divergences, maximum R-hat 1.0014, and minimum bulk and tail ESS above 8,100.
+The previous scale of 5 is retained because the narrower scale had no independent rationale. Offline receipt:
+`scratch/model_ability/event_prior_comparison.json`.
 
 ## Consequences
 

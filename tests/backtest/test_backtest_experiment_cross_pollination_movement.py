@@ -11,7 +11,6 @@ from metaculus_bot.backtest.experiments.cross_pollination_movement import (
     contrast_by_first_spread,
     correction_counts,
     first_draw_noise,
-    forecast_distance,
     likelihood_ratio,
     median_movement,
     member_changes,
@@ -21,6 +20,7 @@ from metaculus_bot.backtest.experiments.cross_pollination_movement import (
 from metaculus_bot.backtest.experiments.cross_pollination_report import _contrast_tables, build_results, render_markdown
 from metaculus_bot.backtest.experiments.cross_pollination_rows import STAGE_FIRST, UPDATE_VARIANTS, CallRow
 from metaculus_bot.backtest.manifest import Manifest, build_manifest
+from metaculus_bot.backtest.metrics import forecast_distance
 from metaculus_bot.backtest.reply_scoring import STATUS_SCORED
 from tests.backtest.backtest_fakes import write_fake_round
 

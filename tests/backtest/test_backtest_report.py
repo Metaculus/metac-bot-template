@@ -7,19 +7,19 @@ import pytest
 
 from metaculus_bot.backtest.ensemble import score_forecast
 from metaculus_bot.backtest.manifest import load_manifest, manifest_resolution, rebuild_question
+from metaculus_bot.backtest.metrics import _question_result
 from metaculus_bot.backtest.model_call import EMPTY_REPLY_ERROR
 from metaculus_bot.backtest.reply_scoring import STATUS_API_ERROR, score_published
 from metaculus_bot.backtest.report import (
     ReportInputs,
     RunData,
     _ensemble_row,
-    _question_result,
     _selected_runs,
     build_results,
     first_rows,
-    render_markdown,
     run_analysis,
 )
+from metaculus_bot.backtest.report_render import render_markdown
 from metaculus_bot.backtest.run_dir import CallRow
 from metaculus_bot.scoring_common import baseline_to_peer_factor
 

@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from metaculus_bot.backtest.report import _bootstrap_ece, _reliability
+from metaculus_bot.backtest.metrics import _bootstrap_ece, _reliability
 
 
 class TestCalibrationBootstrap:

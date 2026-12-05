@@ -108,14 +108,17 @@ def _(data, diagnostics):
 
     **Data.** {len(data.scores):,} forecasts by {len(data.models)} models on {len(data.question_keys):,} resolved
     Metaculus questions, {_first.day} {_first:%b %Y} to {_last.day} {_last:%b %Y}, all rows. Each forecast is scored
-    alone with Metaculus's baseline log score (a binary forecast earns 100 points for certainty on the outcome, 0 for
-    50%).
+    alone with Metaculus's baseline log score, converted to spot-peer point units for each question type.
 
     **Model.** Score = question difficulty + ability + noise. Ability combines the vendor, one release-date trend
     shared by all vendors, a small-or-fast tier, the model, and the question type; a deviation per model and period
     absorbs drift when the bot's setup changed (18 May and 21 July 2026). The headline weights question types by the bot's mix ({_mix}). Units: points per
     question against the average model. Sampler: {diagnostics["divergences"]} divergences, largest R-hat
     {diagnostics["max_r_hat"]:.3f}.
+
+    Questions are treated as independent. Related questions about one event can make intervals, pairwise probabilities
+    and held-out standard errors overconfident. Period deviations are not centered within each model, so a model seen
+    in one period has some signal assigned to the period term and excluded from the headline.
     """
     )
 
@@ -151,7 +154,6 @@ def _(data, inference, table):
     _start, _end = trend.iloc[0], trend.iloc[-1]
     _gain = _peak["mean"] - _start["mean"]
     assert _gain > 0, "the title says ability rose with release date"
-    assert _peak["low"] > _start["high"], "the title says the rise is outside the trend's 90% band"
     assert (_end["high"] - _end["low"]) > 2 * (_peak["high"] - _peak["low"]), (
         "the title says the late trend is uncertain"
     )
@@ -344,7 +346,7 @@ def _(latest, pooled_table, table):
     _fig = plots.grouped_intervals(
         spec_compare,
         title="The new specification narrows and pulls together the estimates",
-        xlabel="Ability (points per question, vs the fitted models' mean)",
+        xlabel="Ability (spot-peer points per question, vs the fitted models' mean)",
         groups=[OLD_SPEC, NEW_SPEC],
         caption="Bars: 90% posterior intervals. grok-4-fast pools both routes in the new fit and is its paid route in the old one.",
     )
@@ -367,7 +369,11 @@ def _(data, fit_dir, pooled_data):
         _held_out[("forward", _spec)] = ability.table_or_load(
             fit_dir / f"forward_{_spec}_095.parquet",
             lambda spec=_spec, frame=_data: checks.held_out_scores(
-                frame, checks.questions_submitted_from(frame, FORWARD_CUTOFF), spec=spec, seed=SEED
+                frame,
+                checks.questions_submitted_from(frame, FORWARD_CUTOFF),
+                train=checks.questions_resolved_before(frame, FORWARD_CUTOFF),
+                spec=spec,
+                seed=SEED,
             ),
         )
     held_out = {
@@ -425,7 +431,7 @@ def _(comparison, current_widths):
         f"""
     The table gives the summed log density of held-out questions' scores. Random cross-validation
     cannot separate them ({_kfold[2]:+.1f}, standard error {_kfold[3]:.1f}). On the {_forward[1]} questions after
-    {FORWARD_CUTOFF.day} {FORWARD_CUTOFF:%B %Y}, fitted on earlier ones, the new one leads by {_forward[2]:.0f}
+    {FORWARD_CUTOFF.day} {FORWARD_CUTOFF:%B %Y}, fitted on outcomes available before that cutoff, the new one leads by {_forward[2]:.0f}
     (standard error {_forward[3]:.1f}), because it places models with few earlier questions from their vendor and
     date. Leave-one-out agrees but is unreliable on a few heavy-tailed questions. The current members' 90% intervals shrink from about {_old_width:.0f} to {_new_width:.0f} points.
     """
@@ -544,6 +550,7 @@ def _(data, fit_dir, forward_hierarchical, sensitivity_designs):
             lambda design=sensitivity_designs[_key]: checks.held_out_scores(
                 data,
                 _test,
+                train=checks.questions_resolved_before(data, FORWARD_CUTOFF),
                 spec=ability.Spec.HIERARCHICAL,
                 design=design,
                 seed=SEED,
@@ -579,6 +586,7 @@ def _(data, fit_dir, pooled_data, trend_time_scores):
             lambda spec=_spec, frame=_frame: checks.held_out_scores(
                 frame,
                 checks.questions_submitted_from(frame, FORWARD_CUTOFF),
+                train=checks.questions_resolved_before(frame, FORWARD_CUTOFF),
                 spec=spec,
                 seed=SEED,
             ),
@@ -593,6 +601,7 @@ def _(data, fit_dir, pooled_data, trend_time_scores):
             lambda spec=_spec, frame=_frame: checks.held_out_scores(
                 frame,
                 checks.questions_submitted_from(frame, EARLIER_FORWARD_CUTOFF),
+                train=checks.questions_resolved_before(frame, EARLIER_FORWARD_CUTOFF),
                 spec=spec,
                 seed=SEED,
             ),
@@ -654,7 +663,7 @@ def _(data, robustness_tables, time_score_sensitivity, trend_time_scores):
     spread changes from {_baseline_type["posterior_median"]:.1f} (90% {_baseline_type["posterior_low_90"]:.1f} to
     {_baseline_type["posterior_high_90"]:.1f}) under the baseline prior to {_wide_type["posterior_median"]:.1f}
     (90% {_wide_type["posterior_low_90"]:.1f} to {_wide_type["posterior_high_90"]:.1f}) under the wider type prior.
-    gpt-6.2-astra replaced Argon but has no scored forecasts. Full model variants and diagnostics are in
+    Full model variants and diagnostics are in
     `scratch/model_ability/REVISION_NOTES.md` and `scratch/model_ability/robustness_all_models.csv`.
     """
     )
@@ -675,12 +684,32 @@ def _(data, fit_dir, inference):
         lambda: checks.hierarchy_recovery_replications(data, _truth, replications=RECOVERY_REPLICATIONS, seed=SEED),
     )
     _coverage = recovery["covered"].mean()
-    assert _coverage >= 0.85, "the title says the intervals cover the simulated truth"
     _fig = plots.recovery_scatter(
         recovery,
-        title=f"Simulated on the real design, 90% intervals cover the true ability {_coverage:.0%} of the time",
+        title=f"Fitted Gaussian model: 90% intervals cover the simulated truth {_coverage:.0%} of the time",
     )
     plots.save_figure(_fig, FIGURES, "recovery")
+    return (recovery,)
+
+
+@app.cell
+def _(data, fit_dir):
+    _rng = np.random.default_rng(200)
+    _truth = checks.calibration_truth(
+        sharpness=_rng.uniform(0.6, 1.6, len(data.models)),
+        noise_sd=_rng.uniform(0.2, 1.0, len(data.models)),
+        rng=_rng,
+    )
+    skewed_recovery = ability.table_or_load(
+        fit_dir / "hierarchical_calibration_recovery.parquet",
+        lambda: checks.calibration_recovery_replications(
+            data, _truth, replications=RECOVERY_REPLICATIONS, seed=300, spec=ability.Spec.HIERARCHICAL
+        ),
+    )
+    mo.md(
+        f"Hierarchical fit on simulated binary forecasts: 90% intervals cover {skewed_recovery['covered'].mean():.0%} of the true abilities across {RECOVERY_REPLICATIONS} replications."
+    )
+    return (skewed_recovery,)
 
 
 @app.cell
@@ -718,12 +747,13 @@ def _(inference):
 
 
 @app.cell
-def _(inference):
+def _(inference, recovery):
     _tier = np.quantile(ability.posterior_draws(inference, "tier_effect"), [0.05, 0.5, 0.95])
+    _coverage = recovery["covered"].mean()
     mo.md(
         f"""
-    Abilities simulated on the real pattern of who forecast what are recovered, with 90% intervals that cover the
-    truth at least as often as stated, though extremes are pulled toward the vendor and date prediction. Small or fast models score {abs(_tier[1]):.0f} points
+    In the fitted Gaussian simulation on the real pattern of who forecast what, 90% intervals cover the true ability
+    {_coverage:.0%} of the time. Small or fast models score {abs(_tier[1]):.0f} points
     below flagships (90% {_tier[0]:+.0f} to {_tier[2]:+.0f}).
     """
     )

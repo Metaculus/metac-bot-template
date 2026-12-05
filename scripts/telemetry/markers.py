@@ -160,6 +160,8 @@ MARKER_SPECS: list[MarkerSpec] = [
             r"\s+conclude_gate_rejections=(?P<conclude_gate_rejections>\S+)"
             r"(?:\s+python_calls=(?P<python_calls>\S+)\s+cache_read_tokens=(?P<cache_read_tokens>\S+)"
             r"\s+cache_write_tokens=(?P<cache_write_tokens>\S+)\s+fallback_config=(?P<fallback_config>\S+))?"
+            r"(?:\s+conclusion_cache_read_tokens=(?P<conclusion_cache_read_tokens>\S+)"
+            r"\s+conclusion_cache_write_tokens=(?P<conclusion_cache_write_tokens>\S+))?"
             r"(?:\s+error=(?P<error>.*))?)?"
         ),
         qid_kind=QID_KIND_POST_ID,  # agentic_gap_fill.py emits question.page_url (post id)

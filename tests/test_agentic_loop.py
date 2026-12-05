@@ -10,11 +10,11 @@ from metaculus_bot.research.agentic.loop import (
     _actions_cite_fetch,
     _harvest_verification_tiers,
     _normalize_url,
-    _summarize_ghost,
+    _parse_dry_run_forecast,
     run_agentic_loop,
 )
 from metaculus_bot.research.agentic.types import EvidencePassage, ToolOutcome
-from metaculus_bot.structured_output_schema import NumericStructured
+from scripts.telemetry.markers import parse_log_text
 from tests.agentic_fakes import FakeLlm
 from tests.agentic_fakes import gap_accounting as _accounting
 from tests.agentic_fakes import loop_config as _config
@@ -196,6 +196,11 @@ async def test_completion_marker_records_python_and_cache_counts(caplog: pytest.
     assert [row.cache_read_tokens for row in result.telemetry.per_call_usage] == [11, 17, 23]
     assert [row.tool_calls for row in result.telemetry.per_call_usage] == [1, 1, 1]
     marker = next(record.getMessage() for record in caplog.records if "GAP_FILL_V2:" in record.getMessage())
+    records = parse_log_text(
+        marker, run_id="1", workflow="test", artifact="test", run_date="2026-01-01", log_file="test"
+    )
+    assert records["gap_fill_v2"][0]["conclusion_cache_read_tokens"] == 23
+    assert records["gap_fill_v2"][0]["conclusion_cache_write_tokens"] == 0
     assert "python_calls=1" in marker
     assert "cache_read_tokens=51" in marker
     assert "cache_write_tokens=32" in marker
@@ -763,20 +768,15 @@ class _ResearchUntilForcedDriver:
     loop's own budget signals are the only thing that can make it wrap up.
     """
 
-    def __init__(self, ghost_text: str = "") -> None:
+    def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
-        self._ghost_text = ghost_text
 
     async def __call__(
         self,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None,
-        *,
-        tool_choice: str | None = None,
     ) -> Any:
-        self.calls.append({"tools": tools, "tool_choice": tool_choice})
-        if tool_choice == "none":
-            return _response(content=self._ghost_text)
+        self.calls.append({"tools": tools})
         turn = len(self.calls)
         if turn == 1:
             return _response(tool_calls=[_plan_call()])
@@ -794,7 +794,7 @@ class TestStepCapForcesConclusion:
 
     Regression for the Q14333 smoke: the loop exhausted ``max_steps`` while the budget line still
     reported spare tool calls and wall time, so the driver never saw "must conclude", the transcript
-    ended on an unread tool result, and conclude (gap accounting) and the ghost phase never ran.
+    ended on an unread tool result before gap accounting.
     """
 
     @pytest.mark.parametrize("max_steps", [2, 3, 5, 20])
@@ -1108,10 +1108,8 @@ async def test_soft_fail_returns_empty_result_on_injected_loop_bug(monkeypatch: 
     assert result.findings_markdown == ""
 
 
-class TestSummarizeGhost:
-    """Branch coverage for _summarize_ghost (MC + numeric; binary is covered
-    by test_ghost_phase_runs_after_conclude_and_logs_marker above). Also asserts
-    the third tuple element — the full-fidelity forecast payload."""
+class TestParseDryRunForecast:
+    """Check the forecast payload produced for each question type."""
 
     def test_multiple_choice_formats_sorted_option_probs(self) -> None:
         raw = (
@@ -1120,10 +1118,8 @@ class TestSummarizeGhost:
             "\n```"
         )
 
-        qtype, summary, payload = _summarize_ghost(raw)
+        payload = _parse_dry_run_forecast(raw)
 
-        assert qtype == "multiple_choice"
-        assert summary == "Alpha=0.300, Mid=0.200, Zeta=0.500"
         assert payload == {"qtype": "multiple_choice", "option_probs": {"Zeta": 0.5, "Alpha": 0.3, "Mid": 0.2}}
 
     def test_numeric_reports_median(self) -> None:
@@ -1133,40 +1129,16 @@ class TestSummarizeGhost:
             "\n```"
         )
 
-        qtype, summary, payload = _summarize_ghost(raw)
+        payload = _parse_dry_run_forecast(raw)
 
-        assert qtype == "numeric"
-        assert summary == "median=20.5"
         assert payload == {
             "qtype": "numeric",
             "declared_percentiles": {0.1: 10.0, 0.5: 20.5, 0.9: 30.0},
             "median": 20.5,
         }
 
-    def test_numeric_missing_median_yields_empty_summary(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """The median-None guard. Unreachable through a schema-valid parse
-        (NumericStructured requires percentile 0.5), so build the block via
-        model_construct and stub the parse to return it."""
-        block = NumericStructured.model_construct(question_type="numeric", declared_percentiles={0.1: 10.0, 0.9: 30.0})
-
-        def fake_parse(_raw_text: str, qtype: str) -> Any:
-            return block if qtype == "numeric" else None
-
-        monkeypatch.setattr("metaculus_bot.research.agentic.loop.parse_structured_block", fake_parse)
-
-        qtype, summary, payload = _summarize_ghost("whatever")
-
-        assert qtype == "numeric"
-        assert summary == ""
-        # Payload still carries the full (median-less) percentile set for scoring.
-        assert payload == {"qtype": "numeric", "declared_percentiles": {0.1: 10.0, 0.9: 30.0}, "median": None}
-
-    def test_unparseable_text_reports_unknown(self) -> None:
-        qtype, summary, payload = _summarize_ghost("no structured block here")
-
-        assert qtype == "unknown"
-        assert summary == ""
-        assert payload is None
+    def test_unparseable_text_reports_no_forecast(self) -> None:
+        assert _parse_dry_run_forecast("no structured block here") is None
 
     @pytest.mark.parametrize(
         ("qtype", "block"),
@@ -1185,9 +1157,10 @@ class TestSummarizeGhost:
         the matching type — zero mismatch WARNs on the expected path."""
         caplog.set_level(logging.WARNING, logger="metaculus_bot.structured_output_schema")
 
-        result_qtype, _summary, _payload = _summarize_ghost(f"analysis\n```json\n{block}\n```")
+        payload = _parse_dry_run_forecast(f"analysis\n```json\n{block}\n```")
 
-        assert result_qtype == qtype
+        assert payload is not None
+        assert payload["qtype"] == qtype
         mismatch_warns = [r for r in caplog.records if "question_type mismatch" in r.getMessage()]
         assert mismatch_warns == []
 

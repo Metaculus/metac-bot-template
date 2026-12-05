@@ -44,6 +44,7 @@ from metaculus_bot.constants import (
     TIME_BUDGET_MIN_VIABLE_S,
     WALL_CLOCK_STACKING_MIN_BUDGET,
 )
+from metaculus_bot.research.agentic_gap_fill import GapFillResult
 from metaculus_bot.research.orchestrator import ResearchOrchestrator
 from metaculus_bot.research.provider_diagnostics import pop_provider_detail, record_provider_detail
 from metaculus_bot.research.provider_fanout import await_providers_within_deadline
@@ -515,7 +516,7 @@ class TestGapFillSkippedOnTheFastPath:
             patch(
                 "metaculus_bot.research.agentic_gap_fill.run_gap_fill_v2",
                 new_callable=AsyncMock,
-                return_value="## Agentic Research Findings\n\nv2 findings",
+                return_value=GapFillResult("## Agentic Research Findings\n\nv2 findings"),
             ) as v2,
         ):
             research = await orchestrator.run_research(
@@ -879,13 +880,13 @@ class TestThinWindowThroughThePipeline:
         ]
         seen_budgets = []
 
-        async def capture_research(_question, time_budget=None, *, result_sink=None):
+        async def capture_research(_question, time_budget=None):
             seen_budgets.append(time_budget)
-            return "Canned research"
+            return "Canned research", None
 
         with (
             patch.object(bot, "_get_notepad") as notepad,
-            patch.object(bot, "run_research", new=capture_research),
+            patch.object(bot, "run_research_with_loop", new=capture_research),
             patch.object(
                 bot, "_gather_predictions_with_wall_clock", new=gather_predictions_stub((predictions, [], None))
             ),
@@ -917,13 +918,13 @@ class TestThinWindowThroughThePipeline:
         ]
         seen_budgets = []
 
-        async def capture_research(_question, time_budget=None, *, result_sink=None):
+        async def capture_research(_question, time_budget=None):
             seen_budgets.append(time_budget)
-            return "Canned research"
+            return "Canned research", None
 
         with (
             patch.object(bot, "_get_notepad") as notepad,
-            patch.object(bot, "run_research", new=capture_research),
+            patch.object(bot, "run_research_with_loop", new=capture_research),
             patch.object(
                 bot, "_gather_predictions_with_wall_clock", new=gather_predictions_stub((predictions, [], None))
             ),
@@ -946,12 +947,12 @@ class TestThinWindowThroughThePipeline:
         while producing the same skip and the same alertable counter."""
         bot = self._bot()
         question = make_real_binary_question(qid=7403, close_time=datetime.now(UTC) + timedelta(seconds=5))
-        research = AsyncMock(return_value="Canned research")
+        research = AsyncMock(return_value=("Canned research", None))
         gather = AsyncMock()
 
         with (
             patch.object(bot, "_get_notepad") as notepad,
-            patch.object(bot, "run_research", new=research),
+            patch.object(bot, "run_research_with_loop", new=research),
             patch.object(bot, "_gather_predictions_with_wall_clock", new=gather),
         ):
             notepad.return_value = Mock(total_research_reports_attempted=0, total_predictions_attempted=0)
@@ -989,14 +990,14 @@ class TestThinWindowThroughThePipeline:
         ]
         seen_budgets = []
 
-        async def capture_research(_question, time_budget=None, *, result_sink=None):
+        async def capture_research(_question, time_budget=None):
             await asyncio.sleep(0)
             seen_budgets.append(time_budget)
-            return "Canned research"
+            return "Canned research", None
 
         with (
             patch.object(bot, "_get_notepad") as notepad,
-            patch.object(bot, "run_research", new=capture_research),
+            patch.object(bot, "run_research_with_loop", new=capture_research),
             patch.object(
                 bot, "_gather_predictions_with_wall_clock", new=gather_predictions_stub((predictions, [], None))
             ),
@@ -1048,7 +1049,7 @@ class TestThinWindowThroughThePipeline:
 
         with (
             patch.object(bot, "_get_notepad") as notepad,
-            patch.object(bot, "run_research", new=AsyncMock(return_value="Canned research")),
+            patch.object(bot, "run_research_with_loop", new=AsyncMock(return_value=("Canned research", None))),
         ):
             notepad.return_value = Mock(total_research_reports_attempted=0, total_predictions_attempted=0)
             result = await asyncio.wait_for(bot._research_and_make_predictions(question), timeout=15)
@@ -1075,7 +1076,7 @@ class TestThinWindowThroughThePipeline:
 
         with (
             patch.object(bot, "_get_notepad") as notepad,
-            patch.object(bot, "run_research", new=AsyncMock(return_value="Canned research")),
+            patch.object(bot, "run_research_with_loop", new=AsyncMock(return_value=("Canned research", None))),
             patch.object(
                 bot, "_gather_predictions_with_wall_clock", new=gather_predictions_stub((predictions, [], None))
             ),

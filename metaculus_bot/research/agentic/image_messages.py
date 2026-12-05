@@ -81,12 +81,8 @@ def bind_image_materialization(
     async def call_with_images(
         messages: list[dict[str, Any]],
         tools_json: list[dict[str, Any]] | None,
-        *,
-        tool_choice: str | None = None,
     ) -> Any:
         materialized = _materialize_messages(messages, image_views_by_id, image_sources_by_id)
-        if tool_choice is None:
-            return await llm_call(materialized, tools_json)
-        return await llm_call(materialized, tools_json, tool_choice=tool_choice)
+        return await llm_call(materialized, tools_json)
 
     return call_with_images

@@ -35,7 +35,7 @@ from typing import Any, Literal, get_args
 from pydantic import ValidationError
 
 from metaculus_bot.constants import GAP_FILL_V2_EVIDENCE_FINDING_MAX_CHARS
-from metaculus_bot.numeric.date_axis import format_epoch, to_epoch
+from metaculus_bot.numeric.date_axis import to_epoch
 from metaculus_bot.question_types import QuestionType
 from metaculus_bot.research.agentic import python_tool
 from metaculus_bot.research.agentic.artifact import detachment_lint, render_findings
@@ -60,17 +60,18 @@ from metaculus_bot.research.agentic.gates import (
     _FindingsValidation,
 )
 from metaculus_bot.research.agentic.image_messages import bind_image_materialization
-from metaculus_bot.research.agentic.llm import LlmCall, build_default_llm_call
+from metaculus_bot.research.agentic.llm import DefaultLlmCall, LlmCall, build_default_llm_call
 from metaculus_bot.research.agentic.loop_state import (
     _budget_line,
     _extract_tool_calls,
     _get_field,
     _LoopState,
     _must_conclude,
-    _parse_response_message,
     _replay_response_message,
     _ToolCall,
     _ToolExecutionResult,
+    cache_token_usage,
+    parse_replay_message,
 )
 from metaculus_bot.research.agentic.provenance import (
     _SPAN_JOINER_MAX_CHARS,  # noqa: F401  # re-export: tests/test_agentic_gates.py imports it from this module
@@ -246,25 +247,19 @@ async def _record_findings_tool(state: _LoopState, arguments: dict[str, Any]) ->
 
 
 def _summarize_dry_run(dry_run_forecast: dict[str, Any] | None) -> dict[str, Any] | None:
-    """Normalize the plan's dry-run forecast dict into the GHOST_FORECAST_JSON payload
-    shape, reusing the ghost parser so GHOST_PRE_JSON and GHOST_FORECAST_JSON are
-    directly comparable. Returns ``None`` when absent or unparseable (the JSON
-    marker line is then suppressed, same as the ghost path)."""
+    """Normalize a dry-run forecast for the GHOST_PRE_JSON marker."""
     if not isinstance(dry_run_forecast, dict):
         return None
-    # Fenced so the tested _summarize_ghost path parses it identically to a real ghost.
     raw_text = f"```json\n{json.dumps(dry_run_forecast, separators=(',', ':'))}\n```"
-    _qtype, _summary, forecast = _summarize_ghost(raw_text)
-    return forecast
+    return _parse_dry_run_forecast(raw_text)
 
 
 async def _set_research_plan_tool(state: _LoopState, arguments: dict[str, Any], config: LoopConfig) -> ToolOutcome:
     """Register the driver's turn-one research plan (W1).
 
     Stores ``state.research_plan`` (W2 reads its gaps for conclude-time
-    accounting) and emits the GHOST_PRE / GHOST_PRE_JSON telemetry — the pre-
-    research counterpart to the concluding ghost, so the pre/post delta measures
-    whether v2's research moved its own view.
+    accounting) and emits GHOST_PRE / GHOST_PRE_JSON before research, for comparison
+    with the continuation forecast.
     """
     gaps, gap_issues = _coerce_planned_gaps(arguments.get("gaps"), max_gaps=config.max_gaps)
     # Rejected, never stored, so the W1 and W2 gates stay armed: docs/agentic_gap_fill.md "The findings gates".
@@ -298,7 +293,7 @@ async def _set_research_plan_tool(state: _LoopState, arguments: dict[str, Any], 
     if forecast is not None:
         logger.info("%sGHOST_PRE_JSON: %s", state.log_prefix, json.dumps(forecast, separators=(",", ":")))
     elif raw_dry_run_forecast is not None:
-        # Non-random loss, not just a suppressed line: see docs/agentic_gap_fill.md on the ghost forecast.
+        # Non-random loss, not just a suppressed line: see docs/agentic_gap_fill.md on pre-research forecasts.
         logger.warning(
             "%sGHOST_PRE_JSON suppressed: dry_run_forecast did not parse into a structured forecast; "
             "this question's ghost pair will have no pre-research half",
@@ -474,12 +469,15 @@ def _log_completion(state: _LoopState, log_prefix: str) -> None:
     """Emit this run's single GAP_FILL_V2 marker line (fields: docs/agentic_gap_fill.md "Telemetry")."""
     per_tool = state.telemetry.per_tool_counts
     searches = per_tool.get("search_news", 0) + per_tool.get("search_web", 0)
+    conclusion_usage = (
+        state.telemetry.per_call_usage[-1] if state.explicit_conclude and state.telemetry.per_call_usage else None
+    )
     logger.info(
         "%sGAP_FILL_V2: model=%s steps=%s tool_calls=%s searches=%s fetches=%s rendered=%s reads=%s "
         "dup_tool_calls=%s deadline_hit=%s concluded_early=%s wall_s=%.2f findings=%s "
         "pending_leads=%s lint_rejections=%s provenance_rejections=%s quote_mismatch_warnings=%s "
         "plan_gaps=%s plan_skipped=%s conclude_gate_rejections=%s python_calls=%s cache_read_tokens=%s "
-        "cache_write_tokens=%s fallback_config=%s error=%s",
+        "cache_write_tokens=%s fallback_config=%s conclusion_cache_read_tokens=%s conclusion_cache_write_tokens=%s error=%s",
         log_prefix,
         state.telemetry.model,
         state.telemetry.steps,
@@ -504,26 +502,18 @@ def _log_completion(state: _LoopState, log_prefix: str) -> None:
         state.telemetry.cache_read_tokens,
         state.telemetry.cache_write_tokens,
         state.fallback_config,
+        conclusion_usage.cache_read_tokens if conclusion_usage else 0,
+        conclusion_usage.cache_write_tokens if conclusion_usage else 0,
         state.telemetry.error,
     )
 
 
-# Derived, not restated: a question type added to the shared Literal reaches the ghost parser too.
+# Derive supported types from the shared question-type definition.
 _GHOST_QTYPES: tuple[QuestionType, ...] = get_args(QuestionType)
 
 
 def _declared_qtype(raw_text: str) -> QuestionType | None:
-    """Peek the ghost block's self-declared ``question_type`` without parsing it.
-
-    The ghost emits exactly one structured block that names its own
-    ``question_type`` (the schema discriminator). Reading it lets
-    ``_summarize_ghost`` parse only the matching type instead of trying all
-    three — the two non-matching attempts would otherwise trip
-    ``parse_structured_payload``'s ``question_type`` mismatch guard, which WARNs
-    by construction (a numeric ghost logged 2 such WARNs, an MC ghost 1). Returns
-    ``None`` when no block is present, the JSON is malformed, or the declared
-    type is missing/unsupported, so the caller can fall back to trying every type.
-    """
+    """Read the structured block's declared type before calling the matching parser."""
     raw = extract_json_block(raw_text)
     if raw is None:
         return None
@@ -537,57 +527,31 @@ def _declared_qtype(raw_text: str) -> QuestionType | None:
     return declared if declared in _GHOST_QTYPES else None
 
 
-def _summarize_ghost(raw_text: str) -> tuple[str, str, dict[str, Any] | None]:
-    """Parse the ghost's structured block once into ``(qtype, legacy_summary, forecast)``.
-
-    ``legacy_summary`` is the lossy human-readable string kept for the
-    back-compat ``GHOST_FORECAST`` marker. ``forecast`` is the full,
-    deterministically-parsable payload for the ``GHOST_FORECAST_JSON`` marker:
-    the posterior probability (binary), the complete option->prob dict (MC), or
-    the complete percentile->value dict plus the median (numeric). ``None`` when
-    no block parses — the JSON marker line is then suppressed and only the
-    legacy ``unknown``/``""`` marker is emitted.
-
-    Only the block's self-declared ``question_type`` is parsed (see
-    ``_declared_qtype``); the all-types fallback runs only when no type could be
-    read, keeping the mismatch-WARN path off the normal ghost flow.
-    """
-    declared = _declared_qtype(raw_text)
-    candidate_qtypes = (declared,) if declared is not None else _GHOST_QTYPES
+def _parse_dry_run_forecast(raw_text: str) -> dict[str, Any] | None:
+    """Parse a structured dry-run forecast into its telemetry representation."""
+    declared_type = _declared_qtype(raw_text)
+    candidate_qtypes = (declared_type,) if declared_type is not None else _GHOST_QTYPES
     for qtype in candidate_qtypes:
         block = parse_structured_block(raw_text, qtype)
         if isinstance(block, BinaryStructured):
-            prob = float(block.posterior_prob)
-            return "binary", f"posterior_prob={prob:.4f}", {"qtype": "binary", "prob": prob}
+            return {"qtype": "binary", "prob": float(block.posterior_prob)}
         if isinstance(block, MultipleChoiceStructured):
-            option_probs = {name: float(prob) for name, prob in block.option_probs.items()}
-            summary = ", ".join(f"{name}={prob:.3f}" for name, prob in sorted(option_probs.items()))
-            return "multiple_choice", summary, {"qtype": "multiple_choice", "option_probs": option_probs}
+            return {
+                "qtype": "multiple_choice",
+                "option_probs": {name: float(prob) for name, prob in block.option_probs.items()},
+            }
         if isinstance(block, NumericStructured) and block.declared_percentiles:
             declared = {float(pct): float(value) for pct, value in block.declared_percentiles.items()}
-            median = declared.get(0.5)
-            summary = "" if median is None else f"median={median}"
-            return "numeric", summary, {"qtype": "numeric", "declared_percentiles": declared, "median": median}
+            return {"qtype": "numeric", "declared_percentiles": declared, "median": declared.get(0.5)}
         if isinstance(block, DateStructured):
-            # Epoch seconds, the axis the date pipeline forecasts on, so the ghost scores like a published CDF.
             declared = {float(pct): to_epoch(moment) for pct, moment in block.declared_percentiles.items()}
-            median = declared.get(0.5)
-            summary = "" if median is None else f"median={format_epoch(median, '')}"
-            return "date", summary, {"qtype": "date", "declared_percentiles": declared, "median": median}
-    return "unknown", "", None
+            return {"qtype": "date", "declared_percentiles": declared, "median": declared.get(0.5)}
+    return None
 
 
-def _accumulate_cache_usage(telemetry: LoopTelemetry, response: Any) -> None:
+def _accumulate_cache_usage(telemetry: LoopTelemetry, response: Any, tool_call_count: int) -> None:
     usage = _get_field(response, "usage")
-    details = _get_field(usage, "prompt_tokens_details")
-    cache_read = _get_field(details, "cached_tokens") or _get_field(usage, "cache_read_input_tokens") or 0
-    cache_write = (
-        _get_field(details, "cache_write_tokens")
-        or _get_field(details, "cache_creation_tokens")
-        or _get_field(usage, "cache_creation_input_tokens")
-        or 0
-    )
-    message = _parse_response_message(response)
+    cache_read, cache_write = cache_token_usage(response)
     telemetry.per_call_usage.append(
         CallUsage(
             step=telemetry.steps + 1,
@@ -595,7 +559,7 @@ def _accumulate_cache_usage(telemetry: LoopTelemetry, response: Any) -> None:
             cache_read_tokens=cache_read,
             cache_write_tokens=cache_write,
             completion_tokens=_get_field(usage, "completion_tokens") or 0,
-            tool_calls=len(_extract_tool_calls(message)),
+            tool_calls=tool_call_count,
         )
     )
     telemetry.cache_read_tokens += cache_read
@@ -608,6 +572,7 @@ async def _run_loop_body(
     tools: list[ToolSpec],
     config: LoopConfig,
     llm_call: LlmCall,
+    continuation_call: LlmCall,
     log_prefix: str,
     now: Callable[[], float],
 ) -> LoopResult:
@@ -617,9 +582,10 @@ async def _run_loop_body(
     while not state.stop_loop and state.telemetry.steps < config.max_steps:
         response = await llm_call(state.messages, offered_tools)
         must_conclude = _must_conclude(state, config, now)
-        assistant_message = _parse_response_message(response)
-        state.messages.append(_replay_response_message(response))
-        _accumulate_cache_usage(state.telemetry, response)
+        replay = _replay_response_message(response)
+        assistant_message = parse_replay_message(replay)
+        state.messages.append(replay)
+        _accumulate_cache_usage(state.telemetry, response, len(_extract_tool_calls(assistant_message)))
         state.telemetry.steps += 1
 
         tool_calls = _extract_tool_calls(assistant_message)
@@ -650,13 +616,7 @@ async def _run_loop_body(
         state.messages.append({"role": "user", "content": _NUDGE})
         state.nudged_for_no_action = True
 
-    state.telemetry.wall_s = now() - state.started_at_s
-    findings_markdown = render_findings(state.findings, state.pending_leads)
-    continuation_context = _continuation_context(state, offered_tools, llm_call, config)
-    _log_completion(state, log_prefix)
-    result = _freeze_result(state, findings_markdown)
-    result.continuation_context = continuation_context
-    return result
+    return _finalize_loop_exit(state, now, log_prefix, tools=offered_tools, llm_call=continuation_call, config=config)
 
 
 def _continuation_context(
@@ -672,14 +632,22 @@ def _continuation_context(
         for call in message.get("tool_calls", []):
             if call["id"] not in answered:
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": "Tool call cancelled."})
-    return ContinuationContext(messages, tools, llm_call, config.model, state.telemetry)
+    return ContinuationContext(messages, tools, llm_call, config.model)
 
 
 # Jitter allowance for the deadline-versus-inner-timeout test below; see docs/agentic_gap_fill.md.
 _DEADLINE_SLOP_S = 0.5
 
 
-def _finalize_loop_exit(state: _LoopState, now_fn: Callable[[], float], log_prefix: str) -> LoopResult:
+def _finalize_loop_exit(
+    state: _LoopState,
+    now_fn: Callable[[], float],
+    log_prefix: str,
+    *,
+    tools: list[dict[str, Any]],
+    llm_call: LlmCall,
+    config: LoopConfig,
+) -> LoopResult:
     """Shared soft-fail tail for the deadline-hit and crash exits of the outer
     ``wait_for``: stamp elapsed wall time, render whatever findings were banked,
     emit the completion marker, and freeze. Callers set ``deadline_hit`` /
@@ -687,7 +655,9 @@ def _finalize_loop_exit(state: _LoopState, now_fn: Callable[[], float], log_pref
     state.telemetry.wall_s = now_fn() - state.started_at_s
     findings_markdown = render_findings(state.findings, state.pending_leads)
     _log_completion(state, log_prefix)
-    return _freeze_result(state, findings_markdown)
+    result = _freeze_result(state, findings_markdown)
+    result.continuation_context = _continuation_context(state, tools, llm_call, config)
+    return result
 
 
 async def run_agentic_loop(
@@ -715,6 +685,10 @@ async def run_agentic_loop(
     )
     state.telemetry.model = config.model
     call = bind_image_materialization(base_call, state.image_views_by_id, state.image_sources_by_id)
+    continuation_base = base_call.single_attempt if isinstance(base_call, DefaultLlmCall) else base_call
+    continuation_call = bind_image_materialization(
+        continuation_base, state.image_views_by_id, state.image_sources_by_id
+    )
     # Briefing URLs ground non-discrepancy findings only: docs/agentic_gap_fill.md "The findings gates".
     state.briefing_urls = set(_iter_normalized_urls(user_brief))
 
@@ -730,6 +704,7 @@ async def run_agentic_loop(
                 tools=tools,
                 config=config,
                 llm_call=call,
+                continuation_call=continuation_call,
                 log_prefix=log_prefix,
                 now=now_fn,
             ),
@@ -746,18 +721,26 @@ async def run_agentic_loop(
             logger.exception("%sAgentic loop hit a non-deadline TimeoutError; soft-failing", log_prefix)
             # Newline-sanitize: the marker regex captures error= to end-of-line.
             state.telemetry.error = repr(exc).replace("\n", " ")
-        result = _finalize_loop_exit(state, now_fn, log_prefix)
-        if state.telemetry.steps:
-            result.continuation_context = _continuation_context(state, _tool_schemas(tools), call, config)
-        return result
+        return _finalize_loop_exit(
+            state,
+            now_fn,
+            log_prefix,
+            tools=_tool_schemas(tools) if state.telemetry.steps else [],
+            llm_call=continuation_call,
+            config=config,
+        )
     except Exception as exc:  # HARNESS-SCAN-EXEMPT-broad-except  # sanctioned package boundary: mirror v1 soft-fail contract and never raise past the harness except on cancellation
         logger.exception("%sAgentic loop failed; soft-failing to banked findings if any", log_prefix)
         # error= is the only field separating a crash from an idle run; sanitize for the marker regex.
         state.telemetry.error = repr(exc).replace("\n", " ")
-        result = _finalize_loop_exit(state, now_fn, log_prefix)
-        if state.telemetry.steps:
-            result.continuation_context = _continuation_context(state, _tool_schemas(tools), call, config)
-        return result
+        return _finalize_loop_exit(
+            state,
+            now_fn,
+            log_prefix,
+            tools=_tool_schemas(tools) if state.telemetry.steps else [],
+            llm_call=continuation_call,
+            config=config,
+        )
     finally:
         python_tool.workspace.reset(workspace_token)
         temporary_directory.cleanup()

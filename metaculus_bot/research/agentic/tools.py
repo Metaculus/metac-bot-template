@@ -1,4 +1,4 @@
-"""The four tools the gap-fill v2 driver calls, and this caller's half of the fetch ladder.
+"""The tools the gap-fill v2 driver calls, and this caller's half of the fetch ladder.
 
 The handlers are here (``search_news``, ``search_web``, ``fetch``, ``read_document``) and so is
 ``build_gap_fill_tools``, whose list order is the order the driver sees. What used to be here and is
@@ -1273,7 +1273,7 @@ def _attach_local_file(url: str, outcome: ToolOutcome) -> ToolOutcome:
 
 
 def build_gap_fill_tools(question_topic: str, *, ctx: LadderContext | None = None) -> list[ToolSpec]:
-    """The four tools the driver sees, in the order it sees them.
+    """The tools the driver sees, in the order it sees them.
 
     ``ctx`` is the question's fetch-ladder context (:func:`question_ladder_context`), captured into
     the two handlers that fetch. None means one fresh budget per call, which is what a direct call

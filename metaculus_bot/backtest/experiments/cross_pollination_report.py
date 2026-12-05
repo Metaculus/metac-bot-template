@@ -32,6 +32,7 @@ from metaculus_bot.backtest.manifest import Manifest
 from metaculus_bot.backtest.models import CHEAP_MODELS, BacktestModel
 from metaculus_bot.backtest.reply_scoring import STATUS_SCORED
 from metaculus_bot.backtest.report import ReportInputs, _selected_runs
+from metaculus_bot.backtest.report_render import member_unit_count_table
 
 SMOKE_CACHE_SHARE_MIN = 0.80
 SMOKE_COST_TOLERANCE = 0.10
@@ -530,6 +531,7 @@ def _render_effect_table(name: str, fits: dict[str, Any]) -> list[str]:
         f"| {label} | {' | '.join(format_value(effect) for effect in effects)} |" for label, format_value in metrics
     )
     lines.append("")
+    lines.extend(member_unit_count_table(fits["bootstrap"]))
     return lines
 
 

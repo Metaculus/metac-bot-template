@@ -228,7 +228,8 @@ whether the claim follows from the cited passage. `qid_kind` is `post_id` becaus
 The optional `python_calls`, `cache_read_tokens`, `cache_write_tokens`, and `fallback_config` tail is
 additive and absent from historical lines. `python_calls` counts `run_python` tool calls;
 `cache_read_tokens` and `cache_write_tokens` total cache usage over all loop turns, including the
-concluding turn, which the current telemetry does not separate. `fallback_config=True` means this
+concluding turn. The additive `conclusion_cache_read_tokens` and `conclusion_cache_write_tokens`
+fields report the concluding turn separately, or zero when the loop did not conclude. `fallback_config=True` means this
 loop used the fallback driver selected by the revert switch or by `RESEARCH_LOOP_FALLBACK`.
 
 ### GHOST_PRE

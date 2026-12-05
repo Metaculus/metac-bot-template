@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import copy
 import json
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any
 
 from metaculus_bot.research.agentic.types import LoopConfig, ToolSpec
@@ -79,6 +79,10 @@ class FakeMessage:
     content: str
     tool_calls: list[FakeToolCall] | None = None
 
+    def model_dump(self, *, exclude_none: bool = False) -> dict[str, Any]:
+        result = asdict(self)
+        return {key: value for key, value in result.items() if not exclude_none or value is not None}
+
 
 @dataclass
 class FakeChoice:
@@ -126,7 +130,7 @@ def response(
 class FakeLlm:
     """Scripted llm_call double; records every invocation.
 
-    ``calls`` entries are ``{"messages": ..., "tools": ..., "tool_choice": ...}`` dicts,
+    ``calls`` entries hold the messages and tools offered.
     deep-copied at call time so append-only-transcript assertions compare
     genuine snapshots rather than aliased lists.
     """
@@ -139,12 +143,8 @@ class FakeLlm:
         self,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None,
-        *,
-        tool_choice: str | None = None,
     ) -> Any:
-        self.calls.append(
-            {"messages": copy.deepcopy(messages), "tools": copy.deepcopy(tools), "tool_choice": tool_choice}
-        )
+        self.calls.append({"messages": copy.deepcopy(messages), "tools": copy.deepcopy(tools)})
         if not self._responses:
             raise AssertionError("FakeLlm ran out of scripted responses")
         response_or_exc = self._responses.pop(0)

@@ -23,7 +23,6 @@ from metaculus_bot.performance_analysis.posterior_summary import (
 Likelihood = Literal["student_t", "normal"]
 EFFECT_PRIOR_SD = 5.0
 OFFSET_SCALE_PRIOR_SD = 5.0
-EVENT_SCALE_PRIOR_SD = 2.5
 NOISE_SCALE_PRIOR_SD = 15.0
 # Below nu = 1, exact zero differences can collapse the Student-t scale to zero.
 STUDENT_T_NU_FLOOR = 1.0
@@ -185,18 +184,13 @@ def _offset_scales(*, include_cluster: bool, include_unit: bool) -> dict[str, An
     """
     if not (include_cluster and include_unit):
         names = [name for name, included in (("cluster", include_cluster), ("unit", include_unit)) if included]
-        return {
-            name: pm.HalfNormal(f"tau_{name}", EVENT_SCALE_PRIOR_SD if name == "cluster" else OFFSET_SCALE_PRIOR_SD)
-            for name in names
-        }
+        return {name: pm.HalfNormal(f"tau_{name}", OFFSET_SCALE_PRIOR_SD) for name in names}
     combined = pm.Deterministic(
         "tau_combined", OFFSET_SCALE_PRIOR_SD * pm.ChiSquared("combined_scale_chi_squared", 2) ** 0.5
     )
     event_share = pm.Beta("standardized_event_variance_share", 1, 1)
     return {
-        "cluster": pm.Deterministic(
-            "tau_cluster", cast(Any, combined) * event_share**0.5 * (EVENT_SCALE_PRIOR_SD / OFFSET_SCALE_PRIOR_SD)
-        ),
+        "cluster": pm.Deterministic("tau_cluster", cast(Any, combined) * event_share**0.5),
         "unit": pm.Deterministic("tau_unit", combined * (1 - event_share) ** 0.5),
     }
 
@@ -307,38 +301,69 @@ def bayesian_bootstrap(
     thresholds: Sequence[float] = (2.0,),
     group_weights: Mapping[str, float] | None = None,
 ) -> dict[str, Any]:
-    """Resample event weights, then combine each type's weighted mean using the resolved type mix."""
+    """Resample events, average member means equally within each type, and combine types with the resolved mix."""
     data = prepare_paired_data(rows)
     resolved_weights = resolve_group_weights(data, group_weights)
     if data.member_index is None:
         grouped: dict[tuple[str, str, str], list[float]] = {}
         for row in rows:
             grouped.setdefault((row.unit_id, row.cluster_id, row.group), []).append(row.difference)
-        units = [(cluster, group, float(np.mean(values))) for (_, cluster, group), values in grouped.items()]
+        units = [(cluster, group, "", float(np.mean(values))) for (_, cluster, group), values in grouped.items()]
     else:
         grouped_member: dict[tuple[str, str, str, str], list[float]] = {}
         for row in rows:
             grouped_member.setdefault((row.unit_id, row.cluster_id, row.group, row.member or ""), []).append(
                 row.difference
             )
-        units = [(cluster, group, float(np.mean(values))) for (_, cluster, group, _), values in grouped_member.items()]
-    cluster_names = tuple(sorted({cluster for cluster, _, _ in units}))
-    cluster_indices = np.asarray([cluster_names.index(cluster) for cluster, _, _ in units], dtype=np.intp)
-    unit_groups = np.asarray([group for _, group, _ in units])
-    unit_means = np.asarray([value for _, _, value in units])
+        units = [
+            (cluster, group, member, float(np.mean(values)))
+            for (_, cluster, group, member), values in grouped_member.items()
+        ]
+    cluster_names = tuple(sorted({cluster for cluster, _, _, _ in units}))
+    cluster_indices = np.asarray([cluster_names.index(cluster) for cluster, _, _, _ in units], dtype=np.intp)
+    unit_groups = np.asarray([group for _, group, _, _ in units])
+    unit_members = np.asarray([member for _, _, member, _ in units])
+    unit_means = np.asarray([value for _, _, _, value in units])
     rng = np.random.default_rng(seed)
     weights = rng.dirichlet(np.ones(len(cluster_names)), size=draws)
     unit_weights = np.take(weights, cluster_indices, axis=1)
-    draw_values = np.zeros(draws)
+    draw_values, counts = _bootstrap_member_means(
+        unit_groups, unit_members, unit_means, unit_weights, resolved_weights=resolved_weights
+    )
+    return {
+        "effect": _effect_summary(draw_values, thresholds),
+        "member_unit_counts": counts if data.member_index is not None else {},
+    }
+
+
+def _bootstrap_member_means(
+    unit_groups: np.ndarray,
+    unit_members: np.ndarray,
+    unit_means: np.ndarray,
+    unit_weights: np.ndarray,
+    *,
+    resolved_weights: Mapping[str, float],
+) -> tuple[np.ndarray, dict[str, dict[str, int]]]:
+    draw_values = np.zeros(unit_weights.shape[0])
+    counts: dict[str, dict[str, int]] = {}
     for group, weight in resolved_weights.items():
-        selected = unit_groups == group
-        group_weights_per_draw = unit_weights[:, selected]
-        draw_values += weight * ((group_weights_per_draw @ unit_means[selected]) / group_weights_per_draw.sum(axis=1))
-    return {"effect": _effect_summary(draw_values, thresholds)}
+        member_means = []
+        counts[group] = {}
+        for member in np.unique(unit_members[unit_groups == group]):
+            selected = (unit_groups == group) & (unit_members == member)
+            counts[group][member] = int(selected.sum())
+            selected_weights = unit_weights[:, selected]
+            member_means.append((selected_weights @ unit_means[selected]) / selected_weights.sum(axis=1))
+        draw_values += weight * np.mean(member_means, axis=0)
+    return draw_values, counts
 
 
-def leave_one_cluster_out(rows: Sequence[PairedScoreRow]) -> list[dict[str, Any]]:
-    prepare_paired_data(rows)
+def leave_one_cluster_out(
+    rows: Sequence[PairedScoreRow], *, group_weights: Mapping[str, float] | None = None
+) -> list[dict[str, Any]]:
+    """Compare equal-member, type-weighted means; renormalize the mix if removing an event removes a type."""
+    data = prepare_paired_data(rows)
+    weights = resolve_group_weights(data, group_weights)
     by_unit: dict[str, list[float]] = {}
     unit_clusters: dict[str, str] = {}
     for row in rows:
@@ -350,11 +375,27 @@ def leave_one_cluster_out(rows: Sequence[PairedScoreRow]) -> list[dict[str, Any]
         by_cluster.setdefault(unit_clusters[unit_id], []).append(mean)
     if len(by_cluster) < 2:
         raise ValueError("leave-one-cluster-out requires at least two clusters")
-    overall = float(np.mean(list(unit_means.values())))
+
+    def equal_member_mean(selected_rows: Sequence[PairedScoreRow]) -> float:
+        by_group: dict[str, dict[str, dict[str, list[float]]]] = {}
+        for row in selected_rows:
+            by_group.setdefault(row.group, {}).setdefault(row.member or "", {}).setdefault(row.unit_id, []).append(
+                row.difference
+            )
+        present_weight = sum(weights[group] for group in by_group)
+        return float(
+            sum(
+                weights[group]
+                * np.mean([np.mean([np.mean(values) for values in units.values()]) for units in members.values()])
+                for group, members in by_group.items()
+            )
+            / present_weight
+        )
+
+    overall = equal_member_mean(rows)
     output = []
     for cluster in by_cluster:
-        remaining = [mean for unit_id, mean in unit_means.items() if unit_clusters[unit_id] != cluster]
-        without = float(np.mean(remaining))
+        without = equal_member_mean([row for row in rows if row.cluster_id != cluster])
         output.append(
             {
                 "cluster": cluster,
@@ -462,7 +503,7 @@ def compare_paired(
             rows, draws=20_000, seed=seed, thresholds=thresholds, group_weights=resolved_weights
         ),
         "group_weights": resolved_weights,
-        "leave_one_cluster_out": leave_one_cluster_out(rows),
+        "leave_one_cluster_out": leave_one_cluster_out(rows, group_weights=resolved_weights),
         "fits_disagree": mean_difference > FIT_DISAGREEMENT_POINTS or opposite_probability,
         "influential_units": influential_units(rows),
         "sample_size": sample_size_statement(

@@ -7,7 +7,7 @@ from typing import Any, cast
 from metaculus_bot.backtest.analysis.correlations import Member
 from metaculus_bot.backtest.ensemble import mean_forecast, median_forecast, production_forecast, score_forecast
 from metaculus_bot.backtest.manifest import ManifestQuestion, manifest_resolution, rebuild_question
-from metaculus_bot.backtest.report import anchored_peer_points
+from metaculus_bot.backtest.metrics import anchored_peer_points
 from metaculus_bot.backtest.run_dir import CallRow
 from metaculus_bot.llm_configs import PARSER_LLM
 
