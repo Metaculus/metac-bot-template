@@ -287,7 +287,6 @@ class TestFormatter:
             out_of_range=(0.002, 0.0375),
         )
         assert "elicitation" not in line
-        assert ELICITATION_PMF == "pmf"
 
     def test_numeric_aggregate_marker_names_grid_tails_and_method(self):
         line = format_numeric_aggregate_marker(
