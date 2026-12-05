@@ -420,6 +420,72 @@ def type_ability_grid(table: pd.DataFrame, *, title: str, type_names: Mapping[st
     return fig
 
 
+def ability_robustness_summary(abilities: pd.DataFrame, type_spreads: pd.DataFrame, *, title: str) -> Figure:
+    """Current-member intervals and type-spread priors/posteriors across the sensitivity fits."""
+    ability_columns = {"variant", "model", "ability", "ability_low_90", "ability_high_90"}
+    spread_columns = {
+        "variant",
+        "prior_median",
+        "prior_low_90",
+        "prior_high_90",
+        "posterior_median",
+        "posterior_low_90",
+        "posterior_high_90",
+    }
+    if not ability_columns.issubset(abilities) or not spread_columns.issubset(type_spreads):
+        raise ValueError("robustness tables do not have the columns required for plotting")
+    variants = list(dict.fromkeys(abilities["variant"].astype(str)))
+    models = list(dict.fromkeys(abilities["model"].astype(str)))
+    if not variants or not models or set(variants) != set(type_spreads["variant"].astype(str)):
+        raise ValueError("robustness tables have inconsistent variants or no current models")
+    colors = plt.get_cmap("tab10")(np.linspace(0, 1, len(variants)))
+    fig, (ability_ax, spread_ax) = plt.subplots(
+        1, 2, figsize=(13, 0.48 * max(len(models), 7) + 3.2), gridspec_kw={"width_ratios": [1.3, 1]}
+    )
+    variant_offsets = np.linspace(-0.32, 0.32, len(variants))
+    model_positions = np.arange(len(models))
+    for variant_index, (variant, color) in enumerate(zip(variants, colors, strict=True)):
+        rows = abilities[abilities["variant"].astype(str) == variant].set_index("model").reindex(models)
+        if rows[["ability", "ability_low_90", "ability_high_90"]].isna().any().any():
+            raise ValueError(f"{variant} is missing a current-member interval")
+        y = model_positions + variant_offsets[variant_index]
+        ability_ax.hlines(y, rows["ability_low_90"], rows["ability_high_90"], color=color, lw=1.4)
+        ability_ax.scatter(rows["ability"], y, color=color, marker="o", s=18, zorder=3, label=variant)
+    ability_ax.axvline(0, color=MUTED_INK, lw=0.8, ls="--")
+    ability_ax.set_yticks(model_positions, models)
+    ability_ax.set_xlabel("Ability (points per question)")
+    ability_ax.set_title("Current members", loc="left")
+    _horizontal_grid(ability_ax)
+    spread_rows = type_spreads.set_index("variant").loc[variants]
+    spread_positions = np.arange(len(variants))
+    for variant_index, (variant, color) in enumerate(zip(variants, colors, strict=True)):
+        row = spread_rows.loc[variant]
+        y = spread_positions[variant_index]
+        spread_ax.hlines(y + 0.14, row["prior_low_90"], row["prior_high_90"], color=color, lw=1.3, ls="--")
+        spread_ax.scatter(row["prior_median"], y + 0.14, color=color, marker="s", s=19)
+        spread_ax.hlines(y - 0.14, row["posterior_low_90"], row["posterior_high_90"], color=color, lw=2.2)
+        spread_ax.scatter(row["posterior_median"], y - 0.14, color=color, marker="o", s=19)
+    spread_ax.set_yticks(spread_positions, variants)
+    spread_ax.invert_yaxis()
+    spread_ax.set_xlabel("Across-type spread (points)")
+    spread_ax.set_title("Prior (dashed squares) and posterior (solid circles)", loc="left", fontsize=10)
+    _horizontal_grid(spread_ax)
+    fig.legend(
+        [
+            Line2D([], [], marker="o", ls="", color=color, label=variant)
+            for variant, color in zip(variants, colors, strict=True)
+        ],
+        variants,
+        loc="lower center",
+        bbox_to_anchor=(0.5, 0.02),
+        ncol=4,
+        fontsize=8,
+    )
+    fig.suptitle(title, x=0.01, ha="left", fontweight="bold", fontsize=13)
+    fig.tight_layout(rect=(0, 0.12, 1, 0.93))
+    return fig
+
+
 LABEL_OFFSETS = ((4, 3), (4, -11), (4, 13), (4, -21), (4, 23), (4, -31), (-4, 3), (-4, -11), (-4, 13), (-4, -21))
 
 

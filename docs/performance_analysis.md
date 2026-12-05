@@ -1775,6 +1775,40 @@ logs a WARNING and contributes nothing; an optional slug whose file is missing i
 is how a probed-but-empty successor tournament is meant to behave. `label` and `prior_label` are
 the provenance strings a record carries, so they are the round names and not paths.
 
+### Optional ability fit for a round
+
+Round construction and `write_round_outputs` do not fit model abilities. To opt in, pass a current
+trace-review index explicitly to the maintained `round_ability` entry point after building the dataset:
+
+```python
+from metaculus_bot.performance_analysis.round_ability import fit_round_ability
+
+dataset = build_round_dataset(spec)
+write_round_outputs(dataset)
+fit_round_ability(dataset, index_dir=Path("backtests/trace_index"))
+```
+
+`fit_round_ability(dataset)` returns `None` and reads or writes nothing. Supplying `index_dir` runs
+an offline CPU fit using the shared hierarchical model and writes its standard tables and diagnostics
+under `<round_dir>/model_ability/`. The usual `spec`, `draws`, `tune`, `chains` and `seed` fitting arguments
+are available; `spec` here is the model's `Spec` enum, rather than the round's `RoundSpec`.
+
+The perf pulls alone do not provide the shared fit's member-row table. Build the trace index from the
+current round and telemetry archive using the maintained trace-review tooling (`docs/trace_review.md`)
+before requesting this lane. For an already staged round, the offline index command is
+`make trace_index ARGS="--perf-dataset scratch/residual_<date>/perf_all_tagged.json --skip-fresh-pull --platforms metaculus"`.
+The function loads rankable member rows through the shared loader, keeps
+only Metaculus questions present in the round, and rejects mismatched question types or configuration
+eras before sampling. It does not refresh the index or fetch anything. Use an index rebuilt after any
+re-resolution, since the round does not rescore the index's stored member values against new outcomes.
+
+`summary.json` includes `round_coverage`: round questions with and without rankable members, questions
+in the index outside the round, and selected member rows before the shared cohort and sparse-model
+exclusions. Those exclusions remain in the standard ability summary. Missing member rows contribute
+no inferred score. Read these coverage counts and the fit diagnostics before interpreting comparisons;
+this lane keeps the existing model-ability treatment of record sources and does not change round
+headline aggregates.
+
 ### What the spine does, in order
 
 1. Loads the prior round's tagged file once, and reads three things off it: the baselines this

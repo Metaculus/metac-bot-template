@@ -12,6 +12,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 from metaculus_bot.backtest import estimate
+from metaculus_bot.backtest.ability_report import write_model_ability_report
 from metaculus_bot.backtest.analysis.data import load_runs
 from metaculus_bot.backtest.analysis.report import analyze
 from metaculus_bot.backtest.experiments import EXPERIMENTS
@@ -60,6 +61,11 @@ def _add_analysis_parser(subs: argparse._SubParsersAction) -> None:
     analysis.add_argument("--json-output", type=Path)
 
 
+def _validate_report_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    if args.command == "report" and args.model_ability_arm is not None and not args.model_ability:
+        parser.error("--model-ability-arm requires --model-ability")
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     subs = parser.add_subparsers(dest="command", required=True)
@@ -97,6 +103,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             sub.add_argument("--mcmc-chains", type=positive_int, default=DEFAULT_CHAINS)
             sub.add_argument("--mcmc-seed", type=int)
             sub.add_argument("--smoke-checks", action="store_true")
+            sub.add_argument(
+                "--model-ability", action="store_true", help="Fit pooled ability on saved model/arm scores"
+            )
+            sub.add_argument("--model-ability-arm", help="Fit only this arm (requires --model-ability)")
     _add_analysis_parser(subs)
     convert = subs.add_parser("convert-legacy")
     source = convert.add_mutually_exclusive_group(required=True)
@@ -105,6 +115,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     convert.add_argument("--prompt-trim-dir", type=Path)
     convert.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
+    _validate_report_args(parser, args)
     if getattr(args, "models", None) and len(args.models) != len(set(args.models)):
         parser.error("--models must not contain duplicates")
     if getattr(args, "questions", None) and getattr(args, "questions_file", None):
@@ -243,8 +254,11 @@ def _report(args: argparse.Namespace) -> int:
         ),
         output,
         args.smoke_checks,
+        args.model_ability,
+        args.model_ability_arm,
     )
     experiment.write_report(inputs)
+    write_model_ability_report(inputs)
     return 0
 
 

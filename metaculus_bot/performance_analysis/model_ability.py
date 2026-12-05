@@ -29,7 +29,9 @@ import numpy as np
 import numpyro
 import numpyro.distributions as dist
 import pandas as pd
+from numpyro import handlers
 from numpyro.infer import MCMC, NUTS
+from numpyro.infer.reparam import ExplicitReparam
 from scipy.sparse import coo_matrix, csr_matrix
 from scipy.sparse.csgraph import connected_components, shortest_path
 from scipy.stats import halfnorm
@@ -75,10 +77,7 @@ ENDPOINT_PRIOR_SD = 10.0
 TREND_KNOT_QUANTILES = (0.05, 0.35, 0.65, 0.95)
 DAYS_PER_YEAR = 365.25
 TREND_ORIGIN = date(2025, 1, 1)
-# About 60 smooth parameters with the question offsets integrated out; no divergences at 0.95 in the prototypes.
 TARGET_ACCEPT = 0.95
-# Small simulated hierarchies (four vendors, eight models) diverged once per 32,000 draws on half the seeds at 0.95.
-HIERARCHICAL_TARGET_ACCEPT = 0.99
 INTERVAL_LEVELS = (80, 90, 95)
 LOG_LIKELIHOOD_CHUNK = 2000
 
@@ -350,7 +349,7 @@ def linking_table(data: AbilityData) -> pd.DataFrame:
 class HierarchyDesign:
     """What the hierarchical fit knows about each model and row beyond the scores.
 
-    The trend basis is a natural cubic spline of release date, each column centered and scaled over the fitted models;
+    The release-date trend basis has each column centered and scaled over the fitted models;
     `endpoint_code` is +1/2 on a free-route row and -1/2 on a standard-route row of a model seen on both, else 0.
     """
 
@@ -367,6 +366,7 @@ class HierarchyDesign:
     cell_index: np.ndarray
     endpoint_code: np.ndarray
     endpoint_models: tuple[str, ...]
+    trend: str = "spline"
 
 
 def years_since_origin(day: date) -> float:
@@ -386,19 +386,37 @@ def natural_spline_basis(x: np.ndarray, knots: np.ndarray) -> np.ndarray:
     return np.column_stack(columns)
 
 
-def hierarchy_design(data: AbilityData, releases: Mapping[str, ModelRelease] = MODEL_RELEASES) -> HierarchyDesign:
-    """Vendor, tier, release-date spline, model-by-period cells and the endpoint coding for a prepared dataset."""
+def hierarchy_design(
+    data: AbilityData,
+    releases: Mapping[str, ModelRelease] = MODEL_RELEASES,
+    *,
+    trend: str = "spline",
+    knot_quantiles: tuple[float, ...] = TREND_KNOT_QUANTILES,
+) -> HierarchyDesign:
+    """Vendor, tier, release-date trend, model-by-period cells and endpoint coding for a prepared dataset."""
     missing = [model for model in data.models if model not in releases]
     if missing:
         raise ValueError(f"no release date or tier for {missing}; add them to constants.MODEL_RELEASES")
     vendor_names = [vendor_of(model) for model in data.models]
     vendors = tuple(vendor for vendor in VENDOR_PATTERNS if vendor in vendor_names)
     release_years = np.array([years_since_origin(releases[model].released) for model in data.models])
-    knots = np.quantile(release_years, TREND_KNOT_QUANTILES)
-    if len(np.unique(knots)) != len(knots):
+    if trend not in {"spline", "linear", "quadratic"}:
+        raise ValueError(f"unknown release-date trend: {trend}")
+    quantiles = np.asarray(knot_quantiles)
+    if trend == "spline" and (
+        len(quantiles) < 3
+        or not np.isfinite(quantiles).all()
+        or ((quantiles < 0) | (quantiles > 1)).any()
+        or (np.diff(quantiles) <= 0).any()
+    ):
+        raise ValueError("spline knot quantiles must be increasing, in [0, 1], with at least three knots")
+    knots = np.quantile(release_years, quantiles) if trend == "spline" else np.array([])
+    if trend == "spline" and len(np.unique(knots)) != len(knots):
         raise ValueError(f"trend knots collapse on these release dates: {knots}")
-    raw_basis = natural_spline_basis(release_years, knots)
+    raw_basis = _trend_basis(release_years, knots, trend)
     center, scale = raw_basis.mean(axis=0), raw_basis.std(axis=0)
+    if not np.isfinite(scale).all() or (scale <= 0).any():
+        raise ValueError("release-date trend basis has a constant or non-finite column")
     row_cells = list(zip(data.rows["model"].astype(str), data.rows[PERIOD_COLUMN].astype(str), strict=True))
     cells = tuple(sorted(set(row_cells)))
     endpoint_models, endpoint_code = _endpoint_coding(data.rows)
@@ -416,6 +434,7 @@ def hierarchy_design(data: AbilityData, releases: Mapping[str, ModelRelease] = M
         cell_index=np.array([cells.index(cell) for cell in row_cells]),
         endpoint_code=endpoint_code,
         endpoint_models=endpoint_models,
+        trend=trend,
     )
 
 
@@ -429,7 +448,14 @@ def _endpoint_coding(rows: pd.DataFrame) -> tuple[tuple[str, ...], np.ndarray]:
 
 def trend_basis_at(design: HierarchyDesign, release_years: np.ndarray) -> np.ndarray:
     """The fitted trend's basis at other release dates (for drawing the curve)."""
-    return (natural_spline_basis(release_years, design.knots) - design.basis_center) / design.basis_scale
+    return (_trend_basis(release_years, design.knots, design.trend) - design.basis_center) / design.basis_scale
+
+
+def _trend_basis(x: np.ndarray, knots: np.ndarray, trend: str) -> np.ndarray:
+    if trend == "spline":
+        return natural_spline_basis(x, knots)
+    degree = 1 if trend == "linear" else 2
+    return np.column_stack([x**power for power in range(1, degree + 1)])
 
 
 def restrict_design(design: HierarchyDesign, rows_kept: np.ndarray) -> HierarchyDesign:
@@ -471,18 +497,29 @@ def hierarchical_ability_model(
     small_tier: Any,
     trend_basis: Any,
     slots: tuple[Any, Any, Any, Any],
+    spread_prior_sd: Any = SPREAD_PRIOR_SD,
+    type_spread_prior_sd: Any = SPREAD_PRIOR_SD,
 ) -> None:
     """theta[m, t] = mu[vendor] + trend(release) + tier + delta[m] + gamma[m, t]; rows add a per-period deviation.
 
-    Every deviation is non-centered (a unit normal times its learned spread). The flat question offset is integrated
-    out as in `ability_model`, so abilities are centered across models within each type, per draw.
+    Gaussian deviations use non-centered coordinates near zero spread and approach centering at large spreads.
+    The flat question offset is integrated out as in `ability_model`, so abilities are centered across models within
+    each type, per draw.
     """
     question_slots, vendor_slots, type_slots, cell_slots = slots
     n_models, n_types = small_tier.shape[0], type_slots.shape[0]
     ability_type = _sample_type_abilities(
-        vendor_index, small_tier, trend_basis, n_vendors=vendor_slots.shape[0], n_types=n_types
+        vendor_index,
+        small_tier,
+        trend_basis,
+        n_vendors=vendor_slots.shape[0],
+        n_types=n_types,
+        spread_prior_sd=spread_prior_sd,
+        type_spread_prior_sd=type_spread_prior_sd,
     )
-    period_effect = jnp.asarray(numpyro.deterministic("period_effect", _deviation("period", [cell_slots.shape[0]])))
+    period_effect = jnp.asarray(
+        numpyro.deterministic("period_effect", _deviation("period", [cell_slots.shape[0]], spread_prior_sd))
+    )
     endpoint_effect = jnp.asarray(numpyro.sample("endpoint_effect", dist.Normal(0.0, ENDPOINT_PRIOR_SD)))
     mean = ability_type[model_index, row_type_index] + period_effect[cell_index] + endpoint_effect * endpoint_code
     scale = _sample_noise_scale(n_models, n_types, model_index, row_type_index)
@@ -490,26 +527,42 @@ def hierarchical_ability_model(
     numpyro.factor("scores", jnp.sum(log_likelihood))
 
 
-def _deviation(name: str, shape: list[int]) -> Any:
-    """A non-centered normal deviation: unit normals `<name>_z` times a half-normal spread `tau_<name>`."""
-    spread = jnp.asarray(numpyro.sample(f"tau_{name}", dist.HalfNormal(SPREAD_PRIOR_SD)))
-    return spread * jnp.asarray(numpyro.sample(f"{name}_z", dist.Normal(0.0, 1.0).expand(shape)))
+def _deviation(name: str, shape: list[int], prior_sd: Any = SPREAD_PRIOR_SD) -> Any:
+    """Gaussian deviations with half-normal spreads and bounded sensitivity to sampled normal coordinates."""
+    transform = dist.transforms.ComposeTransform(
+        [dist.transforms.AffineTransform(0.0, prior_sd).inv, dist.transforms.SoftplusTransform().inv]
+    )
+    # Softplus avoids the exponential upper-tail curvature of the default positive transform.
+    with handlers.reparam(config={f"tau_{name}": ExplicitReparam(transform)}):
+        spread = jnp.asarray(numpyro.sample(f"tau_{name}", dist.HalfNormal(prior_sd)))
+    normal_transform = dist.transforms.AffineTransform(0.0, jnp.hypot(1.0, spread / SPREAD_PRIOR_SD))
+    # The effect's sensitivity to its normal coordinate stays bounded as the spread grows.
+    with handlers.reparam(config={f"{name}_z": ExplicitReparam(normal_transform)}):
+        normal = jnp.asarray(numpyro.sample(f"{name}_z", dist.Normal(0.0, 1.0).expand(shape)))
+    return spread * normal
 
 
 def _sample_type_abilities(
-    vendor_index: Any, small_tier: Any, trend_basis: Any, *, n_vendors: int, n_types: int
+    vendor_index: Any,
+    small_tier: Any,
+    trend_basis: Any,
+    *,
+    n_vendors: int,
+    n_types: int,
+    spread_prior_sd: Any = SPREAD_PRIOR_SD,
+    type_spread_prior_sd: Any = SPREAD_PRIOR_SD,
 ) -> Any:
     """theta[m, t] centered across models within each type (the flat offsets leave only contrasts identified)."""
     n_models = small_tier.shape[0]
     trend_coef = numpyro.sample("trend_coef", dist.Normal(0.0, TREND_COEF_PRIOR_SD).expand([trend_basis.shape[1]]))
     tier_effect = jnp.asarray(numpyro.sample("tier_effect", dist.Normal(0.0, TIER_PRIOR_SD)))
     theta = (
-        _deviation("vendor", [n_vendors])[vendor_index]
+        _deviation("vendor", [n_vendors], spread_prior_sd)[vendor_index]
         + trend_basis @ trend_coef
         + tier_effect * small_tier
-        + _deviation("model", [n_models])
+        + _deviation("model", [n_models], spread_prior_sd)
     )
-    theta_type = theta[:, None] + _deviation("type", [n_models, n_types])
+    theta_type = theta[:, None] + _deviation("type", [n_models, n_types], type_spread_prior_sd)
     return jnp.asarray(numpyro.deterministic("ability_type", theta_type - theta_type.mean(axis=0)))
 
 
@@ -543,12 +596,18 @@ def fit_ability(
     tune: int = DEFAULT_TUNE,
     chains: int = DEFAULT_CHAINS,
     seed: int = 0,
+    spread_prior_scale: float = 1.0,
+    type_spread_prior_scale: float = 1.0,
 ) -> az.InferenceData:
     """NUTS on the marginal model, one chain per CPU device (sequential, with numpyro's warning, if JAX started first).
 
     The hierarchical fit stores each row's model-by-period cell and endpoint code as constant data, so a saved fit
-    carries what `question_log_likelihood` needs.
+    carries what `question_log_likelihood` needs. `spread_prior_scale` multiplies all four hierarchical spread
+    priors; `type_spread_prior_scale` additionally multiplies the model-by-type spread prior.
     """
+    scales = np.array([spread_prior_scale, type_spread_prior_scale])
+    if not np.isfinite(scales).all() or (scales <= 0).any():
+        raise ValueError("hierarchical prior scales must be finite and positive")
     shape = (spec, len(data.scores), len(data.question_keys), len(data.models), len(data.types))
     common = {
         "scores": data.scores,
@@ -569,7 +628,7 @@ def fit_ability(
         draws=draws,
         tune=tune,
         chains=chains,
-        shape=(*shape, len(design.vendors), len(design.cells)),
+        shape=(*shape, len(design.vendors), len(design.cells), design.trend_basis.shape[1]),
     )
     slots = (
         np.zeros(len(data.question_keys)),
@@ -586,9 +645,16 @@ def fit_ability(
         small_tier=design.small_tier,
         trend_basis=design.trend_basis,
         slots=slots,
+        spread_prior_sd=SPREAD_PRIOR_SD * spread_prior_scale,
+        type_spread_prior_sd=SPREAD_PRIOR_SD * spread_prior_scale * type_spread_prior_scale,
     )
     constant_data = {"cell_index": design.cell_index, "endpoint_code": design.endpoint_code}
-    return az.from_numpyro(mcmc, constant_data=constant_data, dims={name: ["row"] for name in constant_data})
+    inference = az.from_numpyro(mcmc, constant_data=constant_data, dims={name: ["row"] for name in constant_data})
+    inference.posterior.attrs.update(
+        spread_prior_sd=SPREAD_PRIOR_SD * spread_prior_scale,
+        type_spread_prior_sd=SPREAD_PRIOR_SD * spread_prior_scale * type_spread_prior_scale,
+    )
+    return inference
 
 
 @functools.cache
@@ -596,10 +662,7 @@ def _sampler(model: Callable[..., None], *, draws: int, tune: int, chains: int, 
     """One compiled sampler per model, size and settings; `shape` is only a cache key (reuse across sizes fails)."""
     del shape
     return MCMC(
-        NUTS(
-            model,
-            target_accept_prob=HIERARCHICAL_TARGET_ACCEPT if model is hierarchical_ability_model else TARGET_ACCEPT,
-        ),
+        NUTS(model, target_accept_prob=TARGET_ACCEPT),
         num_warmup=tune,
         num_samples=draws,
         num_chains=chains,
@@ -744,9 +807,11 @@ def period_deviation_table(data: AbilityData, inference: az.InferenceData) -> pd
 
 def spread_table(inference: az.InferenceData) -> pd.DataFrame:
     """Each learned spread against its half-normal prior: posterior median and 90% interval beside the prior's."""
-    prior_quantiles = np.asarray(halfnorm.ppf([0.05, 0.5, 0.95], scale=SPREAD_PRIOR_SD), dtype=float)
     records = []
     for name in ("vendor", "model", "type", "period"):
+        key = "type_spread_prior_sd" if name == "type" else "spread_prior_sd"
+        prior_sd = inference.posterior.attrs.get(key, SPREAD_PRIOR_SD)
+        prior_quantiles = np.asarray(halfnorm.ppf([0.05, 0.5, 0.95], scale=prior_sd), dtype=float)
         draws = posterior_draws(inference, f"tau_{name}")
         low, median, high = np.quantile(draws, [0.05, 0.5, 0.95])
         records.append(
@@ -784,9 +849,11 @@ def trend_curve(
     inference: az.InferenceData,
     days: Sequence[date],
     releases: Mapping[str, ModelRelease] = MODEL_RELEASES,
+    *,
+    design: HierarchyDesign | None = None,
 ) -> pd.DataFrame:
     """The shared release-date trend at `days`: posterior mean and 90% interval, centered on the fitted models."""
-    design = hierarchy_design(data, releases)
+    design = hierarchy_design(data, releases) if design is None else design
     basis = trend_basis_at(design, np.array([years_since_origin(day) for day in days]))
     curve = posterior_draws(inference, "trend_coef") @ basis.T
     low, high = np.quantile(curve, [0.05, 0.95], axis=0)

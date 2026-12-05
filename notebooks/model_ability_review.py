@@ -2,6 +2,7 @@
 # [tool.marimo.display]
 # theme = "dark"
 # ///
+
 import marimo
 
 __generated_with = "0.26.0"
@@ -17,6 +18,7 @@ with app.setup:
     logging.getLogger("forecasting_tools").setLevel(logging.ERROR)
 
     import json
+    from typing import cast
 
     import marimo as mo
     import numpy as np
@@ -27,13 +29,28 @@ with app.setup:
     from metaculus_bot.performance_analysis import model_ability_checks as checks
     from metaculus_bot.performance_analysis import model_ability_plots as plots
 
-    ROOT = mo.notebook_dir().parent
+    notebook_directory = mo.notebook_dir()
+    if notebook_directory is None:
+        raise ValueError("the model-ability review must run from a saved notebook")
+    ROOT = notebook_directory.parent
     INDEX_DIR = ROOT / "backtests" / "trace_index"
     FIT_ROOT = ROOT / "scratch" / "model_ability" / "fits"
     FIGURES = ROOT / "scratch" / "model_ability" / "figures"
     SEED = 20261204
     FOLDS = 10
     FORWARD_CUTOFF = pd.Timestamp("2026-10-01", tz="UTC")
+    EARLIER_FORWARD_CUTOFF = pd.Timestamp("2026-08-01", tz="UTC")
+    SCORED_CURRENT_MODELS = ("gpt-6.1-sol", "claude-opus-5.5", "gemini-4-argon")
+    REDUCED_KNOT_QUANTILES = (0.1, 0.5, 0.9)
+    ROBUSTNESS_VARIANTS = (
+        ("Baseline four-knot spline", "baseline", "spline", ability.TREND_KNOT_QUANTILES, 1.0, 1.0),
+        ("Linear trend", "linear", "linear", ability.TREND_KNOT_QUANTILES, 1.0, 1.0),
+        ("Quadratic trend", "quadratic", "quadratic", ability.TREND_KNOT_QUANTILES, 1.0, 1.0),
+        ("Reduced-knot spline", "reduced_knots", "spline", REDUCED_KNOT_QUANTILES, 1.0, 1.0),
+        ("Wider type spread prior", "wide_type", "spline", ability.TREND_KNOT_QUANTILES, 1.0, 2.0),
+        ("Half spread priors", "half_spread", "spline", ability.TREND_KNOT_QUANTILES, 0.5, 1.0),
+        ("Double spread priors", "double_spread_bounded_normal", "spline", ability.TREND_KNOT_QUANTILES, 2.0, 1.0),
+    )
     RECOVERY_REPLICATIONS = 8
     TYPE_NAMES = {
         "binary": "Binary",
@@ -57,7 +74,7 @@ def _():
     data = ability.prepare_ability_data(member_rows)
     pooled_data = ability.prepare_ability_data(member_rows, merge_free_routes=False)
     assert data.question_keys == pooled_data.question_keys
-    inference = ability.fit_or_load(data, fit_dir / "hierarchical.nc")
+    inference = ability.fit_or_load(data, fit_dir / "hierarchical_bounded_normal.netcdf")
     pooled = ability.fit_or_load(pooled_data, fit_dir / "main.nc", spec=ability.Spec.POOLED)
     diagnostics = ability.fit_diagnostics(inference)
     ability.fit_diagnostics(pooled)
@@ -65,11 +82,21 @@ def _():
     table = ability.ability_table(data, inference).assign(released=lambda frame: frame["model"].map(released))
     pooled_table = ability.ability_table(pooled_data, pooled)
     latest = table.loc[table["last_submitted"] == table["last_submitted"].max(), "model"].tolist()
-    return data, diagnostics, fit_dir, inference, latest, manifest, pooled, pooled_data, pooled_table, table
+    return (
+        data,
+        diagnostics,
+        fit_dir,
+        inference,
+        latest,
+        pooled,
+        pooled_data,
+        pooled_table,
+        table,
+    )
 
 
 @app.cell
-def _(data, diagnostics, latest, manifest):
+def _(data, diagnostics):
     _mix = ", ".join(f"{TYPE_NAMES[t].lower()} {w:.0%}" for t, w in ability.PRODUCTION_TYPE_MIX.items())
     _first, _last = data.rows["submitted_at"].min(), data.rows["submitted_at"].max()
     mo.md(
@@ -91,7 +118,6 @@ def _(data, diagnostics, latest, manifest):
     {diagnostics["max_r_hat"]:.3f}.
     """
     )
-    return
 
 
 @app.cell
@@ -103,7 +129,6 @@ def _(data, inference, latest, table):
         table, title="Every member on one scale; no current member is clearly ahead of another", highlight=latest
     )
     plots.save_figure(_fig, FIGURES, "ability_forest")
-    return
 
 
 @app.cell
@@ -116,7 +141,6 @@ def _(latest, table):
     intervals a median {_width:.0f} points wide; every pairwise 90% interval among them includes zero.
     """
     )
-    return
 
 
 @app.cell
@@ -152,7 +176,6 @@ def _(inference, trend):
     the newest models' estimates come mostly from their vendor and release date.
     """
     )
-    return
 
 
 @app.cell
@@ -164,7 +187,6 @@ def _(data, inference, table):
         _by_type, title="Ability by question type, models used since 18 May 2026", type_names=TYPE_NAMES
     )
     plots.save_figure(_fig, FIGURES, "ability_by_type")
-    return
 
 
 @app.cell
@@ -176,13 +198,13 @@ def _(inference):
     {_type["posterior_median"]:.1f} points, small next to the gaps between models.
     """
     )
-    return
 
 
 @app.cell
 def _():
-    mo.md(r"""## Why one model scored differently in two periods""")
-    return
+    mo.md("""
+    ## Why one model scored differently in two periods
+    """)
 
 
 @app.cell
@@ -205,10 +227,16 @@ def _(data):
     _free, _paid = list(windows)
     for _pair in (f"{GROK} minus kimi-k2-0905", f"{GROK} minus qwen3-235b-a22b-thinking-2507"):
         _row = _wide.loc[_pair]
-        assert _row[("low", _paid)] < _row[("high", _free)], f"title says {_pair} held level across the windows"
-        assert _row[("low", _free)] < _row[("high", _paid)], f"title says {_pair} held level across the windows"
+        assert cast(float, _row[("low", _paid)]) < cast(float, _row[("high", _free)]), (
+            f"title says {_pair} held level across the windows"
+        )
+        assert cast(float, _row[("low", _free)]) < cast(float, _row[("high", _paid)]), (
+            f"title says {_pair} held level across the windows"
+        )
     for _pair in ("o3 minus kimi-k2-0905", "gpt-5 minus kimi-k2-0905"):
-        assert _wide.loc[_pair, ("low", _paid)] > _wide.loc[_pair, ("estimate", _free)], f"title says {_pair} widened"
+        assert cast(float, _wide.loc[_pair, ("low", _paid)]) > cast(float, _wide.loc[_pair, ("estimate", _free)]), (
+            f"title says {_pair} widened"
+        )
     _fig = plots.grouped_intervals(
         grok_gaps,
         title="In the paid-route weeks o3 and gpt-5 pulled ahead; grok-4-fast held level with kimi and qwen",
@@ -217,7 +245,6 @@ def _(data):
         caption="Bars: 90% bootstrap intervals over questions. The two route windows do not overlap in time.",
     )
     plots.save_figure(_fig, FIGURES, "grok_route_windows")
-    return
 
 
 @app.cell
@@ -236,7 +263,6 @@ def _(data, pooled_table):
     near kimi.
     """
     )
-    return
 
 
 @app.cell
@@ -256,11 +282,15 @@ def _(data, inference):
         caption="Bars: 90% bootstrap intervals over questions.",
     )
     _post = gemini[gemini["group"] == ability.PERIOD_NAMES["post_flip"]].set_index("label")
-    assert _post.loc["numeric and discrete", "high"] < 0, "title says the dip is in numeric questions"
-    assert _post.loc["binary and multiple choice", "low"] < 0 < _post.loc["binary and multiple choice", "high"]
+    assert cast(float, _post.loc["numeric and discrete", "high"]) < 0, "title says the dip is in numeric questions"
+    assert (
+        cast(float, _post.loc["binary and multiple choice", "low"])
+        < 0
+        < cast(float, _post.loc["binary and multiple choice", "high"])
+    )
     deviations = ability.period_deviation_table(data, inference)
     plots.save_figure(_fig, FIGURES, "gemini_periods")
-    return deviations, gemini
+    return (deviations,)
 
 
 @app.cell
@@ -280,13 +310,13 @@ def _(data, deviations, inference):
     and a handful of minimum scores is small against numeric noise of about {_noise:.0f} points.
     """
     )
-    return
 
 
 @app.cell
 def _():
-    mo.md(r"""## The new specification against the previous one""")
-    return
+    mo.md("""
+    ## The new specification against the previous one
+    """)
 
 
 @app.cell
@@ -335,7 +365,7 @@ def _(data, fit_dir, pooled_data):
             lambda spec=_spec, frame=_data: checks.kfold_by_question(frame, spec=spec, folds=FOLDS, seed=SEED),
         )
         _held_out[("forward", _spec)] = ability.table_or_load(
-            fit_dir / f"forward_{_spec}.parquet",
+            fit_dir / f"forward_{_spec}_095.parquet",
             lambda spec=_spec, frame=_data: checks.held_out_scores(
                 frame, checks.questions_submitted_from(frame, FORWARD_CUTOFF), spec=spec, seed=SEED
             ),
@@ -348,7 +378,8 @@ def _(data, fit_dir, pooled_data):
         )
         for check in ("kfold", "forward")
     }
-    return (held_out,)
+    forward_hierarchical = _held_out[("forward", ability.Spec.HIERARCHICAL)]
+    return forward_hierarchical, held_out
 
 
 @app.cell
@@ -399,13 +430,241 @@ def _(comparison, current_widths):
     date. Leave-one-out agrees but is unreliable on a few heavy-tailed questions. The current members' 90% intervals shrink from about {_old_width:.0f} to {_new_width:.0f} points.
     """
     )
-    return
 
 
 @app.cell
 def _():
-    mo.md(r"""## Checks""")
-    return
+    mo.md("""
+    ## Robustness to trend and spread assumptions
+    """)
+
+
+@app.cell
+def _(data, fit_dir, forward_hierarchical, inference):
+    if not forward_hierarchical["spec"].eq(str(ability.Spec.HIERARCHICAL)).all():
+        raise ValueError("the robustness comparison needs the baseline hierarchical holdout")
+    sensitivity_fits = {"baseline": inference}
+    sensitivity_designs = {}
+    for _, _key, _trend, _knots, _spread_scale, _type_scale in ROBUSTNESS_VARIANTS:
+        sensitivity_designs[_key] = ability.hierarchy_design(data, trend=_trend, knot_quantiles=_knots)
+        if _key != "baseline":
+            sensitivity_fits[_key] = ability.fit_or_load(
+                data,
+                fit_dir / f"robustness_{_key}.netcdf",
+                design=sensitivity_designs[_key],
+                seed=SEED,
+                spread_prior_scale=_spread_scale,
+                type_spread_prior_scale=_type_scale,
+            )
+    return sensitivity_designs, sensitivity_fits
+
+
+@app.cell
+def _(data, sensitivity_fits):
+    ability_tables = []
+    type_spread_tables = []
+    diagnostic_rows = []
+    for label, _key, _, _, _, _ in ROBUSTNESS_VARIANTS:
+        variant_inference = sensitivity_fits[_key]
+        model_table = ability.ability_table(data, variant_inference)
+        model_table["rank"] = np.arange(1, len(model_table) + 1)
+        ability_tables.append(model_table.assign(variant=label))
+        type_spread = ability.spread_table(variant_inference)
+        type_spread_tables.append(type_spread[type_spread["spread"] == "type"].assign(variant=label))
+        _variant_diagnostics = ability.fit_diagnostics(variant_inference)
+        diagnostic_rows.append(
+            {
+                "variant": label,
+                "max_r_hat": _variant_diagnostics["max_r_hat"],
+                "min_ess_bulk": _variant_diagnostics["min_ess_bulk"],
+                "divergences": _variant_diagnostics["divergences"],
+            }
+        )
+    all_sensitivity = pd.concat(ability_tables, ignore_index=True)
+    if not set(SCORED_CURRENT_MODELS).issubset(data.models):
+        raise ValueError("the scored current-member cohort is absent from the prepared data")
+    current_sensitivity = pd.concat(
+        [
+            all_sensitivity[all_sensitivity["variant"] == label]
+            .set_index("model")
+            .loc[list(SCORED_CURRENT_MODELS)]
+            .reset_index()
+            for label, *_ in ROBUSTNESS_VARIANTS
+        ],
+        ignore_index=True,
+    )
+    type_spread_sensitivity = pd.concat(type_spread_tables, ignore_index=True)
+    sensitivity_diagnostics = pd.DataFrame.from_records(diagnostic_rows)
+    robustness_tables = {
+        "current_members": current_sensitivity,
+        "type_spreads": type_spread_sensitivity,
+    }
+    all_sensitivity.to_csv(ROOT / "scratch" / "model_ability" / "robustness_all_models.csv", index=False)
+    type_spread_sensitivity.to_csv(ROOT / "scratch" / "model_ability" / "robustness_type_spread.csv", index=False)
+    sensitivity_diagnostics.to_csv(ROOT / "scratch" / "model_ability" / "robustness_diagnostics.csv", index=False)
+    _fig = plots.ability_robustness_summary(
+        current_sensitivity,
+        type_spread_sensitivity,
+        title="Current-member ability and type-spread sensitivity",
+    )
+    plots.save_figure(_fig, FIGURES, "ability_robustness")
+    current_sensitivity[["variant", "model", "rank", "ability", "ability_low_90", "ability_high_90"]].round(1)
+    return (
+        current_sensitivity,
+        robustness_tables,
+        sensitivity_diagnostics,
+        type_spread_sensitivity,
+    )
+
+
+@app.cell
+def _(sensitivity_diagnostics):
+    sensitivity_diagnostics.round(3)
+
+
+@app.cell
+def _(data, fit_dir, forward_hierarchical, sensitivity_designs):
+    _test = checks.questions_submitted_from(data, FORWARD_CUTOFF)
+    _baseline = forward_hierarchical.assign(spec="Baseline four-knot spline")
+    trend_score_rows = [
+        {
+            "variant": "Baseline four-knot spline",
+            "questions": len(_baseline),
+            "log score difference": 0.0,
+            "standard error": 0.0,
+        }
+    ]
+    for _label, _key in (
+        ("Linear trend", "linear"),
+        ("Quadratic trend", "quadratic"),
+        ("Reduced-knot spline", "reduced_knots"),
+    ):
+        _scores = ability.table_or_load(
+            fit_dir / f"robustness_forward_20261001_{_key}.parquet",
+            lambda design=sensitivity_designs[_key]: checks.held_out_scores(
+                data,
+                _test,
+                spec=ability.Spec.HIERARCHICAL,
+                design=design,
+                seed=SEED,
+            ),
+        )
+        if not np.array_equal(_scores["question_key"].to_numpy(), _baseline["question_key"].to_numpy()):
+            raise ValueError(f"{_label} and the baseline scored different held-out questions")
+        _comparison = checks.paired_elpd_difference(
+            pd.concat([_scores.assign(spec=_label), _baseline], ignore_index=True), _label, "Baseline four-knot spline"
+        )
+        trend_score_rows.append(
+            {
+                "variant": _label,
+                "questions": _comparison["questions"],
+                "log score difference": _comparison["elpd_difference"],
+                "standard error": _comparison["standard_error"],
+            }
+        )
+    trend_time_scores = pd.DataFrame.from_records(trend_score_rows)
+    trend_time_scores.to_csv(ROOT / "scratch" / "model_ability" / "robustness_time_scores_20261001.csv", index=False)
+    trend_time_scores.round(1)
+    return (trend_time_scores,)
+
+
+@app.cell
+def _(data, fit_dir, pooled_data, trend_time_scores):
+    if trend_time_scores.empty:
+        raise ValueError("the earlier cutoff comparison requires the trend holdouts")
+    _october_scores = {}
+    for _spec, _frame in ((ability.Spec.POOLED, pooled_data), (ability.Spec.HIERARCHICAL, data)):
+        _october_scores[_spec] = ability.table_or_load(
+            fit_dir / f"forward_{_spec}_095.parquet",
+            lambda spec=_spec, frame=_frame: checks.held_out_scores(
+                frame,
+                checks.questions_submitted_from(frame, FORWARD_CUTOFF),
+                spec=spec,
+                seed=SEED,
+            ),
+        )
+    _october = checks.paired_elpd_difference(
+        pd.concat([_october_scores[spec] for spec in ability.Spec]), ability.Spec.HIERARCHICAL, ability.Spec.POOLED
+    )
+    _early_scores = {}
+    for _spec, _frame in ((ability.Spec.POOLED, pooled_data), (ability.Spec.HIERARCHICAL, data)):
+        _early_scores[_spec] = ability.table_or_load(
+            fit_dir / f"forward_20260801_{_spec}_095.parquet",
+            lambda spec=_spec, frame=_frame: checks.held_out_scores(
+                frame,
+                checks.questions_submitted_from(frame, EARLIER_FORWARD_CUTOFF),
+                spec=spec,
+                seed=SEED,
+            ),
+        )
+    _early = checks.paired_elpd_difference(
+        pd.concat([_early_scores[spec] for spec in ability.Spec]), ability.Spec.HIERARCHICAL, ability.Spec.POOLED
+    )
+    time_score_sensitivity = pd.DataFrame.from_records(
+        [
+            {
+                "cutoff": f"{FORWARD_CUTOFF:%Y-%m-%d}",
+                "questions": _october["questions"],
+                "hierarchical minus pooled": _october["elpd_difference"],
+                "standard error": _october["standard_error"],
+            },
+            {
+                "cutoff": f"{EARLIER_FORWARD_CUTOFF:%Y-%m-%d}",
+                "questions": _early["questions"],
+                "hierarchical minus pooled": _early["elpd_difference"],
+                "standard error": _early["standard_error"],
+            },
+        ]
+    )
+    time_score_sensitivity.to_csv(
+        ROOT / "scratch" / "model_ability" / "robustness_hierarchy_vs_pooled.csv", index=False
+    )
+    time_score_sensitivity.round(1)
+    return (time_score_sensitivity,)
+
+
+@app.cell
+def _(data, robustness_tables, time_score_sensitivity, trend_time_scores):
+    _october = time_score_sensitivity.iloc[0]
+    _august = time_score_sensitivity.iloc[1]
+    _trend_summary = "; ".join(
+        f"{row['variant']}: {row['log score difference']:+.1f} (SE {row['standard error']:.1f})"
+        for _, row in trend_time_scores.iloc[1:].iterrows()
+    )
+    _current = robustness_tables["current_members"]
+    _baseline = _current[_current["variant"] == "Baseline four-knot spline"].set_index("model")
+    _alternatives = _current[_current["variant"] != "Baseline four-knot spline"]
+    _largest_shift = (
+        _alternatives.assign(shift=lambda frame: (frame["ability"] - frame["model"].map(_baseline["ability"])).abs())
+        .sort_values("shift", ascending=False)
+        .iloc[0]
+    )
+    _type = robustness_tables["type_spreads"].set_index("variant")
+    _baseline_type = _type.loc["Baseline four-knot spline"]
+    _wide_type = _type.loc["Wider type spread prior"]
+    mo.md(
+        f"""
+    Across all {len(data.scores):,} scored forecasts on {len(data.question_keys):,} questions, the same scored current members
+    remain in the cohort: {", ".join(SCORED_CURRENT_MODELS)}. Across the trend and spread alternatives, the largest
+    current-member mean shift is {_largest_shift["shift"]:.1f} points for {_largest_shift["model"]} under
+    {_largest_shift["variant"]}; trend time-score changes versus baseline are {_trend_summary}. The hierarchical fit's
+    time-score lead over pooled is {_october["hierarchical minus pooled"]:+.1f} (SE {_october["standard error"]:.1f})
+    on {_october["questions"]} questions after 1 October and {_august["hierarchical minus pooled"]:+.1f}
+    (SE {_august["standard error"]:.1f}) on {_august["questions"]} after 1 August; these windows overlap. Across-type
+    spread changes from {_baseline_type["posterior_median"]:.1f} (90% {_baseline_type["posterior_low_90"]:.1f} to
+    {_baseline_type["posterior_high_90"]:.1f}) under the baseline prior to {_wide_type["posterior_median"]:.1f}
+    (90% {_wide_type["posterior_low_90"]:.1f} to {_wide_type["posterior_high_90"]:.1f}) under the wider type prior.
+    gpt-6.2-astra replaced Argon but has no scored forecasts. Full model variants and diagnostics are in
+    `scratch/model_ability/REVISION_NOTES.md` and `scratch/model_ability/robustness_all_models.csv`.
+    """
+    )
+
+
+@app.cell
+def _():
+    mo.md("""
+    ## Checks
+    """)
 
 
 @app.cell
@@ -422,7 +681,6 @@ def _(data, fit_dir, inference):
         title=f"Simulated on the real design, 90% intervals cover the true ability {_coverage:.0%} of the time",
     )
     plots.save_figure(_fig, FIGURES, "recovery")
-    return
 
 
 @app.cell
@@ -457,7 +715,6 @@ def _(inference):
         reference=None,
     )
     plots.save_figure(_fig, FIGURES, "spreads")
-    return
 
 
 @app.cell
@@ -470,7 +727,6 @@ def _(inference):
     below flagships (90% {_tier[0]:+.0f} to {_tier[2]:+.0f}).
     """
     )
-    return
 
 
 @app.cell
@@ -493,7 +749,6 @@ def _(data):
       listing dates.
     """
     )
-    return
 
 
 if __name__ == "__main__":

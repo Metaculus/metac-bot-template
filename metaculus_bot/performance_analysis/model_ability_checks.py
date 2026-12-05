@@ -344,6 +344,7 @@ def held_out_scores(
     spec: Spec,
     seed: int,
     releases: Mapping[str, ModelRelease] = MODEL_RELEASES,
+    design: HierarchyDesign | None = None,
     **fit_settings: Any,
 ) -> pd.DataFrame:
     """Fit on the questions outside `test` and score the `test` questions; the strict gate applies to the fit.
@@ -353,7 +354,12 @@ def held_out_scores(
     """
     train_data, train_rows = subset_questions(data, ~test)
     test_data, test_rows = subset_questions(data, test)
-    design = hierarchy_design(data, releases) if spec is Spec.HIERARCHICAL else None
+    if spec is Spec.HIERARCHICAL:
+        design = hierarchy_design(data, releases) if design is None else design
+        if len(design.cell_index) != len(data.scores) or len(design.endpoint_code) != len(data.scores):
+            raise ValueError("the full-data design does not match the held-out data rows")
+    elif design is not None:
+        raise ValueError("the pooled specification has no hierarchy design")
     inference = fit_ability(
         train_data,
         spec=spec,
@@ -391,7 +397,7 @@ def kfold_by_question(data: AbilityData, *, spec: Spec, folds: int, seed: int, *
     return pd.concat(tables, ignore_index=True)
 
 
-def paired_elpd_difference(scores: pd.DataFrame, better: Spec, worse: Spec) -> dict[str, float]:
+def paired_elpd_difference(scores: pd.DataFrame, better: Spec | str, worse: Spec | str) -> dict[str, float]:
     """Sum over questions of elpd(better) - elpd(worse), with its standard error from the per-question differences."""
     wide = scores.pivot(index="question_key", columns="spec", values="elpd")
     if wide.isna().any().any():

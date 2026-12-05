@@ -1444,6 +1444,8 @@ class ReportInputs:
     mcmc_seed: int
     output_dir: Path
     smoke_checks: bool = False
+    model_ability: bool = False
+    model_ability_arm: str | None = None
 
 
 def _selected_runs(inputs: ReportInputs) -> list[RunData]:
