@@ -147,8 +147,9 @@ Each has cost real work at least once. The group's pointer carries the reasoning
 
 - A prompt rule survives only if the pipeline needs it, it scaffolds the model's reasoning, or it corrects a measured
   failure with no shorter form. State it once as a named constant.
-- Every surviving rule has a presence pin and every removed one an absence pin in `tests/prompts/`, and no base-prompt
-  rule may appear in the three stacking prompts.
+- Prompt tests check the formatter, never wording (global rule #no-brittle-tests): each question type renders,
+  placeholders are filled, and the STRUCTURED FORECAST block round-trips through the parser. Delete text and
+  constant pins in `tests/prompts/` when you touch them. No base-prompt rule belongs in the three stacking prompts.
 
 **Analysis** (`docs/performance_analysis.md`; per-round procedure in the residual playbook)
 

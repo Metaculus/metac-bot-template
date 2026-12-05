@@ -196,8 +196,8 @@ it. Step 4 depends on the merge. Step 5 is independent housekeeping.
    (a) Grade-based gap-fill v1 filter and dedupe in code: the analyzer emits per-gap structured
    fields `answerable_now`, `already_in_first_pass` and `same_need_as`; gaps failing them are
    dropped; no second LLM pass; the cap stays 4. Files: `metaculus_bot/research/targeted.py`
-   (analyzer schema), `metaculus_bot/prompts.py` (`gap_fill_analyzer_prompt`), pins in
-   `tests/prompts/` with a presence pin per the `docs/prompts.md` rules.
+   (analyzer schema) and `metaculus_bot/prompts.py` (`gap_fill_analyzer_prompt`); prompt tests
+   check formatting and parser contracts, never wording.
    (b) The shared fetch ladder per `fetch_ladder_unification_plan_2026-09-09.md`: six migration
    commits with golden replay tests. The 86 pre-existing comment findings in `tools.py`,
    `fetch_outcomes.py`, `provenance.py`, `derived_api.py` and `test_agentic_tools.py` move to docs in

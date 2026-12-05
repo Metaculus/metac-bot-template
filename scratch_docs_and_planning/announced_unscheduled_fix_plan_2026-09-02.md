@@ -14,9 +14,7 @@ prod emits the market header) and F6 (four copies of the same prompt-render test
 sixteen of the twenty report-only items. Free gates green at a598854: `make lint` clean, `make
 typecheck` 0 errors, `make lint_imports` 6/6 contracts, `make deps` clean, `make test` 6815 passed /
 22 skipped / 5 deselected in 145 s. No paid call was made in either pass. One path §11 below names
-has moved since: the wording pins are no longer in `tests/test_prompts.py`, which the forge pass split
-into `tests/prompts/test_base_prompt_rules.py`, `test_structured_block.py` and
-`test_research_clauses.py` with the shared builders in `tests/prompt_builders.py`.
+has moved since: prompt coverage now checks the formatter and parser contract, never wording.
 
 Rendered prompt sizes came in above §7's targets by 12% (binary), 11% (MC), 8% (numeric) and 6%
 (analyzer), because of the operator's own §7.2 keeps, principle 3's per-rule reason clauses, and
@@ -276,8 +274,7 @@ exactly one place, with its reason.
   of disposition; log score punishes narrow-and-wrong far more than wide). No separate output line.
   The calibration paragraph then shrinks to a pointer, so the guidance lives in one place. Keep the
   even-handed wording the 2026-07 width audit settled on (no directional push toward wide or
-  narrow); `tests/test_open_bound_guidance.py` pins the old FORECASTABILITY text and must be
-  updated, not deleted.
+  narrow); prompt tests check the formatter and parser contract, never wording.
 - **Gap-fill analyzer:** drop the "Most questions have 0-2 real gaps; a few have 3-5" counts (the
   analyzer fills every slot regardless: 55 to 77% of records sit at the cap, and "3-5" is stale
   against `GAP_FILL_MAX_GAPS = 4`); keep "DO NOT invent gaps for completeness" with its reason
@@ -363,9 +360,7 @@ call, not the whole numeric block; `_check_percentiles` should accept ties the w
 - Before each removal, principle 6 (trace the why in git). Before each merge of duplicates,
   principle 3 (keep the one-clause reason).
 - Done means: gates green on the merged tree; rendered prompt sizes re-measured and within about 5%
-  of §7's targets; every receipted correction present exactly once with its reason (grep); every
-  wording pin in `tests/test_prompts.py` and `tests/test_open_bound_guidance.py` updated rather than
-  deleted; AGENTS.md "Prompts" section rewritten to name the constants that remain and to record in
+  of §7's targets; every receipted correction present exactly once with its reason (grep); prompt tests check the formatter and parser contract, never wording; AGENTS.md "Prompts" section rewritten to name the constants that remain and to record in
   one sentence each what was removed and why (with the audit paths); `/forge` run on the new diff
   with FIX findings applied (in a Workflow, pass `stallMs: 600_000` on every `agent()` call, or run
   heavy stages as direct agents).

@@ -238,7 +238,7 @@ importable.
   varied historically; when a table or file from the resolution source is fetched, deliver the computed
   answer and the rows behind it verbatim; do not state or compute the forecast itself in tool calls or
   code during research (the forecast belongs to the final turn).
-- Presence pins for each new rule in `tests/prompts/`, each stated once as a named constant
+- Prompt tests check the formatter and parser contract, never wording; each new rule is stated once as a named constant
   (`docs/prompts.md`).
 
 **WI-5. Opus forecasts by continuing the loop conversation.**

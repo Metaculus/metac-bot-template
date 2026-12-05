@@ -1255,8 +1255,8 @@ skip date questions at an explicit seam, and the ghost scorer counts them as uns
 The scoring reader and the edge-case review in
 `scratch_docs_and_planning/mantic_research_2026-09-08/` priced what the Metaculus-shaped prompts
 and numeric repairs cost under Mantic's baseline scoring, and the Phase 2 merge ships the fixes.
-Every prompt clause is a named constant in `prompts.py` with its reason and has presence and
-absence pins under `tests/prompts/`. The Mantic-gated clauses (the out-of-range base rate, the
+Every prompt clause is a named constant in `prompts.py` with its reason. Prompt tests check the
+formatter and parser contract, never wording. The Mantic-gated clauses (the out-of-range base rate, the
 multi-resolution rule, the scoring grid and the series-variant reading) appear in no stacking
 prompt; the two platform-aware scoring texts are the exception, because the three stacking
 prompts already carried the same wording: `_scoring_sentence` renders in all three and
