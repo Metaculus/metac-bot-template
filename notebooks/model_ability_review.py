@@ -81,11 +81,12 @@ def _(data, diagnostics, latest, manifest):
 
     **Data.** {len(data.scores):,} forecasts by {len(data.models)} models on {len(data.question_keys):,} resolved
     Metaculus questions, {_first.day} {_first:%b %Y} to {_last.day} {_last:%b %Y}, all rows. Each forecast is scored
-    alone with Metaculus's log score.
+    alone with Metaculus's baseline log score (a binary forecast earns 100 points for certainty on the outcome, 0 for
+    50%).
 
     **Model.** Score = question difficulty + ability + noise. Ability combines the vendor, one release-date trend
-    shared by all vendors, a small-or-fast tier, the model, and the question type; a per-period deviation absorbs
-    drift after pipeline changes. The headline weights question types by the bot's mix ({_mix}). Units: points per
+    shared by all vendors, a small-or-fast tier, the model, and the question type; a deviation per model and period
+    absorbs drift when the bot's setup changed (18 May and 21 July 2026). The headline weights question types by the bot's mix ({_mix}). Units: points per
     question against the average model. Sampler: {diagnostics["divergences"]} divergences, largest R-hat
     {diagnostics["max_r_hat"]:.3f}.
     """
@@ -148,7 +149,7 @@ def _(inference, trend):
     The trend rises through spring 2026, then flattens, but few models sit on its late part: by
     {_end["released"]:%B %Y} its 90% band spans {_end["low"]:+.0f} to {_end["high"]:+.0f} points. Models deviate from
     their vendor, date and tier by only {_spreads.loc["model", "posterior_median"]:.1f} points (posterior median), so
-    this structure, not new comparisons between eras, carries the newest members' estimates.
+    the newest models' estimates come mostly from their vendor and release date.
     """
     )
     return
@@ -172,7 +173,7 @@ def _(inference):
     mo.md(
         f"""
     Per-type abilities stay close to each model's average: the learned spread across types is
-    {_type["posterior_median"]:.1f} points, so no question type reorders the models.
+    {_type["posterior_median"]:.1f} points, small next to the gaps between models.
     """
     )
     return
@@ -192,7 +193,7 @@ def _(data):
     for _route, _name in ((ability.FREE_ROUTE, "free"), (ability.STANDARD_ROUTE, "paid")):
         _rows = _grok[_grok["route"] == _route]
         _first, _last = _rows["submitted_at"].min(), _rows["submitted_at"].max()
-        _label = f"{_name} route, {_first.day} {_first:%b} to {_last.day} {_last:%b %Y}"
+        _label = f"{_name} route, {_first.day} {_first:%b} to {_last.day} {_last:%b %Y} ({len(_rows)} questions)"
         windows[_label] = np.isin(_keys, _rows["forecast_key"].unique())
     grok_gaps = checks.paired_gaps_by_window(
         data,
@@ -230,9 +231,9 @@ def _(data, pooled_table):
         f"""
     grok-4-fast ran on OpenRouter's free route for two weeks, then the paid route; the previous fit put the two
     {_gap:.1f} points apart. The free route forecast {len(_free)} of the {_questions} questions in its weeks, and grok
-    held level with kimi and qwen in both windows. Instead o3 and gpt-5 pulled ahead in the paid weeks by avoiding the
-    large misses the others made. The free weeks held almost no large misses, so they separate no models, and the
-    previous fit placed the free route near o3 and the paid route near kimi.
+    held level with kimi and qwen in both windows. Instead o3 and gpt-5 pulled ahead in the paid weeks by avoiding
+    large misses. The free weeks held almost none, so the previous fit placed the free route near o3 and the paid route
+    near kimi.
     """
     )
     return
@@ -250,7 +251,7 @@ def _(data, inference):
     _fig = plots.grouped_intervals(
         gemini,
         title=f"{GEMINI}: the May-to-July dip is in numeric questions",
-        xlabel="Score minus the question's mean member score (points)",
+        xlabel="Score minus the mean score of all models on the question (points)",
         groups=[ability.PERIOD_NAMES[p] for p in ability.PERIOD_NAMES],
         caption="Bars: 90% bootstrap intervals over questions.",
     )
@@ -263,18 +264,20 @@ def _(data, inference):
 
 
 @app.cell
-def _(deviations, inference):
+def _(data, deviations, inference):
+    _noise = ability.type_weights(data, inference).set_index("question_type").loc["numeric", "noise_sd"]
     _endpoint = np.quantile(ability.posterior_draws(inference, "endpoint_effect"), [0.05, 0.5, 0.95])
     _gem = deviations[deviations["model"] == GEMINI].set_index("period").loc["post_flip"]
     mo.md(
         f"""
-    {GEMINI} lost points from 18 May to 21 July 2026 on numeric questions: outcomes just past its outer percentiles
-    took the minimum score under that period's narrower numeric tails. Later, its numeric scores recovered and a few
-    confident binary misses cost it instead.
+    {GEMINI} lost points from 18 May to 21 July 2026 on numeric questions. In that period the bot turned each model's
+    percentiles into a distribution with almost no probability past the outer ones, so outcomes just outside gemini's
+    narrow ranges took the lowest score. Later its numeric scores recovered and binary misses cost it instead.
 
-    The new fit treats grok's routes as one model plus a route term of {_endpoint[1]:+.1f} points (90%
-    {_endpoint[0]:+.1f} to {_endpoint[2]:+.1f}), and reads gemini's dip mostly as noise: its fitted deviation for
-    the period is {_gem["deviation"]:+.1f} points.
+    The new fit treats grok's routes as one model plus a route term (free minus paid) of {_endpoint[1]:+.1f} points,
+    90% {_endpoint[0]:+.1f} to {_endpoint[2]:+.1f}, which cannot separate route from weeks. It shrinks gemini's
+    May-to-July deviation to {_gem["deviation"]:+.1f} points, because such deviations prove small across all models
+    and a handful of minimum scores is small against numeric noise of about {_noise:.0f} points.
     """
     )
     return
@@ -389,12 +392,11 @@ def _(comparison, current_widths):
     assert _forward[2] > 2 * _forward[3], "the text says the new specification predicts later questions better"
     mo.md(
         f"""
-    The table scores each specification by the log density of held-out questions' scores. Random cross-validation
+    The table gives the summed log density of held-out questions' scores. Random cross-validation
     cannot separate them ({_kfold[2]:+.1f}, standard error {_kfold[3]:.1f}). On the {_forward[1]} questions after
     {FORWARD_CUTOFF.day} {FORWARD_CUTOFF:%B %Y}, fitted on earlier ones, the new one leads by {_forward[2]:.0f}
     (standard error {_forward[3]:.1f}), because it places models with few earlier questions from their vendor and
-    date. Leave-one-out agrees with cross-validation but is unreliable on a few heavy-tailed
-    questions. The current members' 90% intervals shrink from about {_old_width:.0f} to {_new_width:.0f} points.
+    date. Leave-one-out agrees but is unreliable on a few heavy-tailed questions. The current members' 90% intervals shrink from about {_old_width:.0f} to {_new_width:.0f} points.
     """
     )
     return
@@ -463,8 +465,8 @@ def _(inference):
     _tier = np.quantile(ability.posterior_draws(inference, "tier_effect"), [0.05, 0.5, 0.95])
     mo.md(
         f"""
-    Abilities simulated on the real pattern of who forecast what are recovered with calibrated intervals, though
-    extremes are pulled toward the vendor and date prediction. Small or fast models score {abs(_tier[1]):.0f} points
+    Abilities simulated on the real pattern of who forecast what are recovered, with 90% intervals that cover the
+    truth at least as often as stated, though extremes are pulled toward the vendor and date prediction. Small or fast models score {abs(_tier[1]):.0f} points
     below flagships (90% {_tier[0]:+.0f} to {_tier[2]:+.0f}).
     """
     )
@@ -478,19 +480,15 @@ def _(data):
         f"""
     ## What would help
 
-    Replaying older models on archived questions that resolved after their training cutoffs would add direct links
-    between eras, but the paid calls are hard to justify for a ranking that does not change the roster (backlog
-    task-64).
+    Replaying older models on archived questions resolved after their training cutoffs would link eras directly, but
+    the paid calls are hard to justify for a ranking that does not change the roster.
 
     Metaculus holds question-level scores for the bots it runs on many LLMs; outside teams see only summed
-    tournament scores. This model applied to those scores would place far more LLMs on one scale, with many more
-    questions each. The code is `metaculus_bot/performance_analysis/model_ability.py`.
+    tournament scores. This model applied to those scores would place far more LLMs on one scale. The code is `metaculus_bot/performance_analysis/model_ability.py`.
 
     ## Limitations
 
     - Ability is a model's own forecast scored alone, not its contribution to the published aggregate.
-    - The vendor and trend structure carries most of the newest members' estimates; a model that breaks its vendor's
-      pattern would be misplaced until it has many questions.
     - {len(_secondary)} release dates come from secondary sources ({", ".join(_secondary)}); the rest are OpenRouter
       listing dates.
     """
