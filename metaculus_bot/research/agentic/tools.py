@@ -1,4 +1,4 @@
-"""The four tools the gap-fill v2 driver calls, and this caller's half of the fetch ladder.
+"""The tools the gap-fill v2 driver calls, and this caller's half of the fetch ladder.
 
 The handlers are here (``search_news``, ``search_web``, ``fetch``, ``read_document``) and so is
 ``build_gap_fill_tools``, whose list order is the order the driver sees. What used to be here and is
@@ -26,17 +26,23 @@ Detail: ``docs/agentic_gap_fill.md`` "The fetch ladder".
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
+import mimetypes
 import os
 from collections.abc import Sequence
 from dataclasses import replace
+from pathlib import Path
 from time import monotonic
 from urllib.parse import urlparse
+
+from asknews_sdk.errors import APIError
 
 from metaculus_bot.constants import (
     ASKNEWS_BACKOFF_SECS,  # noqa: F401  # re-export: tests read the AskNews retry ladder's constants off this module
     ASKNEWS_CLIENT_ID_ENV,
     ASKNEWS_MAX_TRIES,  # noqa: F401  # re-export: see ASKNEWS_BACKOFF_SECS above
+    ASKNEWS_OUT_OF_CREDITS_CODE,
     ASKNEWS_SECRET_ENV,
     DOCUMENT_DIGEST_TOP_K,
     EXA_API_KEY_ENV,
@@ -44,15 +50,23 @@ from metaculus_bot.constants import (
     GOOGLE_API_KEY_ENV,
     RESOLUTION_SOURCE_URL_CONTEXT_MAX_ATTEMPTS,
 )
-from metaculus_bot.research import document_cache, document_text, fetch_markers, source_presentation
-from metaculus_bot.research.agentic import ladder_adapter, local_document
+from metaculus_bot.research import (
+    document_cache,
+    document_text,
+    fetch_markers,
+    source_presentation,
+)
+from metaculus_bot.research import (
+    providers as research_providers,
+)
+from metaculus_bot.research.agentic import ladder_adapter, local_document, python_tool
 from metaculus_bot.research.agentic.dispatch import tool_content_body_budget
 from metaculus_bot.research.agentic.fetch_outcomes import (
     DOCUMENT_NEEDED_METHOD,
     PlainFetchResult,
     _fetch_plain_url_block,
 )
-from metaculus_bot.research.agentic.image_tools import ImageViewState, view_acquired_image, view_image
+from metaculus_bot.research.agentic.image_tools import ImageRequest, ImageViewState, view_acquired_image, view_images
 from metaculus_bot.research.agentic.tool_backends import (
     _asknews_evidence_passages,
     _call_asknews_search,
@@ -70,10 +84,12 @@ from metaculus_bot.research.agentic.tool_descriptions import (
     _VIEW_IMAGE_PARAMETERS,
     FETCH_DESCRIPTION,
     READ_DOCUMENT_DESCRIPTION,
+    RUN_PYTHON_DESCRIPTION,
     SEARCH_NEWS_DESCRIPTION,
     SEARCH_WEB_DESCRIPTION,
     VIEW_IMAGE_DESCRIPTION,
 )
+from metaculus_bot.research.agentic.tool_schemas import RUN_PYTHON_PARAMETERS
 from metaculus_bot.research.agentic.types import EvidencePagination, EvidencePassage, ToolOutcome, ToolSpec
 from metaculus_bot.research.fetch_ladder import run_cache
 from metaculus_bot.research.fetch_ladder.context import LadderContext, LocalReadReceipt, QuestionRungBudget
@@ -591,7 +607,16 @@ def _log_ladder_markers(result: FetchResult) -> None:
         logger.info(line)
 
 
+def _asknews_disabled_outcome() -> ToolOutcome:
+    return ToolOutcome(
+        content_markdown="AskNews is out of credits for this month. search_news is disabled for the rest of the run; use search_web.",
+        method="news",
+    )
+
+
 async def search_news(query: str) -> ToolOutcome:
+    if research_providers.asknews_out_of_credits():
+        return _asknews_disabled_outcome()
     client_id = os.getenv(ASKNEWS_CLIENT_ID_ENV)
     secret = os.getenv(ASKNEWS_SECRET_ENV)
     if not client_id or not secret:
@@ -601,6 +626,13 @@ async def search_news(query: str) -> ToolOutcome:
         )
     try:
         articles = await _call_asknews_search(query)
+        if research_providers.asknews_out_of_credits():
+            return _asknews_disabled_outcome()
+    except APIError as exc:
+        if exc.code == ASKNEWS_OUT_OF_CREDITS_CODE:
+            research_providers.mark_asknews_out_of_credits()
+            return _asknews_disabled_outcome()
+        return _format_fetch_error(f"AskNews search failed: {type(exc).__name__}: {exc}", method="news")
     except Exception as exc:  # noqa: BLE001  # HARNESS-SCAN-EXEMPT-broad-except  # tool-handler soft-fail boundary: a dead provider becomes a tool result the driver can read, never a loop crash
         return _format_fetch_error(f"AskNews search failed: {type(exc).__name__}: {exc}", method="news")
     return ToolOutcome(
@@ -733,7 +765,7 @@ async def _acquire_local_document(url: str, *, ctx: LadderContext | None = None)
             local_refusal=PlainFetchResult(
                 status="error",
                 method="local_navigation",
-                text="This URL is a raster image; use view_image(url, crop) to inspect its pixels.",
+                text="This URL is a raster image; use view_image with an images list to inspect its pixels.",
                 links=[],
                 url=cached_image.url,
                 content_type=cached_image.content_type,
@@ -1127,7 +1159,7 @@ async def _free_route_outcome(
     if held.local_refusal is not None:
         message = held.local_refusal.text
         if held.local_refusal.local_kind == "image":
-            message = f"{message} Use view_image(url, crop) to inspect its pixels."
+            message = f"{message} Use view_image with an images list to inspect its pixels."
         return ToolOutcome(
             content_markdown=message,
             method=held.local_refusal.method,
@@ -1241,8 +1273,34 @@ def question_ladder_context(*, session: object | None = None) -> LadderContext:
     return LadderContext(shared=QuestionRungBudget(), host_sems=_FETCH_HOST_SEMAPHORES, session=session)
 
 
+def _attach_local_file(url: str, outcome: ToolOutcome) -> ToolOutcome:
+    current_workspace = python_tool.workspace.get(None)
+    if current_workspace is not None:
+        artifact = run_cache.source_read_for(url)
+        if artifact is not None:
+            body = artifact.source.body if isinstance(artifact, run_cache.ImageRead) else artifact.body
+            content_type = (
+                artifact.source.content_type if isinstance(artifact, run_cache.ImageRead) else artifact.content_type
+            )
+            if body:
+                suffix = (
+                    Path(urlparse(url).path).suffix
+                    or mimetypes.guess_extension((content_type or "").split(";")[0])
+                    or ".bin"
+                )
+                filename = hashlib.sha256(url.encode()).hexdigest()[:16] + suffix
+                (current_workspace.path / filename).write_bytes(body)
+                current_workspace.sources[filename] = url
+                outcome.local_file = filename
+            else:
+                outcome.local_file = "unavailable"
+        else:
+            outcome.local_file = "unavailable (source may have been read remotely)"
+    return outcome
+
+
 def build_gap_fill_tools(question_topic: str, *, ctx: LadderContext | None = None) -> list[ToolSpec]:
-    """The four tools the driver sees, in the order it sees them.
+    """The tools the driver sees, in the order it sees them.
 
     ``ctx`` is the question's fetch-ladder context (:func:`question_ladder_context`), captured into
     the two handlers that fetch. None means one fresh budget per call, which is what a direct call
@@ -1258,7 +1316,7 @@ def build_gap_fill_tools(question_topic: str, *, ctx: LadderContext | None = Non
         sheet: str | None = None,
     ) -> ToolOutcome:
         """``fetch`` with the question-scoped ladder and image state bound."""
-        return await fetch(
+        outcome = await fetch(
             url,
             start_char,
             member,
@@ -1266,6 +1324,17 @@ def build_gap_fill_tools(question_topic: str, *, ctx: LadderContext | None = Non
             question_topic=question_topic,
             ctx=ctx,
             image_state=image_state,
+        )
+        return _attach_local_file(url, outcome)
+
+    async def _run_python(code: str, input_files: list[str]) -> ToolOutcome:
+        current_workspace = python_tool.workspace.get()
+        return await python_tool.run_python(
+            code,
+            current_workspace.path,
+            current_workspace.sources,
+            input_files,
+            max_output_chars=current_workspace.max_result_chars,
         )
 
     async def _read_document_public(
@@ -1280,15 +1349,23 @@ def build_gap_fill_tools(question_topic: str, *, ctx: LadderContext | None = Non
         merely invented — ``ladder_exhausted: true`` would skip the free ladder. Resolves
         ``read_document`` as a module attribute at call time, so the suite's patches still land.
         """
-        return await read_document(url, ask, member, sheet, ctx=ctx, image_state=image_state)
+        outcome = await read_document(url, ask, member, sheet, ctx=ctx, image_state=image_state)
+        return _attach_local_file(url, outcome)
 
     async def _acquire_image(url: str) -> PlainFetchResult:
         return await _fetch_via_ladder(url, query=question_topic, pol=GAP_FILL_FETCH_POLICY, ctx=ctx)
 
-    async def _view_image_public(url: str, crop: list[int] | None = None) -> ToolOutcome:
-        return await view_image(url, crop, state=image_state, acquire=_acquire_image)
+    async def _view_image_public(images: list[ImageRequest]) -> ToolOutcome:
+        return await view_images(images, state=image_state, acquire=_acquire_image)
 
     tools = [
+        ToolSpec(
+            name="run_python",
+            description=RUN_PYTHON_DESCRIPTION,
+            parameters=RUN_PYTHON_PARAMETERS,
+            handler=_run_python,
+            timeout_s=python_tool.PYTHON_TIMEOUT_S + 5,
+        ),
         ToolSpec(
             name="search_news",
             description=SEARCH_NEWS_DESCRIPTION,
@@ -1327,6 +1404,9 @@ def build_gap_fill_tools(question_topic: str, *, ctx: LadderContext | None = Non
             timeout_s=70,
         ),
     ]
+
+    if research_providers.asknews_out_of_credits():
+        tools = [tool for tool in tools if tool.name != "search_news"]
 
     # Importing known_api.tools at module scope would complete the agentic package import through
     # agentic.types while agentic.__init__ is still importing this module.

@@ -172,7 +172,7 @@ def safe_cdf_bounds(
     ``0.2 * 200 / N`` max-step formulas, where ``N = cdf_size - 1``.
 
     ``question_id`` / ``model_name`` only label the ``CDF_MAXSTEP_CLIP`` marker emitted
-    when the max-step cap displaces mass; they are absent on the ablation/pooling callers,
+    when the max-step cap displaces mass; they are absent on offline pooling callers,
     where the repair is not a production forecast.
     """
     # Work on a copy to avoid mutating callers unexpectedly

@@ -113,11 +113,8 @@ def _block_network_egress(request: pytest.FixtureRequest, monkeypatch: pytest.Mo
     calls those tests exist to make. So the ``live`` exemption is load-bearing for
     ``make test_live``, not merely belt-and-suspenders.
 
-    See also ``metaculus_bot.ablation.offline_replay.no_network()`` — a scoped
-    context manager (ablation replay only) that blocks ``socket.getaddrinfo`` at
-    the DNS level; this autouse guard is complementary, blocking ``connect`` /
-    ``connect_ex`` at the socket level so it also catches literal-IP connects that
-    skip DNS resolution entirely. Different scopes on purpose; don't consolidate.
+    This autouse guard blocks ``connect`` / ``connect_ex`` at the socket level,
+    including literal-IP connects that skip DNS resolution.
     """
     if _egress_guard_exempt(request):
         return

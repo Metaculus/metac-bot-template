@@ -18,7 +18,9 @@ from metaculus_bot.research.fetch_ladder.policy import LadderPolicy
 from metaculus_bot.research.fetch_ladder.throttle import matched_throttle_phrase
 from metaculus_bot.research.fetch_ladder.verdict import HtmlVerdict, PageExtraction
 from metaculus_bot.research.http_fetch import DatawrapperChartRef, pdf_parse_semaphore
+from metaculus_bot.research.image_assets import ImageReadError, normalize_image
 from metaculus_bot.research.image_leads import ImageLead
+from metaculus_bot.research.page_digest import digest_image
 from metaculus_bot.research.resolution_body_text import _truncate_with_marker
 from metaculus_bot.research.resolution_fetch_result import FetchResult, FetchRoute
 from metaculus_bot.research.source_documents import ParsedSource
@@ -126,6 +128,11 @@ class HtmlRead:
     links: tuple[str, ...]
     routing_body: bytes
     image_leads: tuple[ImageLead, ...] = ()
+    body: bytes = b""
+
+    @property
+    def retained_bytes(self) -> int:
+        return len(self.body)
 
     def _prepare(self, policy: LadderPolicy, *, route: FetchRoute) -> tuple[HtmlVerdict, bool] | FetchResult | None:
         if policy.verdict.body_route(self.content_type or "", self.routing_body, self.url) != "html":
@@ -312,6 +319,11 @@ class TextRead:
     content_type: str | None
     lead: str = ""
     routing_body: bytes = b""
+    body: bytes = b""
+
+    @property
+    def retained_bytes(self) -> int:
+        return len(self.body)
 
     def present(self, policy: LadderPolicy, *, query: str, route: FetchRoute, now: datetime) -> FetchResult | None:
         del query, now
@@ -352,6 +364,11 @@ class PdfRead:
     url: str
     http_status: int
     content_type: str | None
+    body: bytes = b""
+
+    @property
+    def retained_bytes(self) -> int:
+        return len(self.body)
 
     def present(self, policy: LadderPolicy, *, query: str, route: FetchRoute, now: datetime) -> FetchResult | None:
         del now
@@ -380,10 +397,11 @@ class SourceRead:
     http_status: int
     content_type: str | None
     source: ParsedSource
+    body: bytes = b""
 
     @property
     def retained_bytes(self) -> int:
-        return self.source.retained_bytes
+        return self.source.retained_bytes + len(self.body)
 
     def present(self, policy: LadderPolicy, *, query: str, route: FetchRoute, now: datetime) -> FetchResult:
         del now
@@ -474,6 +492,47 @@ class ImageRead:
             navigation_only=True,
         )
 
+    async def present_image(
+        self, policy: LadderPolicy, *, query: str, route: FetchRoute, now: datetime, budget_seconds: float
+    ) -> FetchResult:
+        if policy.caller == "gap_fill_v2":
+            return self.present(policy, query=query, route=route, now=now)
+        started = monotonic()
+        try:
+            image = await asyncio.to_thread(normalize_image, self.source.body, source_url=self.url, final_url=self.url)
+        except ImageReadError:
+            return FetchResult(
+                url=self.url,
+                status="unreadable_document",
+                text="",
+                http_status=self.http_status,
+                content_type=self.source.content_type,
+                status_reason="malformed",
+                route=route,
+            )
+        text = await digest_image(image.png_bytes, query, budget_seconds=budget_seconds - (monotonic() - started))
+        if not text:
+            return FetchResult(
+                url=self.url,
+                status="error",
+                text="",
+                http_status=self.http_status,
+                content_type=self.source.content_type,
+                status_reason="image_reader_failed",
+                route=route,
+            )
+        capped_text = (
+            _truncate_with_marker(text, policy.per_url_max_chars, self.url) if policy.per_url_max_chars else text
+        )
+        return FetchResult(
+            url=self.url,
+            status="success",
+            text=capped_text,
+            http_status=self.http_status,
+            content_type=self.source.content_type,
+            route=route,
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class WaybackRead:
@@ -488,6 +547,10 @@ class WaybackRead:
     live_failure_class: str | None
     live_exc: str | None
     live_server: str | None
+
+    @property
+    def retained_bytes(self) -> int:
+        return getattr(self.artifact, "retained_bytes", 0)
 
     def present(self, policy: LadderPolicy, *, query: str, route: FetchRoute, now: datetime) -> FetchResult | None:
         uncapped_policy = replace(policy, per_url_max_chars=None)
@@ -595,6 +658,10 @@ async def get(url: str, *, policy: LadderPolicy, query: str, now: datetime, budg
         presentation = _present_source(
             entry.artifact, policy, query=query, route=entry.route, now=now, budget_s=budget_s
         )
+    elif isinstance(entry.artifact, ImageRead):
+        presentation = entry.artifact.present_image(
+            policy, query=query, route=entry.route, now=now, budget_seconds=budget_s
+        )
     elif isinstance(entry.artifact, (HtmlRead, WaybackRead)):
         presentation = entry.artifact.present_html(
             policy,
@@ -697,6 +764,16 @@ def local_source_for(url: str) -> ParsedSource | None:
     _CACHE.move_to_end(url)
     _ENTRIES.move_to_end(entry.sequence)
     return entry.artifact.source
+
+
+def source_read_for(url: str) -> SourceRead | HtmlRead | TextRead | PdfRead | ImageRead | None:
+    entry = _CACHE.get(url)
+    if entry is None:
+        return None
+    artifact = entry.artifact
+    if isinstance(artifact, WaybackRead):
+        artifact = artifact.artifact
+    return artifact if isinstance(artifact, (SourceRead, HtmlRead, TextRead, PdfRead, ImageRead)) else None
 
 
 def image_source_for(url: str) -> ImageSource | None:

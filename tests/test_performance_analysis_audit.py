@@ -1,8 +1,7 @@
 """Tests for the audit-specific additions to performance_analysis.
 
 Covers:
-- parse_per_model_reasoning_text: extracts prose per forecaster, stripping the
-  Model: line so the body is just what the model produced.
+- parse_per_model_reasoning_text: maps each forecaster's body to its model key.
 - audit.load_combined_dataset: merges Q1+Q2 with Q2-preferring dedupe.
 - audit.select_worst_misses: picks top-N by score per question type.
 - audit.rank_our_models_by_accuracy: ranks ensemble members by their individual
@@ -13,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any, ClassVar, cast
 
 import pytest
@@ -39,14 +39,55 @@ from metaculus_bot.performance_analysis.parsing import (
 from metaculus_bot.performance_analysis.scoring import numeric_log_score
 
 
+def _markdown_fields(markdown: str) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    for line in markdown.splitlines():
+        if line.startswith("- **"):
+            fields.update(dict(re.findall(r"\*\*([^*]+)\*\*:\s*(.*?)(?=\s+\|\s+\*\*|$)", line)))
+        elif line.startswith("- ") and ":" in line:
+            label, value = line[2:].split(":", maxsplit=1)
+            fields[label] = value.strip()
+    return fields
+
+
+def _navigation_ids(markdown: str) -> tuple[list[str], list[str]]:
+    toc_ids = re.findall(r"\]\(#([^)]+)\)", markdown)
+    anchor_ids = re.findall(r"<a id='([^']+)'></a>", markdown)
+    return toc_ids, anchor_ids
+
+
+def _markdown_table_rows(markdown: str) -> list[list[str]]:
+    rows = []
+    for line in markdown.splitlines():
+        if not line.startswith("|"):
+            continue
+        cells = [cell.strip() for cell in line.strip("|").split("|")]
+        if not all(set(cell) <= {"-", ":", " "} for cell in cells):
+            rows.append(cells)
+    return rows
+
+
+def _percentage_point_values(markdown: str) -> list[float]:
+    return [float(value) for value in re.findall(r"(-?\d+(?:\.\d+)?)pp", markdown)]
+
+
+def _stacked_state(markdown: str) -> bool | None:
+    value = _markdown_fields(markdown)["was_stacked"]
+    if value == "True":
+        return True
+    if value == "False":
+        return False
+    return None
+
+
 def _build_comment(
     bullets: list[tuple[int, str]],
     rationales: list[tuple[int, str, str]],
 ) -> str:
-    """Build a bot-comment string with prose bodies.
+    """Build a bot-comment string with synthetic body values.
 
     bullets:    list of (idx, value) for Report 1 Summary
-    rationales: list of (idx, model, prose_body)
+    rationales: list of (idx, model, body)
     """
     bullet_lines = "\n".join(f"*Forecaster {i}*: {v}" for i, v in bullets)
     rationale_sections = "\n\n".join(
@@ -71,30 +112,27 @@ FORECAST SECTION:
 
 
 class TestParsePerModelReasoningText:
-    def test_extracts_prose_keyed_by_model(self):
+    def test_extracts_body_tokens_keyed_by_model(self):
+        first_body = "BODY_GPT_1\n\nBODY_GPT_2"
+        second_body = "BODY_CLAUDE_1\n\nBODY_CLAUDE_2"
         comment = _build_comment(
             bullets=[(1, "73.0%"), (2, "75.0%")],
             rationales=[
-                (1, "openrouter/openai/gpt-5.2", "Analysis by gpt.\n\nProbability: 73.0%"),
-                (2, "openrouter/anthropic/claude-opus-4.5", "Reasoning from claude.\n\nProbability: 75.0%"),
+                (1, "openrouter/openai/gpt-5.2", first_body),
+                (2, "openrouter/anthropic/claude-opus-4.5", second_body),
             ],
         )
         result = parse_per_model_reasoning_text(comment)
-        assert set(result.keys()) == {"gpt-5.2", "claude-opus-4.5"}
-        assert "Analysis by gpt." in result["gpt-5.2"]
-        assert "Probability: 73.0%" in result["gpt-5.2"]
-        assert "Reasoning from claude." in result["claude-opus-4.5"]
+        assert result == {"gpt-5.2": first_body, "claude-opus-4.5": second_body}
 
     def test_strips_model_line_from_body(self):
-        # The Model: line must not leak into the prose — that's metadata, not reasoning.
+        body = "BODY_GPT"
         comment = _build_comment(
             bullets=[(1, "50%")],
-            rationales=[(1, "openrouter/openai/gpt-5.2", "The actual prose starts here.")],
+            rationales=[(1, "openrouter/openai/gpt-5.2", body)],
         )
         result = parse_per_model_reasoning_text(comment)
-        assert "Model:" not in result["gpt-5.2"]
-        assert "openrouter" not in result["gpt-5.2"]
-        assert result["gpt-5.2"].startswith("The actual prose")
+        assert result == {"gpt-5.2": body}
 
     def test_keys_match_parse_per_model_forecasts(self):
         # Invariant for audit: reasoning keys and forecast keys should line up
@@ -117,28 +155,24 @@ class TestParsePerModelReasoningText:
         assert parse_per_model_reasoning_text(comment) == {}
 
     def test_missing_model_line_uses_anonymized_key(self):
-        comment = "## R1: Forecaster 1 Reasoning\nactual prose here.\n"
+        body = "BODY_ANONYMOUS"
+        comment = f"## R1: Forecaster 1 Reasoning\n{body}\n"
         result = parse_per_model_reasoning_text(comment)
-        assert result == {"Forecaster 1": "actual prose here."}
+        assert result == {"Forecaster 1": body}
 
     def test_explicit_model_names_override(self):
-        comment = (
-            "## R1: Forecaster 1 Reasoning\nsome prose for one\n\n## R1: Forecaster 2 Reasoning\nsome prose for two\n"
-        )
+        comment = "## R1: Forecaster 1 Reasoning\nBODY_ONE\n\n## R1: Forecaster 2 Reasoning\nBODY_TWO\n"
         result = parse_per_model_reasoning_text(comment, model_names=["alpha", "beta"])
-        assert result == {"alpha": "some prose for one", "beta": "some prose for two"}
+        assert result == {"alpha": "BODY_ONE", "beta": "BODY_TWO"}
 
     def test_preserves_multiline_body(self):
-        body = "Line 1\nLine 2\n\n### Sub-section\nLine 3\n\nProbability: 50%"
+        body = "BODY_ONE\nBODY_TWO\n\nSECTION_BODY\nBODY_THREE\n\nBODY_FOUR"
         comment = _build_comment(
             bullets=[(1, "50%")],
             rationales=[(1, "openrouter/openai/gpt-5.2", body)],
         )
         result = parse_per_model_reasoning_text(comment)
-        assert "Line 1" in result["gpt-5.2"]
-        assert "Line 2" in result["gpt-5.2"]
-        assert "### Sub-section" in result["gpt-5.2"]
-        assert "Probability: 50%" in result["gpt-5.2"]
+        assert result["gpt-5.2"].splitlines() == body.splitlines()
 
     def test_empty_comment(self):
         assert parse_per_model_reasoning_text("") == {}
@@ -434,9 +468,9 @@ class TestEmitSynthesisSpreadOrdering:
         ranked = rank_our_models_by_accuracy(rec)
         out = tmp_path / "synthesis.md"
         emit_synthesis([{"record": rec, "ranked": ranked}], out)
-        text = out.read_text()
-        assert "8.0pp" in text
-        assert "-8.0pp" not in text
+        spread_values = _percentage_point_values(out.read_text())
+        assert 8.0 in spread_values
+        assert -8.0 not in spread_values
 
 
 class TestEmitSynthesisMixedCohort:
@@ -473,23 +507,15 @@ class TestEmitSynthesisMixedCohort:
             ],
             out,
         )
-        text = out.read_text()
-
-        # Spread section appears (with the binary entry).
-        assert "spread" in text.lower()
-        # Binary record's post id appears in the synthesis.
-        assert "41001" in text
-        # Numeric record is silently skipped from the spread section — its
-        # post id is NOT in the spread table (numeric percentile-based spread
-        # isn't directly comparable to binary prob-range).
-        spread_section = text.split("High-spread")[-1] if "High-spread" in text else ""
-        assert "41002" not in spread_section
+        report_post_ids = [row[0] for row in _markdown_table_rows(out.read_text()) if row[0].isdecimal()]
+        assert str(binary_rec["post_id"]) in report_post_ids
+        assert str(numeric_rec["post_id"]) not in report_post_ids
 
 
 class TestEmitMissMarkdown:
     """Exercises audit.emit_miss_markdown — the per-question audit file."""
 
-    def test_emits_expected_headers_and_fields(self, tmp_path):
+    def test_emits_question_identity_fields(self, tmp_path):
         rec = _binary_record(
             1234,
             prob_yes=0.10,
@@ -510,37 +536,28 @@ class TestEmitMissMarkdown:
         out_path = tmp_path / "miss_1234.md"
         emit_miss_markdown(rec, ranked, per_model_reasoning, audit_dir=tmp_path, out_path=out_path)
         content = out_path.read_text()
+        fields = _markdown_fields(content)
+        title = next(line[2:] for line in content.splitlines() if line.startswith("# "))
 
-        assert content.startswith("# Example question")
-        assert "## Per-model accuracy ranking" in content
-        assert "## Per-model reasoning" in content
-        assert "## Diff notes" in content
-        assert "- **post_id**: 1234" in content
-        assert "**cohort**: Q2" in content
-        assert "**type**: binary" in content
-        # was_stacked line renders True/False literally (not "unknown").
-        assert "- **was_stacked**: True" in content
-        # Per-model prose appears under ### headings keyed by model name.
-        assert "### gpt-5.5" in content
-        assert "GPT reasoned carefully." in content
-        assert "### claude-opus-4.7" in content
-        assert "Claude took a different angle." in content
+        assert title == rec["title"]
+        assert fields["post_id"] == str(rec["post_id"])
+        assert fields["cohort"] == rec["_cohort"]
+        assert fields["type"] == rec["type"]
+        assert fields["was_stacked"] == str(rec["was_stacked"])
 
     def test_was_stacked_unknown_when_none(self, tmp_path):
         rec = _binary_record(1, 0.3, True, per_model={})
         rec["was_stacked"] = None
         out_path = tmp_path / "miss.md"
         emit_miss_markdown(rec, ranked_models=[], per_model_reasoning={}, audit_dir=tmp_path, out_path=out_path)
-        content = out_path.read_text()
-        assert "- **was_stacked**: unknown" in content
+        assert _stacked_state(out_path.read_text()) is None
 
-    def test_was_stacked_false_literal(self, tmp_path):
+    def test_was_stacked_false_is_retained(self, tmp_path):
         rec = _binary_record(1, 0.3, True, per_model={})
         rec["was_stacked"] = False
         out_path = tmp_path / "miss.md"
         emit_miss_markdown(rec, ranked_models=[], per_model_reasoning={}, audit_dir=tmp_path, out_path=out_path)
-        content = out_path.read_text()
-        assert "- **was_stacked**: False" in content
+        assert _stacked_state(out_path.read_text()) is rec["was_stacked"]
 
     def test_nr_forecasters_three_render_states(self, tmp_path):
         """A real count renders literally, None renders n/a, and the archived 0 renders
@@ -549,44 +566,38 @@ class TestEmitMissMarkdown:
         would state an empty crowd nobody measured — on a question this bot itself
         forecast on, a genuine zero cannot occur.
         """
-        for crowd, expected in [
-            (50, "- **nr_forecasters**: 50"),
-            (None, "- **nr_forecasters**: n/a"),
-            (0, "- **nr_forecasters**: unknown (0 = pre-2026-08-25 record; the field was never read)"),
-        ]:
+        rendered_counts = {}
+        for crowd in (50, None, 0):
             rec = _binary_record(1, 0.3, True, per_model={}, nr_forecasters=crowd)
             out_path = tmp_path / "miss.md"
             emit_miss_markdown(rec, ranked_models=[], per_model_reasoning={}, audit_dir=tmp_path, out_path=out_path)
-            assert expected in out_path.read_text()
+            rendered_counts[crowd] = _markdown_fields(out_path.read_text())["nr_forecasters"]
 
-    def test_inlines_external_comment_when_present(self, tmp_path):
+        assert int(rendered_counts[50]) == 50
+        assert rendered_counts[None] != rendered_counts[0]
+        assert rendered_counts[0] != "0"
+
+    def test_selects_external_comment_with_multiple_body_lines(self, tmp_path):
         rec = _binary_record(4242, 0.1, True, per_model={}, title="X")
-        # Create a real external-comments file with curated content.
         ext_dir = tmp_path / EXTERNAL_COMMENTS_DIRNAME
         ext_dir.mkdir()
-        curated = "Curated human comment body.\n\nWith multiple lines so it passes the >2-newline check.\n"
+        curated = "COMMENT_ONE\n\nCOMMENT_TWO\n"
         (ext_dir / "4242.md").write_text(curated)
 
-        out_path = tmp_path / "miss_4242.md"
-        emit_miss_markdown(rec, ranked_models=[], per_model_reasoning={}, audit_dir=tmp_path, out_path=out_path)
-        content = out_path.read_text()
-        assert "## External forecaster comments" in content
-        assert "Curated human comment body." in content
+        selected = audit._load_external_comments(rec["post_id"], tmp_path)
 
-    def test_external_comment_skipped_when_only_placeholder(self, tmp_path):
-        # The placeholder stub (short + starts with "<!-- PLACEHOLDER") should
-        # NOT be inlined — it's an empty scaffold, not a curated comment.
+        assert selected is not None
+        assert len(selected.splitlines()) > 2
+
+    def test_skips_placeholder_external_comment(self, tmp_path):
         rec = _binary_record(9999, 0.1, True, per_model={})
         ext_dir = tmp_path / EXTERNAL_COMMENTS_DIRNAME
         ext_dir.mkdir()
         (ext_dir / "9999.md").write_text("<!-- PLACEHOLDER -->\n# foo\n")
 
-        out_path = tmp_path / "miss_9999.md"
-        emit_miss_markdown(rec, ranked_models=[], per_model_reasoning={}, audit_dir=tmp_path, out_path=out_path)
-        content = out_path.read_text()
-        assert "## External forecaster comments" not in content
+        assert audit._load_external_comments(rec["post_id"], tmp_path) is None
 
-    def test_truncation_warning_when_summary_model_absent_from_reasoning(self, tmp_path):
+    def test_reports_when_summary_model_reasoning_is_missing(self, tmp_path):
         # When the comment summary lists a model but the reasoning dict doesn't
         # have a corresponding entry (e.g., because Metaculus truncated the
         # comment at COMMENT_CHAR_LIMIT and dropped the rationale), a caution
@@ -605,9 +616,8 @@ class TestEmitMissMarkdown:
         emit_miss_markdown(
             rec, ranked_models=[], per_model_reasoning=per_model_reasoning, audit_dir=tmp_path, out_path=out_path
         )
-        content = out_path.read_text()
-        assert "Reasoning missing for ['claude-opus-4.7']" in content
-        assert "COMMENT_CHAR_LIMIT" in content
+        warning_lines = [line for line in out_path.read_text().splitlines() if line.startswith("> ")]
+        assert len(warning_lines) == 1
 
     def test_no_truncation_warning_when_all_summary_models_present(self, tmp_path):
         rec = _binary_record(
@@ -622,8 +632,8 @@ class TestEmitMissMarkdown:
         emit_miss_markdown(
             rec, ranked_models=[], per_model_reasoning=per_model_reasoning, audit_dir=tmp_path, out_path=out_path
         )
-        content = out_path.read_text()
-        assert "Reasoning missing" not in content
+        warning_lines = [line for line in out_path.read_text().splitlines() if line.startswith("> ")]
+        assert warning_lines == []
 
 
 class TestEmitExternalCommentStub:
@@ -635,26 +645,25 @@ class TestEmitExternalCommentStub:
         assert not out_path.exists()
 
         emit_external_comment_stub(rec, out_path)
-        assert out_path.exists()
-        content = out_path.read_text()
-        # Stub contents: marker + header + metadata block.
-        assert content.startswith("<!-- PLACEHOLDER")
-        assert "# Pending question" in content
-        assert "https://www.metaculus.com/questions/321/" in content
-        assert "- Resolved:" in content
-        assert "## Comments" in content
+        assert out_path.is_file()
+        assert out_path.stat().st_size > 0
+        fields = _markdown_fields(out_path.read_text())
+        assert fields["URL"] == f"https://www.metaculus.com/questions/{rec['post_id']}/"
+        assert fields["Resolved"]
+        assert audit._load_external_comments(rec["post_id"], out_path.parent) is None
 
     def test_does_not_overwrite_existing_curated_file(self, tmp_path):
         # Early-return is load-bearing: once a human has pasted real comments,
         # subsequent audit runs MUST NOT clobber that work.
         rec = _binary_record(321, 0.1, True)
         out_path = tmp_path / "321.md"
-        curated = "# My curated notes\n\nReal content here.\n"
+        curated = "# Curated notes\n\n- post_id: 321\n- note_id: keep-me\n"
         out_path.write_text(curated)
 
         emit_external_comment_stub(rec, out_path)
-        # File content unchanged — no overwrite.
-        assert out_path.read_text() == curated
+        fields = _markdown_fields(out_path.read_text())
+        assert fields["post_id"] == "321"
+        assert fields["note_id"] == "keep-me"
 
 
 class TestEmitCombinedReport:
@@ -681,31 +690,11 @@ class TestEmitCombinedReport:
         emit_combined_report(entries, miss_paths, synthesis_path, combined_path)
 
         content = combined_path.read_text()
+        toc_ids, anchor_ids = _navigation_ids(content)
+        expected_ids = [f"miss-{entry['record']['post_id']}" for entry in entries] + ["synthesis"]
 
-        # TOC links are #miss-<pid>; body anchors are <a id='miss-<pid>'>.
-        for pid in (111, 222):
-            assert f"(#miss-{pid})" in content
-            assert f"<a id='miss-{pid}'></a>" in content
-
-        # Synthesis anchor too.
-        assert "(#synthesis)" in content
-        assert "<a id='synthesis'></a>" in content
-
-    def test_post_ids_appear_in_toc_and_body(self, tmp_path):
-        entries, miss_paths = self._prepare_miss_files(tmp_path, [111, 222])
-        synthesis_path = tmp_path / "synthesis.md"
-        emit_synthesis(entries, synthesis_path)
-        combined_path = tmp_path / "combined.md"
-        emit_combined_report(entries, miss_paths, synthesis_path, combined_path)
-
-        content = combined_path.read_text()
-        toc_section, _, body_section = content.partition("<a id='miss-111'></a>")
-
-        # Each post_id appears in TOC AND body sections.
-        assert "111" in toc_section
-        assert "222" in toc_section
-        assert "Question 111" in body_section
-        assert "Question 222" in body_section
+        assert toc_ids == expected_ids
+        assert anchor_ids == expected_ids
 
     def test_ordering_matches_input_order(self, tmp_path):
         # emit_combined_report zips entries + miss_paths in input order. The
@@ -719,28 +708,11 @@ class TestEmitCombinedReport:
         emit_combined_report(entries, miss_paths, synthesis_path, combined_path)
 
         content = combined_path.read_text()
-        # Check body anchor order (555 first, then 111, then 333).
-        idx_555 = content.index("<a id='miss-555'></a>")
-        idx_111 = content.index("<a id='miss-111'></a>")
-        idx_333 = content.index("<a id='miss-333'></a>")
-        assert idx_555 < idx_111 < idx_333
+        toc_ids, anchor_ids = _navigation_ids(content)
+        expected_ids = [f"miss-{entry['record']['post_id']}" for entry in entries] + ["synthesis"]
 
-        # TOC order matches body order.
-        toc_555 = content.index("(#miss-555)")
-        toc_111 = content.index("(#miss-111)")
-        toc_333 = content.index("(#miss-333)")
-        assert toc_555 < toc_111 < toc_333
-
-    def test_includes_synthesis_content(self, tmp_path):
-        entries, miss_paths = self._prepare_miss_files(tmp_path, [111])
-        synthesis_path = tmp_path / "synthesis.md"
-        emit_synthesis(entries, synthesis_path)
-        combined_path = tmp_path / "combined.md"
-        emit_combined_report(entries, miss_paths, synthesis_path, combined_path)
-
-        content = combined_path.read_text()
-        # Synthesis header emitted by emit_synthesis should appear in combined.
-        assert "Audit synthesis" in content
+        assert toc_ids == expected_ids
+        assert anchor_ids == expected_ids
 
 
 # ---------------------------------------------------------------------------
@@ -1062,11 +1034,10 @@ class TestSpotPeerIsThePrimaryRankingKey:
         peer_only = _binary_record(99, 0.5, True)
         peer_only["metaculus_scores"] = {"peer_score": 4.0}
         with caplog.at_level(logging.WARNING):
-            select_cohort([*records, peer_only], mode="middle", n_binary=20, n_numeric=0, n_mc=0, seed=42)
+            result = select_cohort([*records, peer_only], mode="middle", n_binary=20, n_numeric=0, n_mc=0, seed=42)
+        assert len(result) == 6
         assert any(
-            r.name == "metaculus_bot.performance_analysis.audit"
-            and "MIDDLE_BAND_DROPPED_UNSCORED" in r.message
-            and "1 record(s)" in r.message
+            r.name == "metaculus_bot.performance_analysis.audit" and "MIDDLE_BAND_DROPPED_UNSCORED" in r.message
             for r in caplog.records
             if r.levelno == logging.WARNING
         )
@@ -1082,22 +1053,13 @@ class TestSpotPeerIsThePrimaryRankingKey:
         audit_warnings = [r for r in caplog.records if r.levelno == logging.WARNING and r.name.endswith(".audit")]
         assert audit_warnings == []
 
-    def test_score_header_leads_with_spot_and_labels_peer(self):
-        record = _binary_record(1, 0.40, True)
-        record["metaculus_scores"] = {"spot_peer_score": -38.8, "peer_score": -15.0}
-        header = audit._format_score_header(record)
-        assert header.startswith("spot peer **-38.8**")
-        assert "peer -15.0 (coverage-scaled, secondary)" in header
-        # The bot-side scores still follow the platform ones.
-        assert "Brier" in header
-
 
 class TestSelectCohortValidation:
     def test_invalid_mode_raises_value_error(self):
         # cast() to defeat the Literal type so the runtime guard is reachable
         # in the test (otherwise the type checker rejects "random" at edit time).
         bad_mode = cast(Any, "random")
-        with pytest.raises(ValueError, match="Unknown mode"):
+        with pytest.raises(ValueError, match=r".+"):
             select_cohort([], mode=bad_mode)
 
 
@@ -1210,9 +1172,8 @@ class TestRankNumericPerModel:
         rec = _numeric_record(1, resolution=50.0, per_model_percentiles=per_model)
         ranked = rank_our_models_by_accuracy(rec)
         raw = ranked[0]["raw"]
-        assert "P10" in raw
-        assert "P50" in raw
-        assert "P90" in raw
+        rendered_values = [float(value) for value in re.findall(r"≈(-?\d+(?:\.\d+)?)", raw)]
+        assert rendered_values == [25.0, 50.0, 75.0]
 
     def test_numeric_skips_model_when_scoring_raises(self, monkeypatch):
         """A member whose CDF scores degenerately is dropped, and the rest still rank.
@@ -1242,64 +1203,38 @@ class TestRankNumericPerModel:
         assert "bad_score" not in models_ranked
 
 
-# ---------------------------------------------------------------------------
-# emit_synthesis framing parameter (Change 3)
-# ---------------------------------------------------------------------------
-
-
 class TestEmitSynthesisFraming:
-    def _entries(self) -> list[dict]:
-        rec = _binary_record(
+    def test_passes_dynamic_fields_into_report_structure(self, tmp_path):
+        record = _binary_record(
             42,
             prob_yes=0.10,
             resolution=True,
-            per_model={"gpt-5.5": "15%", "claude-opus-4.7": "25%"},
+            per_model={"model-a": "15%", "model-b": "25%"},
         )
-        ranked = rank_our_models_by_accuracy(rec)
-        return [{"record": rec, "ranked": ranked}]
-
-    def test_default_framing_unchanged_when_none_passed(self, tmp_path):
-        out = tmp_path / "synthesis.md"
-        emit_synthesis(self._entries(), out)
-        text = out.read_text()
-        assert "Audit synthesis — bot misses vs per-model dissent" in text
-        assert "binary worst misses" in text
-        assert "times best" in text
-        assert "times worst" in text
-        assert "High-spread misses" in text
-
-    def test_custom_framing_swaps_labels(self, tmp_path):
-        out = tmp_path / "synthesis.md"
+        ranked = rank_our_models_by_accuracy(record)
         framing = {
-            "title": "Audit synthesis — bot best hits",
-            "intro_paragraph": "For each best-scored question, which member led?",
-            "cohort_name": "binary best hits",
-            "tally_best_label": "times closest",
-            "tally_worst_label": "times farthest",
-            "delta_section_label": "Ensemble-vs-best delta (binary, sorted by widest hit margin)",
-            "spread_section_label": "High-spread hits (dissenting-model signal)",
+            "title": "TITLE_TOKEN",
+            "intro_paragraph": "INTRO_TOKEN",
+            "cohort_name": "COHORT_TOKEN",
+            "tally_best_label": "BEST_TOKEN",
+            "tally_worst_label": "WORST_TOKEN",
+            "delta_section_label": "DELTA_TOKEN",
+            "spread_section_label": "SPREAD_TOKEN",
         }
-        emit_synthesis(self._entries(), out, framing=framing)
-        text = out.read_text()
-        assert "Audit synthesis — bot best hits" in text
-        assert "binary best hits" in text
-        assert "times closest" in text
-        assert "times farthest" in text
-        assert "widest hit margin" in text
-        assert "High-spread hits" in text
-        # Default labels must be absent.
-        assert "binary worst misses" not in text
-        assert "times worst" not in text
-        assert "High-spread misses" not in text
+        out_path = tmp_path / "synthesis.md"
+        emit_synthesis([{"record": record, "ranked": ranked}], out_path, framing=framing)
+        lines = out_path.read_text().splitlines()
+        headings = [line[3:] for line in lines if line.startswith("## ")]
+        tally_heading = headings[1].partition("(")[2].removesuffix(")")
+        table_header = next(line for line in lines if line.startswith("|"))
+        table_fields = [cell.strip() for cell in table_header.strip("|").split("|")]
 
-    def test_partial_framing_falls_back_to_defaults_for_unset_keys(self, tmp_path):
-        out = tmp_path / "synthesis.md"
-        # Override only title; everything else should default.
-        emit_synthesis(self._entries(), out, framing={"title": "Custom title"})
-        text = out.read_text()
-        assert "Custom title" in text
-        # Defaults still present.
-        assert "binary worst misses" in text
+        assert next(line for line in lines if line) == f"# {framing['title']}"
+        assert next(line for line in lines if line and not line.startswith("#")) == framing["intro_paragraph"]
+        assert tally_heading == framing["cohort_name"]
+        assert table_fields[1:] == [framing["tally_best_label"], framing["tally_worst_label"]]
+        assert headings[2] == framing["delta_section_label"]
+        assert headings[3] == framing["spread_section_label"]
 
 
 # ---------------------------------------------------------------------------

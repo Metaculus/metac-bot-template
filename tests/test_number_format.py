@@ -13,7 +13,6 @@ from __future__ import annotations
 import pytest
 
 from metaculus_bot.research.number_format import (
-    DECIMAL_PLACES,
     format_decimal_change,
     format_decimal_value,
 )
@@ -53,10 +52,8 @@ class TestFormatDecimalValue:
     def test_negative_values_above_the_precision_floor_keep_their_sign(self) -> None:
         assert format_decimal_value(-331.893) == "-331.893"
 
-    def test_precision_is_the_module_constant(self) -> None:
-        """Six decimals covers everything FRED publishes; a seventh is dropped rather than
-        rounded into view."""
-        assert DECIMAL_PLACES == 6
+    def test_output_rounds_excess_fractional_digits(self) -> None:
+        """Excess fractional digits are rounded to the formatter's displayed precision."""
         assert format_decimal_value(1.23456789) == "1.234568"
 
 

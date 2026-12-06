@@ -77,17 +77,17 @@ def _bot() -> TemplateForecaster:
     )
 
 
-def _research_stub() -> tuple[Callable[..., Awaitable[str]], list[int]]:
+def _research_stub() -> tuple[Callable[..., Awaitable[tuple[str, None]]], list[int]]:
     call_qids: list[int] = []
 
     async def run_research(
         question: NumericQuestion | MultipleChoiceQuestion,
         time_budget: QuestionTimeBudget | None = None,
-    ) -> str:
+    ) -> tuple[str, None]:
         del time_budget
         assert question.id_of_question is not None
         call_qids.append(question.id_of_question)
-        return _REPORT_NAMES[len(call_qids) - 1]
+        return _REPORT_NAMES[len(call_qids) - 1], None
 
     return run_research, call_qids
 
@@ -158,7 +158,7 @@ def _assert_common_report_contract(
 @pytest.mark.asyncio
 @pytest.mark.e2e
 @pytest.mark.timeout(20)
-async def test_numeric_two_report_fanout_produces_exact_pointwise_median_report(
+async def test_numeric_two_report_fanout_produces_exact_pointwise_mean_report(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     question = make_real_numeric_question(
@@ -193,7 +193,7 @@ async def test_numeric_two_report_fanout_produces_exact_pointwise_median_report(
         )
 
     monkeypatch.setenv("NUMERIC_STACKING_ENABLED", "false")
-    monkeypatch.setattr(bot, "run_research", run_research)
+    monkeypatch.setattr(bot, "run_research_with_loop", run_research)
     monkeypatch.setattr(bot, "_make_prediction", model_call)
 
     reports = await bot.forecast_questions([question])
@@ -205,21 +205,18 @@ async def test_numeric_two_report_fanout_produces_exact_pointwise_median_report(
     report = reports[0]
     assert isinstance(report, NumericReport)
     actual_cdf = [point.percentile for point in report.prediction.get_cdf()]
-    expected_cdf = [statistics.median(values) for values in zip(*member_cdfs.values(), strict=True)]
+    # Production pools CDF questions by the pointwise mean of all members, across both reports.
+    expected_cdf = [statistics.mean(values) for values in zip(*member_cdfs.values(), strict=True)]
     assert actual_cdf == pytest.approx(expected_cdf, abs=1e-12)
     assert len(actual_cdf) == PCHIP_CDF_POINTS
     midpoint = PCHIP_CDF_POINTS // 2
-    mean_at_midpoint = statistics.mean(cdf[midpoint] for cdf in member_cdfs.values())
-    report_one_median = statistics.median(
-        cdf[midpoint] for key, cdf in member_cdfs.items() if key[0] == _REPORT_NAMES[0]
-    )
-    report_two_median = statistics.median(
-        cdf[midpoint] for key, cdf in member_cdfs.items() if key[0] == _REPORT_NAMES[1]
-    )
-    assert actual_cdf[midpoint] != pytest.approx(mean_at_midpoint)
+    median_at_midpoint = statistics.median(cdf[midpoint] for cdf in member_cdfs.values())
+    report_one_mean = statistics.mean(cdf[midpoint] for key, cdf in member_cdfs.items() if key[0] == _REPORT_NAMES[0])
+    report_two_mean = statistics.mean(cdf[midpoint] for key, cdf in member_cdfs.items() if key[0] == _REPORT_NAMES[1])
+    assert actual_cdf[midpoint] != pytest.approx(median_at_midpoint)
     assert actual_cdf[midpoint] != pytest.approx(0.5)
-    assert actual_cdf[midpoint] != pytest.approx(report_one_median)
-    assert actual_cdf[midpoint] != pytest.approx(report_two_median)
+    assert actual_cdf[midpoint] != pytest.approx(report_one_mean)
+    assert actual_cdf[midpoint] != pytest.approx(report_two_mean)
     _assert_common_report_contract(bot, report, _NUMERIC_QID, expected_skip_reason="spread_below_threshold")
 
 
@@ -274,7 +271,7 @@ async def test_mc_two_report_fanout_preserves_option_order_and_normalizes_final_
         )
 
     monkeypatch.setenv("MC_STACKING_ENABLED", "false")
-    monkeypatch.setattr(bot, "run_research", run_research)
+    monkeypatch.setattr(bot, "run_research_with_loop", run_research)
     monkeypatch.setattr(bot, "_make_prediction", model_call)
 
     reports = await bot.forecast_questions([question])
@@ -289,13 +286,11 @@ async def test_mc_two_report_fanout_preserves_option_order_and_normalizes_final_
     assert [option.option_name for option in actual_options] == question.options
 
     ballots_by_name = [dict(ballot) for ballot in member_ballots.values()]
-    raw_medians = [statistics.median(ballot[option] for ballot in ballots_by_name) for option in question.options]
-    clamped_medians = [max(MC_PROB_MIN, min(MC_PROB_MAX, probability)) for probability in raw_medians]
-    clamped_total = sum(clamped_medians)
-    assert clamped_medians[-1] / clamped_total < MC_PROB_MIN
     expected_probabilities = [
-        probability / sum(clamped_medians[:-1]) * (1.0 - MC_PROB_MIN) for probability in clamped_medians[:-1]
-    ] + [MC_PROB_MIN]
+        statistics.mean(ballot[option] for ballot in ballots_by_name) for option in question.options
+    ]
+    medians = [statistics.median(ballot[option] for ballot in ballots_by_name) for option in question.options]
+    assert expected_probabilities != pytest.approx(medians)
     actual_probabilities = [option.probability for option in actual_options]
     assert actual_probabilities == pytest.approx(expected_probabilities, abs=1e-12)
     assert sum(actual_probabilities) == pytest.approx(1.0, abs=1e-12)

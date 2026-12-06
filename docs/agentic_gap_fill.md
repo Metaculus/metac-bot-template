@@ -1,15 +1,8 @@
 # Agentic gap-fill (gap-fill v2)
 
-Gap-fill v2 is the bounded agentic research loop that runs after the main
-research providers have built a question's briefing. It gives one driver LLM a
-small set of research tools and a strict time/tool budget, lets it decide what
-the briefing is missing or getting wrong, and returns a citation-only findings
-artifact that gets appended to the bundle every forecaster reads.
-
-It is the newest and largest research subsystem on this branch. It runs
-alongside the older v1 gap-fill pass (`research/targeted.py`), not instead of
-it. Both are on in production as of 2026-07-21 (v2 was authored 2026-07-17 and reached
-`main` in merge `b4e9df0` four days later), and both feed the same bundle.
+The agentic research loop runs after the first-pass providers assemble a briefing. Opus
+researches the question with bounded tools, then continues the conversation to forecast.
+The other forecasters read the briefing and the visible research transcript.
 
 The code lives under `metaculus_bot/research/agentic/`, with a thin seam at
 `metaculus_bot/research/agentic_gap_fill.py` that wires it into the research
@@ -29,82 +22,27 @@ up.
 
 ## How it works, end to end
 
-1. The orchestrator finishes the first research pass and has a briefing bundle.
-2. It kicks off v1 and v2 gap-fill concurrently (one `asyncio.gather`). v2 sees
-   the bundle without v1's addendum, and v2's section is appended after v1's.
-3. The v2 seam builds three prompts, the four tools, and a `LoopConfig`, then
-   runs the loop.
-4. The driver LLM does a private dry run of the forecast to decide what to
-   research, then works through search/fetch/read tools, banking findings as it
-   goes.
-5. When it concludes (or the budget runs out), the loop renders the banked
-   findings into a markdown section and returns it.
-6. The orchestrator appends that section to the bundle under
-   `## Agentic Research Findings`.
+The orchestrator assembles the first-pass briefing and runs the agentic loop. The driver
+privately dry-runs the forecast, registers research targets, searches and records supported
+findings. The loop returns findings and a continuation context. Opus continues that
+conversation for its published forecast; Astra and Sol read the briefing and visible notes,
+tool calls, results and findings. Thinking blocks and the driver's forecast are excluded
+from their transcript. Individual tool results are capped before storage.
 
-The whole thing is optional enrichment. If any of it fails, the forecast
-proceeds on the first-pass research alone. That soft-fail contract is described
-in its own section below because it is load-bearing.
+On Mantic the Opus agent is the normal sole member. If its forecast fails, a Sol single
+call is used. If the Opus loop errors, refuses or makes no tool calls and time remains, the
+same loop falls back to Terra. When continuation fails, Opus falls back to a single call.
+The loop does not run under `is_benchmarking` because live retrieval on resolved questions
+would leak their outcomes.
 
-## The driver: dry run, then research
+## The driver
 
-The driver is briefed as a research analyst supporting a forecasting panel, not
-as a forecaster. Its system prompt (`driver_prompt.py` `build_system_prompt`)
-walks it through three steps:
-
-**Step 1, private dry run.** The driver reads the question, its resolution
-criteria and fine print, and the current briefing, then privately walks through
-how it would forecast the question using the panel's own template. As it does,
-it notes several kinds of target:
-
-- **FILL** targets: facts the reasoning needed that the briefing doesn't
-  contain, or contains only in a secondhand or stale form.
-  If the question asks how many events happen in a window, find counts for several past windows of the same length from an authoritative source, so the forecasters can see how much the count varies.
-- **VERIFY** targets: the two or three claims the reasoning leaned on hardest.
-  These get checked against primary sources, because a wrong load-bearing claim
-  poisons every panelist.
-- **RESOLUTION** targets: if the resolution criteria name a specific source,
-  metric, or clause, the driver quotes the operative language and current value
-  from the authoritative source itself, not from news coverage of it.
-- **TIMING** is folded into every target: the window rule (`EVENT_WINDOW_RULE`,
-  in the window block the brief embeds) decides which events count, so the driver
-  pins the exact date of each candidate trigger and flags any event that pre-dates
-  the question's open date.
-- **BASE-RATE** targets: if the dry run leaned on a reference class, the driver
-  decides whether to look up the real denominator and count. It researches
-  conditional or niche or uncertain rates and skips common-knowledge ones.
-
-The user brief (`build_user_brief`) is what gets these steps grounded in the
-real question. It carries the question text, resolution criteria, fine print,
-forecasting window, the panel's real per-question-type template skeleton, and
-the full briefing bundle. The template skeleton is the actual `binary_prompt` /
-`multiple_choice_prompt` / `numeric_prompt` output with only the research slot
-replaced by a placeholder. Everything else in it (units, bounds, open/closed
-bound notes, options) is the question's real values, because the dry run and the
-later ghost forecast are only meaningful against the real template. The
-placeholder itself carries the prediction-market section header, because the
-panel's market-reading clause renders only when the research carries that header
-and prod emits it on every question (present on 59 of the 60 newest archived
-artifact records; the provider omits it only on an empty pool, a soft-fail, a
-flag-off run or benchmarking); without it the skeleton would show the driver a
-template the panel never actually sees. It deliberately does not carry the
-time-series anchor header, whose incidence runs the other way (5 of 322 artifact
-records, 0 of the newest 30): hardcoding that one would manufacture a divergence
-on about 98% of numeric prompts to close one on about 2%, and the numeric template
-already names the anchor section in its resolution-metric bullets.
-
-**Step 2, research.** The driver pursues its targets with the tools, follows
-leads (a fetched page that references a more authoritative PDF is usually worth
-chasing over a fresh search), batches independent calls in parallel, and records
-findings as it confirms them rather than holding everything for the end.
-
-**Step 3, conclude.** It calls `conclude` when every target is resolved or
-confidently unreachable, or when the budget line tells it to. If the briefing
-already covers everything, it concludes right after spot-checking the single
-most load-bearing claim. Most questions need little; a few need a lot.
-
-The user brief is frozen before the loop starts and the loop only ever appends
-to the message list, so the brief acts as a stable prompt-cache prefix.
+`research/agentic/driver_prompt.py` instructs the driver to verify load-bearing claims,
+research missing facts and resolution criteria, batch independent tool calls and compute
+from primary data. The driver records a private dry-run forecast in `set_research_plan`;
+that value is removed from the peer transcript. The final forecast is requested only after
+research concludes. The brief includes the question, resolution criteria, fine print,
+forecasting window, question-specific template skeleton and first-pass briefing.
 
 ## Search and document tools
 
@@ -171,6 +109,8 @@ then clips the line to the room available.
   so it is the one rung the plain fetch's self-reference refusal could not
   otherwise reach, and on Mantic the page it would read carries the other bots'
   forecasts.
+- **`run_python`**: execute Python for up to 120 seconds using fetched files retained in the
+  per-loop workspace. Computed output can support `run_python` evidence findings.
 - **`view_image`**: fetch a selected image URL and normalize supported pixels to
   a bounded PNG. The loop sends those pixels to the same driver on its next
   ordinary request, which incurs image input tokens but makes no separate
@@ -390,8 +330,7 @@ The loop waits for all tool replies in a batch, appends one byte-free message
 with the newly returned image IDs, then includes the pixels in the next normal
 request to the same driver model. This uses input tokens on that driver request
 and adds no separate image-reader LLM call. Transcripts store references, not
-base64. The plain ghost and v1 ghost keep those references in their shared
-context and resolve them through the same request wrapper. Visual findings
+base64. The continuation resolves those references through the same request wrapper. Visual findings
 carry `evidence_kind=image`, the delivered `image_id`,
 the exact registered source or final image URL, and a `visual_observation`.
 Numeric readings must be identified as transcribed or estimated. The loop
@@ -619,219 +558,29 @@ unresolvable this run, a pending lead) or `not_decision_relevant_on_inspection`
 conclude gate needs an entry with some action for every gap, not any particular
 status.
 
-## The ghost forecast (telemetry only)
+## Forecast continuation and telemetry
 
-After the driver concludes, the loop asks it to privately complete the forecast
-itself using the panel's template and its own findings, and to output only the
-structured forecast block. This is the "ghost forecast." It is never shown to
-the panel and never published. It exists so the run logs carry a signal of what
-a forecast built purely on v2's research would have looked like, which is useful
-for evaluating driver quality. The ghost phase runs only when the driver
-concluded explicitly (not when the deadline cut it off) and is bounded by its own
-`asyncio.wait_for` in `loop.py`, so a slow ghost call can't eat into the run.
-
-The ghost request offers the same tool list the last research turn offered and
-forbids tool use with `tool_choice="none"`, instead of sending no tools. OpenAI's
-prompt cache keys on the rendered prefix, and that prefix includes the tool
-definitions ("cache reuse requires the entire rendered prefix to match"; the
-settings that change the prefix are `model`, `tools`, `parallel_tool_calls`,
-`text.format`, `reasoning.effort`, `text.verbosity` and `context_management`, and
-`tool_choice` is not among them; OpenAI's own guidance is "set tool_choice to
-none instead of removing the tool definitions"). Every research turn re-sends the
-whole transcript and bills 87% of its input at the cached-read rate, so a ghost
-sent with `tools=None` was the one call that re-paid full input price on the
-entire history: about 41,000 tokens, $0.09 a question, 29% of the
-`gap_fill_v2_driver` line in the 2026-09-09 cost pass
-(`scratch/cost_pass_2026-09-09/v2_cost_anatomy.md`). The `LlmCall` protocol in
-`agentic/llm.py` carries `tool_choice` for exactly this call; the research turns
-leave it unset. OpenRouter forwards `tool_choice` unchanged and litellm lists it
-among the OpenRouter provider's supported params, so nothing strips it. The
-ghost's output and both of its markers are unchanged; `cached_tokens` on the
-driver's `CREDIT_ROLE_SPEND` row is how the saving shows up on the next run.
-
-`_run_ghost_phase` logs the parsed result twice: a lossy human-readable
-`GHOST_FORECAST` line kept byte-identical for the already-harvested archive, and
-an additive `GHOST_FORECAST_JSON` line carrying the complete forecast (every
-percentile, not just the median) so `scripts/score_ghosts.py` can score numeric
-ghosts. A date ghost's percentiles are written in epoch seconds, the axis the date
-pipeline forecasts on; the scorer counts date ghosts by type and reports that none
-can be scored while the residual dataset excludes date questions
-(`docs/performance_analysis.md`). The JSON line is suppressed when no structured
-block parsed, and it carries its question id the same way `GHOST_FORECAST` does,
-through `log_prefix`, so the harvester derives it identically. The turn-one
-plan emits the same pair as `GHOST_PRE` / `GHOST_PRE_JSON`
-(`_set_research_plan_tool`) from the driver's pre-research dry run, so the
-pre-versus-post delta measures whether v2's own research moved its own view.
-
-### The v1 ghost
-
-Since 2026-09-09 a second private forecast, the v1 ghost, is asked of the same
-driver at the same effort whenever gap-fill v1 produced a section on the
-question. Its brief is the plain ghost's plus that section, rendered under the
-same `## Targeted Gap-Fill (second pass)` header the panel reads it under
-(`driver_prompt.build_ghost_v1_prompt`). v1 and v2 run concurrently in one
-gather (`gap_fill_stages.run_gap_fill_passes`), so the loop itself never sees
-v1's section; the loop therefore hands out a `GhostContext` (the transcript up
-to, not including, the plain ghost's prompt, the tool list the last research
-turn offered, and the transport it used) through the seam's `ghost_context_sink`,
-and the stage issues the v1 ghost after the gather, once both sections exist
-(`agentic_gap_fill.run_gap_fill_v2_ghost_v1`, `loop.run_ghost_v1`). It runs
-only when both the plain ghost ran and v1's section exists, so every
-`GHOST_FORECAST_V1` has a `GHOST_FORECAST` partner in the same run; with
-gap-fill v1 off there is no second call and no marker.
-
-The request is cache-aligned the same way as the plain ghost: it re-sends the
-prefix the last research turn and the plain ghost just sent, with the same tool
-list and `tool_choice="none"`, so only v1's section and the instruction are new
-input, about a cent or two a question. It branches off the transcript from
-before the plain ghost's prompt rather than appending to it, so the driver
-answers without seeing its own first ghost and the pair measures v1's section
-alone. It never touches the loop's own transcript or its findings, never
-publishes, and never raises: a failure or a timeout (the same 60 s bound, plus
-the research phase's remaining budget) logs a WARNING and leaves the pair
-half-empty. It costs one driver call of research-phase latency after the gather,
-which the close-derived time budget bounds like everything else in the phase.
-Markers `GHOST_FORECAST_V1` / `GHOST_FORECAST_V1_JSON` have exactly the plain
-ghost's shapes; the archive payload carries it as `ghost_v1` beside `ghost`.
-
-What each pair measures, all on the same cheap driver and never as a panel proxy:
-
-- `GHOST_PRE_JSON` to `GHOST_FORECAST_JSON` (same run): what v2's own research
-  did to the driver. Positive delta = the loop moved the driver toward the truth.
-  This is the v2 instrument (`scripts/score_ghosts.py`, the `pre_post` read).
-- `GHOST_FORECAST_JSON` to `GHOST_FORECAST_V1_JSON` (same run): what v1's
-  section adds on top of v2's findings, the mirror read for v1 (`v1_pairs`).
-- `GHOST_FORECAST_JSON` versus the published forecast: the driver against the
-  ensemble, the original retire-v1 gate, read on the loop-moved subset only.
-
-### Scoring the ghosts
-
-`scripts/score_ghosts.py` (`make score_ghosts`) joins the harvested markers to the
-resolved-question dataset on `post_id` and log-scores each ghost the way Metaculus
-scores the published forecast. Binary and MC ghosts receive the historical production clamp active
-at `bot_comment_created_at`; MC uses the production clamp-and-renormalize function. Marker parsing,
-selection, and numeric CDF construction live in `metaculus_bot.performance_analysis.ghosts` for reuse
-by analysis reports. Two prod mechanisms decide how a numeric ghost is built. Native-discrete
-questions (Metaculus `type == "discrete"`) publish a CDF on
-a reduced grid (`cdf_size != 201`); prod builds every member directly on that grid
-(`numeric/pipeline._build_discrete_distribution`) and aggregates positionally, so
-the scorer builds the ghost with `num_points=len(published_cdf)` and step bounds
-scaled to that length (`grid_step_constraints`), and both sides share the native
-grid; no integer snap is involved (`discrete_snap` skips `cdf_size != 201`).
-Continuous questions (`cdf_size == 201`) are integer-snapped by prod only when a
-strict majority of the forecasters vote the outcome integer-valued; that vote is
-prod-side state absent from both the record and the ghost payload, and the snap
-is not reliably recoverable from the published CDF's shape, so the scorer scores
-the ghost as the smooth distribution it declared. On that integer-outcome
-minority the snapped published forecast holds a little extra mass on the
-resolution bucket, so those deltas are mildly biased against the ghost; it is
-bounded and does not touch the continuous questions that make up the bulk of the
-gate. Date ghosts are counted but unscoreable while the residual dataset excludes
-date questions.
-
-When the driver supplies a `dry_run_forecast` that is not a dict, or one that
-fails schema validation (the observed case is flat declared percentiles, run
-30718626314), `GHOST_PRE_JSON` is suppressed and `_set_research_plan_tool` logs a
-WARN saying this question's ghost pair will have no pre-research half. That line
-exists because the loss is not random: it drops exactly the flattest
-pre-research views, the ones whose later sharpening would be the strongest
-evidence that research moved the driver, so the archived zero-move rate reads
-slightly high.
+The plan tool emits `GHOST_PRE` and `GHOST_PRE_JSON` for the driver's private pre-research
+forecast when it parses. `scripts/score_ghosts.py` scores this against the driver's published
+continuation and can also read historical ghost markers. No separate post-research ghost
+call is made. The continuation keeps the research messages and tool definitions; peer
+transcripts omit the private dry-run forecast and thinking blocks.
 
 ## The bounds
 
-The loop is anytime: it always emits whatever it has banked, even when it runs
-out of budget. Three limits bound it:
+The default loop has a 540-second wall, 50 tool calls and 55 steps. The per-question
+research deadline can shorten the wall. Parallel calls each count against the call cap.
+`GAP_FILL_V2_REVERT_TO_TERRA` selects the Terra low-effort configuration with 30 calls.
+The tool list remains stable across turns for caching; budget enforcement rejects calls
+when the limits require the driver to conclude. Each result carries remaining budget.
+Duplicate calls receive a warning; throttled fetches may be retried.
 
-- **Wall deadline** `GAP_FILL_V2_WALL_DEADLINE` (`constants.py`, env-overridable).
-  A hard ceiling on the whole loop, enforced by an outer `asyncio.wait_for`. It
-  sits inside v1's worst-case timing envelope, so running v2 concurrently with v1
-  adds no research-phase wall-clock.
-- **Max tool calls** `GAP_FILL_V2_MAX_TOOL_CALLS` (`constants.py`,
-  env-overridable). Parallel calls each count against this cap. Steps, not calls,
-  are where latency lives, so batching is encouraged.
-- **Max steps** `LoopConfig.max_steps`, which the seam doesn't override, so
-  this one lives on the dataclass rather than in `constants.py` and takes no env
-  var. A step is one driver turn, and the last one is reserved for `conclude`
-  (below). Before 2026-09-22 the step cap was invisible to the driver: the budget
-  line showed only time and tool calls, so a driver that had both to spare was cut
-  off mid-research at step 20 with no conclude, no gap accounting and no ghost
-  (Q14333 smoke, GPT-6-Sol driver, 26/30 calls, 428 s left).
-- **The gate caps**, also on the dataclass. `max_gaps` is how many ranked gaps
-  `set_research_plan` keeps (the driver ranks them, so the dropped tail is the
-  least valuable; `GAP_FILL_V2_MAX_GAPS` feeds it). `max_plan_nudges` is how many
-  times the W1 plan gate may reject an external tool call before the loop
-  soft-continues without a plan, so a driver that never plans cannot wedge it.
-  `max_conclude_gate_rejections` mirrors it for W2: how many early conclusions the
-  conclude gate may send back before accepting one unconditionally; a
-  budget-exhaustion conclusion bypasses the gate and never counts.
+## Soft-fail and isolation
 
-There is also a **conclude threshold** `GAP_FILL_V2_CONCLUDE_THRESHOLD`. Once
-fewer than that many seconds remain, the tool-call cap is hit, or only the final
-turn of `max_steps` is left, `_tool_schemas` stops offering the research tools
-and exposes only the internal ones (`_INTERNAL_TOOL_NAMES`), which forces the
-driver to wrap up inside all three budgets. A budget line is appended to every
-tool result so the driver always knows how much room it has left: seconds, tool
-calls and turns used, plus the plan's gap ids (`plan_gaps=[...]`, a static list;
-findings carry no gap id, so the loop cannot tell which gaps are done).
-
-The loop also does light stuck-detection: an exact-duplicate tool call (same
-tool, same normalized arguments) bumps a `dup_tool_calls` counter and gets a
-gentle warning appended to its result telling the driver the result won't have
-changed. There's no hard enforcement, just the nudge. One exception: a fetch that
-came back throttled has its call key forgotten again as its tool message is
-written, because a throttle outcome is never cached and its message asks the
-driver to retry the same URL later in the run, so that retry really can return
-something different and must not be told otherwise.
-
-## Soft-fail and isolation (load-bearing safety property)
-
-This is the most important property for anyone operating the bot: **gap-fill v2
-can never crash a forecast.** A forecast built on first-pass research alone is
-strictly better than no forecast, so every boundary in this subsystem degrades
-to an empty string instead of raising. There are four layers of this:
-
-1. **The seam** (`agentic_gap_fill.py` `run_gap_fill_v2`) returns `""` and makes
-   zero LLM calls when the flag is off, when benchmarking, or for an unsupported
-   question type, and it wraps the whole run in a broad `except` that logs and
-   returns `""` on any error.
-2. **The loop** (`loop.py` `run_agentic_loop`) wraps its body in
-   `asyncio.wait_for` at the wall deadline. On timeout it marks `deadline_hit`
-   and returns whatever findings it had banked. On any other exception it logs
-   and returns the banked findings. `CancelledError` is the one thing it
-   re-raises, so cancellation propagates cleanly.
-3. **Each tool execution** is wrapped so that a tool timeout, a bad outcome, or
-   any tool exception becomes an error `ToolOutcome` fed back to the driver,
-   never a loop crash. The driver sees the error and can route around it.
-4. **The orchestrator** (`orchestrator.py`) runs v1 and v2 in their own
-   independent guards inside the gather, so a v2 defect (an import error in the
-   agentic package, an unhandled raise) can never zero out v1's addendum, and
-   vice versa.
-
-Layer 2 has to tell two different timeouts apart. On Python 3.11 and newer
-`asyncio.TimeoutError` is the builtin `TimeoutError`, so a connection-level
-timeout raised inside the unguarded driver call arrives in the same `except` as a
-real outer `wait_for` deadline. The loop classifies by elapsed wall time: a
-genuine deadline hit has elapsed roughly `wall_deadline_s` (within
-`_DEADLINE_SLOP_S`, which absorbs scheduling jitter), while an inner timeout
-fires earlier and counts as a crash, stamping `error` and bumping the
-orchestrator's alertable counter like any other soft-fail. Both stamped strings
-are newline-sanitized, because the `GAP_FILL_V2` marker regex captures `error=`
-to end-of-line and an embedded newline would truncate the harvest.
-
-Layer 3 depends on where the handler coroutine is created. External tool handlers
-have concrete signatures and `async def` binds its kwargs eagerly, so a missing,
-misspelled or extra key in the LLM-emitted `arguments` raises `TypeError` at bind
-time, before any `await`. `_run_tool_handler` therefore instantiates the
-coroutine inside its own `try`, which turns that failure into a `status="error"`
-outcome instead of letting it escape the batch `gather` and abort the whole pass,
-matching what an unknown tool name does. The three internal tools bind
-positionally and cannot hit this.
-
-The benchmarking guard deserves its own mention. When `is_benchmarking=True`,
-v2 returns `""` before doing anything. Live search on a resolved question sees
-post-resolution information, which would leak the answer, so v2 is hard-off in
-backtests for the same reason the prediction-market provider is.
+The loop returns banked findings on a deadline or error. Individual tool failures are
+returned to the driver as error outcomes. A failed, refused or zero-call Opus loop can
+retry on Terra when the remaining budget permits. If a continuation fails, the forecaster
+uses a single-call fallback. Cancellation propagates. Benchmarking disables the loop.
 
 ## Telemetry
 
@@ -928,41 +677,15 @@ The existing completion line is unchanged by image support: `tool_calls` include
 `read_document`. The archive's `telemetry.per_tool_counts` retains the separate
 `view_image` count. There is no additional image marker.
 
-For a richer trace, the seam accepts an `archive_sink` callback. When the loop
-actually ran, the orchestrator captures `{transcript, telemetry, ghost, ghost_v1}`
-through it and writes it into the research archive (`persistence.py`), including
-empty-findings runs, whose telemetry is still worth keeping; `ghost` and
-`ghost_v1` are the serialized ghost forecasts, None when that ghost did not run.
+The research archive retains the transcript and telemetry. The peer renderer constructs
+its view from the visible transcript and excludes the private dry-run forecast.
 
 ## Module layout
 
-Everything lives under `metaculus_bot/research/agentic/`, with one seam file one
-level up:
-
-| File | What's in it |
-| --- | --- |
-| `agentic_gap_fill.py` (one level up) | The seam. `run_gap_fill_v2` owns prompt/tool/config construction and the outermost soft-fail boundary, keeping the orchestrator thin, and hands the loop's `GhostContext` out through `ghost_context_sink`; `run_gap_fill_v2_ghost_v1` is the v1 ghost the stage (`research/gap_fill_stages.py`) issues once both passes have landed. |
-| `agentic/loop.py` | `run_agentic_loop` and the turn loop: message management, the three internal tool handlers, per-call handler dispatch, image materialization at the LLM boundary, the ghost phase, `run_ghost_v1`, the `GAP_FILL_V2` completion marker, and the timeout/soft-fail wrapper. Everything that logs one of this loop's telemetry markers stays here so the markers keep their `...agentic.loop` logger. |
-| `agentic/tool_schemas.py` | `_INTERNAL_TOOL_NAMES` (the loop's own tools, and their timeout) plus the JSON-schema builders for the tool list advertised each turn. |
-| `agentic/loop_state.py` | `_LoopState` (the one mutable per-run record), the `_ToolCall` / `_ToolExecutionResult` per-turn records, the assistant-message parsers that produce them, and the budget arithmetic. |
-| `agentic/provenance.py` | URL and quote normalization, the quote-grounding span logic, and the per-call harvesters behind the provenance gate and the W4 verification tiers. |
-| `agentic/gates.py` | The W1 plan gate's nudge and gap coercion, the W2 conclude gate, the W3 `source_url` check, and W4 tier stamping plus idempotent findings banking. |
-| `agentic/dispatch.py` | One assistant turn's tool calls in, one tool message each out: batch admission (plan gate, call budget, duplicate detection), provenance absorption, byte-free image references appended after tool replies, and the tool-message/rejection rendering. |
-| `agentic/tools.py` | `build_gap_fill_tools`, `question_ladder_context` and the search, fetch, document, image, and known-API handlers, plus `_fetch_via_ladder`, the one seam onto the shared fetch ladder, source selectors, window presentation, and throttle outcome. |
-| `agentic/ladder_adapter.py` | One `FetchResult` read as this ladder's own `PlainFetchResult`: the status and method tables, and the message the driver is told for every non-read. |
-| `agentic/local_document.py` | What the free ladder holds for one URL (`HeldDocument`), the passage digest `read_document` serves, the url_context size gate, and the `AGENTIC_FETCH_LOCAL_DOC` marker. The parses themselves are held in `research/document_cache.py`, shared with the ladder's document verdict. |
-| `agentic/fetch_outcomes.py` | This ladder's result type (`PlainFetchResult`), the question-platform self-reference refusal (metaculus.com and `competitions.mantic.com`), and the escalate-to-a-reader outcome. Its per-body-shape builders are dead since the loop moved onto the shared classifier and are deleted with the rest of the loop's own rungs. |
-| `agentic/tool_backends.py` | The outbound half of the tools: the AskNews and Exa clients with their retry ladders and concurrency caps, the Gemini `url_context` document read and its fixed in-thread ceiling, and the markdown formatting of what comes back. |
-| `agentic/tool_descriptions.py` | The driver-facing tool descriptions and JSON parameter schemas: behavioral text, so a change here changes what the driver does. |
-| `agentic/image_messages.py` | Byte-free image references in archived messages and their multimodal materialization for the next driver request. |
-| `research/source_documents.py`, `research/source_presentation.py` | Bounded local source parsers and caller-time member/sheet selection, inventories, and query digests. |
-| `research/image_leads.py`, `research/image_assets.py`, `research/image_persistence.py` | HTML image-lead metadata, bounded image normalization, and content-addressed sidecar persistence and archive verification. |
-| `research/robots_policy.py` (outside `agentic/`, shared with the Tier-1 url_context rung) | The `Google-Extended` robots.txt group parser and per-host cache behind the pre-check on every paid read, written because `urllib.robotparser` falls back to `User-agent: *`. |
-| `agentic/driver_prompt.py` | The four prompt builders: `build_system_prompt`, `build_user_brief`, `build_ghost_prompt`, `build_ghost_v1_prompt`, plus the `SupportedQuestion` type. |
-| `agentic/artifact.py` | `render_findings` (the output section) and `detachment_lint`. |
-| `agentic/types.py` | The dataclasses and Pydantic models: `ToolOutcome`, `ToolSpec`, `Finding`, `GhostForecast`, `LoopConfig`, `LoopTelemetry`, `GhostContext`, `LoopResult`. |
-| `agentic/llm.py` | `build_default_llm_call`, the litellm/OpenRouter binding with donated-key-first routing and personal-key fallback. |
-| `agentic/__init__.py` | Package exports. |
+The loop and dispatch live in `research/agentic/loop.py` and `dispatch.py`; the seam is
+`research/agentic_gap_fill.py`. `driver_prompt.py` builds the driver prompts, `tools.py`
+builds research tools, `python_tool.py` executes Python, `peer_transcript.py` renders the
+peer view, and `llm.py` owns transport. `types.py` defines loop records and budgets.
 
 ## Configuration
 
@@ -975,14 +698,14 @@ Defaults are deliberately not reproduced here. Read them off the definitions in
 
 | Env var | What it controls |
 | --- | --- |
-| `GAP_FILL_V2_ENABLED` | Master switch. Off unless set; on in all four workflow yamls, live in prod since 2026-07-21 (`b4e9df0`). |
-| `GAP_FILL_V2_DRIVER_MODEL` | The driver LLM. Picked by the 2026-07-17 blind 5-arm replay eval. |
+| `GAP_FILL_V2_ENABLED` | Master switch. Off unless set; on in the six bot workflows. |
+| `GAP_FILL_V2_DRIVER_MODEL` | The driver LLM. Opus at medium effort by default. |
 | `GAP_FILL_V2_DRIVER_EFFORT` | Driver reasoning effort. |
 | `GAP_FILL_V2_READER_MODEL` | The `read_document` backend model on the native google-genai path. |
 | `GAP_FILL_V2_MAX_TOOL_CALLS` | Tool-call budget. |
-| `GAP_FILL_V2_MAX_GAPS` | Ranked gaps `set_research_plan` accepts; the excess is dropped from the low-relevance end. Independent of v1's `GAP_FILL_MAX_GAPS`. |
+| `GAP_FILL_V2_MAX_GAPS` | Ranked gaps `set_research_plan` accepts; the excess is dropped from the low-relevance end.  |
 | `GAP_FILL_V2_WALL_DEADLINE` | Hard wall for the whole loop, in seconds. |
-| `GAP_FILL_V2_CONCLUDE_THRESHOLD` | Seconds-remaining threshold below which only `conclude` is offered. |
+| `GAP_FILL_V2_CONCLUDE_THRESHOLD` | Seconds-remaining threshold below which the loop forces conclusion. |
 | `GAP_FILL_V2_MIN_CONTENT_CHARS` | Extracted-char floor below which `fetch` escalates plain HTTP to headless Chromium. |
 
 The driver and reader run on separate credentials. The driver goes through
@@ -1004,41 +727,8 @@ reader model id first, then the target host's robots.txt.
 
 ### The driver transport
 
-The driver's completions go through raw `litellm.acompletion` rather than a
-`GeneralLlm` wrapper, because the tool loop needs the raw request. Five details
-of that call are load-bearing (`agentic/llm.py`).
-
-The `messages` list is passed as a shallow copy, since litellm mutates the
-caller's list in place on some code paths and the loop's prefix has to stay
-append-only. Copying the container and not the dicts keeps dict identity intact,
-which is what providers cache on.
-
-`metadata` carries the `CREDIT_ROLE_SPEND` tag. The `GeneralLlm` builders stamp
-that once at construction; this path stamps it per call, so the alias names the
-key the attempt actually bills.
-
-`allowed_openai_params: ["reasoning_effort"]` is what gets the reasoning effort
-to OpenRouter. litellm's `OpenrouterConfig` does not map `reasoning_effort`, so
-without the whitelist the param survives only because `forecasting_tools` sets
-`litellm.drop_params=True` globally, which silently strips it. Whitelisting
-passes the raw param through, validated live by
-`scratch/driver_replay_2026-07-17`.
-
-`_skip_mcp_handler: True` is a private litellm kwarg, popped before the provider
-sees it. litellm 1.92 and newer eagerly import the proxy MCP-gateway handler,
-which requires fastapi (a proxy-only extra we do not install), whenever `tools`
-is passed, even for plain function tools that never touch the gateway. We run our
-own tool dispatch, so the import is skipped. Both the eager-import defect and
-this skip kwarg are 1.92-era, verified against the locked litellm 1.92; if a
-future litellm drops the kwarg, the call crashes loudly rather than regressing
-quietly.
-
-The donated-key fallback records itself. When the donated key fails with a
-key-scoped error, `record_donated_key_fallback` counts the event once in the
-generic total (plus at most one subset) and logs it as a paid personal-key
-fallback, the same accounting `FallbackOpenRouterLlm.invoke` does. Without it the
-bot's highest-volume donated-key path, a v2 run on every question in all four
-prod workflows, failed over to the paid key completely silently. The
-counted-and-logged decision is shared with `fallback_openrouter`; only the
-transport differs, and if this path ever grows a retry ladder the transport
-should be shared too.
+`research/agentic/llm.py` sends the stable tool list on every turn through LiteLLM.
+It preserves Anthropic thinking blocks and OpenRouter reasoning details for replay and
+sets Anthropic cache breakpoints. Mantic uses the personal direct Anthropic route with
+personal OpenRouter fallback. Donated-key failures on OpenRouter are recorded and can
+fall back to the personal key. The continuation uses the same conversation context.

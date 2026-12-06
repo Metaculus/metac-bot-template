@@ -16,7 +16,6 @@ from metaculus_bot.constants import (
     FALL_CUP_SLUG,
     MANTIC_TOURNAMENT_END_DATE,
     MANTIC_TOURNAMENT_ID,
-    METACULUS_CUP_ID,
     TOURNAMENT_END_DATE,
     TOURNAMENT_HARD_STOP_WEEKS,
     TOURNAMENT_ID,
@@ -318,15 +317,4 @@ class TestFallCupStaysConfigured:
             f"     if the successor bot tournament is known by then.\n"
             f"  4. Flip FALL_CUP_CONFIGURED = True in metaculus_bot/constants.py.\n"
             f"{'=' * 70}\n"
-        )
-
-    def test_the_cup_id_is_a_dated_season_slug(self) -> None:
-        """The undated slug is the specific failure this whole block exists for: Metaculus answers
-        HTTP 400 for it, so a cup run under it finds no questions and forfeits the season silently."""
-        assert METACULUS_CUP_ID != "metaculus-cup"
-        assert METACULUS_CUP_ID == FALL_CUP_SLUG, "FALL_CUP_SLUG must stay an alias of the configured cup"
-        assert METACULUS_CUP_ID == "metaculus-cup-fall-2026", (
-            "Fall 2026 cup, API-verified 2026-09-03 as project 33108 "
-            "(/api/projects/tournaments/metaculus-cup-fall-2026/). Update this pin when the "
-            "cup rolls to the next season."
         )

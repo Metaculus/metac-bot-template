@@ -38,7 +38,7 @@ from metaculus_bot.constants import (
     env_flag_enabled,
 )
 from metaculus_bot.research import fetch_markers, resolution_datawrapper, resolution_presentation
-from metaculus_bot.research.fetch_ladder import classify, context, guard, ladder, policy
+from metaculus_bot.research.fetch_ladder import classify, context, guard, ladder, policy, run_cache
 from metaculus_bot.research.fetch_ladder.policy import LADDER_CALLER_RESOLUTION_SOURCE
 from metaculus_bot.research.http_fetch import DatawrapperChartRef, datawrapper_live_data_url, host_semaphores
 from metaculus_bot.research.provider_diagnostics import record_provider_detail
@@ -60,6 +60,8 @@ from metaculus_bot.research.resolution_url_scan import (
 )
 
 logger = logging.getLogger(__name__)
+
+
 # ---------------------------------------------------------------------------
 # Pure helpers — no I/O
 # ---------------------------------------------------------------------------
@@ -565,10 +567,16 @@ def resolution_source_provider(is_benchmarking: bool = False, *, fast_path: bool
         # Per-URL outcome map for the diagnostics block: even when the provider
         # returns a non-empty notice (all URLs failed → status `ok`), this surfaces
         # WHICH sources were lost so the block doesn't read as fully healthy.
+        image_urls = [
+            r.url
+            for r in cited
+            if (r.status == "success" or r.status_reason == "image_reader_failed")
+            and run_cache.image_source_for(r.url) is not None
+        ]
         record_provider_detail(
             qid,
             "resolution_source",
-            {"sources": _fetch_result_sources(results), "counts": _rung_counts(results)},
+            {"sources": _fetch_result_sources(results), "counts": _rung_counts(results), "image_urls": image_urls},
         )
         return resolution_presentation.format_resolution_sections(results, datetime.now(UTC))
 

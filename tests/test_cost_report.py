@@ -117,6 +117,53 @@ class TestRunCosts:
         assert run.charged_usd == pytest.approx(1.60)
         assert run.usd_per_question is None
 
+    def test_mantic_direct_anthropic_calls_are_priced_from_usage_tokens(self) -> None:
+        rows = [
+            {
+                **_role_row("M", "2026-09-10T02:00:00Z", "forecaster:anthropic", key="direct"),
+                "workflow": "mantic",
+                "prompt_tokens": 100_000,
+                "completion_tokens": 10_000,
+                "cached_tokens": 20_000,
+                "charged_usd": None,
+            }
+        ]
+
+        (run,) = run_costs(rows, {"M": QuestionCount(1, QUESTIONS_FROM_SUMMARY)})
+        # Opus 5.5: 80k input at $4/M, 20k cache read at $0.20/M, 10k output at $20/M.
+        assert run.charged_usd == pytest.approx(0.32 + 0.004 + 0.20)
+
+        (role,) = role_costs(rows, {"M": QuestionCount(1, QUESTIONS_FROM_SUMMARY)})
+        assert role.charged_usd == pytest.approx(run.charged_usd)
+
+    def test_mantic_direct_fable_calls_use_the_fable_list_price(self) -> None:
+        rows = [
+            {
+                **_role_row("M", "2026-09-10T02:00:00Z", "forecaster:anthropic_fable", key="direct"),
+                "workflow": "mantic",
+                "prompt_tokens": 1_000_000,
+                "completion_tokens": 1_000_000,
+                "cached_tokens": 0,
+            }
+        ]
+
+        (run,) = run_costs(rows, {"M": QuestionCount(1, QUESTIONS_FROM_SUMMARY)})
+        assert run.charged_usd == pytest.approx(48.0)
+
+    def test_unknown_mantic_direct_anthropic_forecaster_role_fails(self) -> None:
+        rows = [
+            {
+                **_role_row("M", "2026-09-10T02:00:00Z", "forecaster:anthropic_unknown", key="direct"),
+                "workflow": "mantic",
+                "prompt_tokens": 1,
+                "completion_tokens": 1,
+                "cached_tokens": 0,
+            }
+        ]
+
+        with pytest.raises(ValueError, match="unpriced direct Anthropic forecaster role"):
+            run_costs(rows, {"M": QuestionCount(1, QUESTIONS_FROM_SUMMARY)})
+
 
 class TestRoleCosts:
     def test_dollars_divide_by_every_counted_run_and_tokens_by_the_token_runs_only(self) -> None:
@@ -171,19 +218,26 @@ class TestWeeklyTrend:
 
 
 class TestRenderReport:
-    def test_report_carries_the_run_table_the_role_table_and_the_trend(self) -> None:
+    def test_report_rows_expose_run_counts_and_role_metrics(self) -> None:
         counts = question_counts(SUMMARIES, SURVIVED)
         rows = OLD_RUN + NEW_RUN
         runs = run_costs(rows, counts)
         report = render_report(
             runs, role_costs(rows, counts), weekly_trend(runs, date(2026, 9, 10)), days=30, since=date(2026, 8, 11)
         )
-        assert "2 runs, 6 questions, $3.20 charged" in report
-        # The survived-counted run is starred; the summary-counted one is not.
-        assert "2026-09-03T16:07  A            tournament              2*    1.6000      0.8000" in report
-        assert "2026-09-10T02:00  B            tournament               4    1.6000      0.4000" in report
-        assert "per role, over 6 questions:" in report
-        assert "gap_fill_v2_driver           0.1667       75,000     87%        900          600      41,176" in report
-        assert "perplexity_research             n/a          n/a     n/a        n/a          n/a         n/a" in report
-        assert "total (costed roles)         0.5333" in report
-        assert "trend: median $/question this week 0.4000 (n=1) vs prior week 0.8000 (n=1)" in report
+        rendered_rows = [line.split() for line in report.splitlines()]
+        run_rows = {cells[1]: cells for cells in rendered_rows if len(cells) == 6 and cells[1] in {"A", "B"}}
+        assert run_rows == {
+            "A": ["2026-09-03T16:07", "A", "tournament", "2*", "1.6000", "0.8000"],
+            "B": ["2026-09-10T02:00", "B", "tournament", "4", "1.6000", "0.4000"],
+        }
+
+        role_rows = {
+            cells[0]: cells[1:]
+            for cells in rendered_rows
+            if cells and cells[0] in {"gap_fill_v2_driver", "perplexity_research"}
+        }
+        assert role_rows == {
+            "gap_fill_v2_driver": ["0.1667", "75,000", "87%", "900", "600", "41,176"],
+            "perplexity_research": ["n/a", "n/a", "n/a", "n/a", "n/a", "n/a"],
+        }

@@ -1,4 +1,4 @@
-.PHONY: install lock test test_verbose all lint lint_imports deps format typecheck typecheck_ty cov audit run benchmark precommit precommit_all precommit_install analyze_correlations analyze_correlations_latest backtest_smoke_test backtest_small backtest_medium backtest_large ablation_qa_research ablation_smoke ablation_small ablation_medium ablation_score test_e2e test_live test_fast check_credits sync_research sync_telemetry sync_raw_research sync_all resync_from_store backfill_research download_research download_run_logs download_raw_research backfill_comments score_ghosts close_margin_watch supply_probe supply_probe_mantic probe_slugs verify_pull cost_report dispatch_watch cronjob_dispatch_setup backtest_with_cache run_mantic run_mantic_one strip_bench cross_pollination_bench probe_resolver probe_forecaster_timing replay_ladder artifacts_link artifacts_check artifacts_migrate trace_index review
+.PHONY: install lock test test_verbose all lint lint_imports deps format typecheck typecheck_ty cov audit run precommit precommit_all precommit_install test_e2e test_live test_fast check_credits sync_research sync_telemetry sync_raw_research sync_all resync_from_store backfill_research download_research download_run_logs download_raw_research backfill_comments score_ghosts close_margin_watch supply_probe supply_probe_mantic probe_slugs verify_pull cost_report dispatch_watch cronjob_dispatch_setup run_mantic run_mantic_one backtest backtest_view probe_forecaster_timing probe_agent_forecaster replay_ladder artifacts_link artifacts_check artifacts_migrate artifacts_push trace_index review aggregation_replay
 
 # Stream logs live from recipes; avoid per-target buffering
 MAKEFLAGS += --output-sync=none
@@ -113,82 +113,6 @@ run_mantic_one:
 	$(if $(POST),,$(error run_mantic_one needs POST=<post id>[,<post id>...], e.g. make run_mantic_one POST=650))
 	DONATED_OPENROUTER_KEY_ENABLED=false $(call RUN_UNBUFFERED,main.py --mode mantic --only-posts $(POST))
 
-# DEPRECATED: Community benchmark baseline scoring is broken because Metaculus removed
-# the aggregations field from their list API. Use backtest_* targets instead.
-# These targets still work for fetching/running questions, but expected_baseline_score is unreliable.
-benchmark_run_smoke_test_binary:
-	@echo "WARNING: community benchmark is deprecated — baseline scoring is broken. Prefer 'make backtest_smoke_test'."
-	$(call RUN_UNBUFFERED,community_benchmark.py --mode run --num-questions 1)
-
-benchmark_run_smoke_test:
-	@echo "WARNING: community benchmark is deprecated — baseline scoring is broken. Prefer 'make backtest_smoke_test'."
-	$(call RUN_UNBUFFERED,community_benchmark.py --mode custom --num-questions 4 --mixed)
-
-benchmark_run_binary_only:
-	@echo "WARNING: community benchmark is deprecated — baseline scoring is broken. Prefer 'make backtest_small'."
-	$(call RUN_UNBUFFERED,community_benchmark.py --mode run --num-questions 30)
-
-benchmark_run_small:
-	@echo "WARNING: community benchmark is deprecated — baseline scoring is broken. Prefer 'make backtest_small'."
-	$(call RUN_UNBUFFERED,community_benchmark.py --mode custom --num-questions 12 --mixed)
-
-benchmark_run_medium:
-	@echo "WARNING: community benchmark is deprecated — baseline scoring is broken. Prefer 'make backtest_medium'."
-	$(call RUN_UNBUFFERED,community_benchmark.py --mode custom --num-questions 32 --mixed)
-
-benchmark_run_large:
-	@echo "WARNING: community benchmark is deprecated — baseline scoring is broken. Prefer 'make backtest_large'."
-	$(call RUN_UNBUFFERED,community_benchmark.py --mode custom --num-questions 100 --mixed)
-
-benchmark_display:
-	$(call RUN_UNBUFFERED,community_benchmark.py --mode display)
-
-analyze_correlations:
-	$(call RUN_UNBUFFERED,analyze_correlations.py $(if $(FILE),$(FILE),benchmarks/))
-
-analyze_correlations_latest:
-	$(call RUN_UNBUFFERED,analyze_correlations.py $$(ls -t benchmarks/benchmarks_*.jsonl | head -1))
-
-analyze_correlations_latest_excluding:
-	$(call RUN_UNBUFFERED,analyze_correlations.py $$(ls -t benchmarks/benchmarks_*.jsonl | head -1) --exclude-models grok-4 gemini-2.5-pro)
-
-backtest_smoke_test:
-	$(call RUN_UNBUFFERED,backtest.py --num-questions 4)
-
-backtest_small:
-	$(call RUN_UNBUFFERED,backtest.py --num-questions 12)
-
-backtest_medium:
-	$(call RUN_UNBUFFERED,backtest.py --num-questions 32)
-
-backtest_large:
-	$(call RUN_UNBUFFERED,backtest.py --num-questions 100)
-
-# Probabilistic-tools ablation benchmark.
-# CLI: metaculus_bot/ablation/cli.py (entry point: python -m metaculus_bot.ablation.cli).
-# Tournaments default in the CLI (spring-aib-2026 + other 2026 slugs); not pinned here.
-ablation_qa_research:
-	# Runs only fetch + research + leakage screen + QA dump, then halts.
-	# Uses 3/3/3 question mix. No forecasting, no stacking.
-	# Config-in-code: --no-gap-fill (gap-fill amplifies leakage on resolved Qs);
-	# --gemini-model gemini-2.5-flash (free tier, no Tier 1 billing required).
-	$(call RUN_UNBUFFERED,-m metaculus_bot.ablation.cli --num-binary 3 --num-multiple-choice 3 --num-numeric 3 --resolved-after 2026-01-01 --no-gap-fill --gemini-model gemini-2.5-flash --qa-research)
-
-ablation_smoke:
-	# 9 questions: 3 binary, 3 MC, 3 numeric. Full pipeline through scoring.
-	$(call RUN_UNBUFFERED,-m metaculus_bot.ablation.cli --num-binary 3 --num-multiple-choice 3 --num-numeric 3 --resolved-after 2026-01-01 --no-gap-fill --gemini-model gemini-2.5-flash)
-
-ablation_small:
-	# 15 questions: 5/5/5.
-	$(call RUN_UNBUFFERED,-m metaculus_bot.ablation.cli --num-binary 5 --num-multiple-choice 5 --num-numeric 5 --resolved-after 2026-01-01 --no-gap-fill --gemini-model gemini-2.5-flash)
-
-ablation_medium:
-	# 60 questions: 20/20/20. PENDING USER SIGN-OFF — do not run without explicit go-ahead.
-	$(call RUN_UNBUFFERED,-m metaculus_bot.ablation.cli --num-binary 20 --num-multiple-choice 20 --num-numeric 20 --resolved-after 2026-01-01 --no-gap-fill --gemini-model gemini-2.5-flash)
-
-ablation_score:
-	# Re-runs scoring against existing caches (no API spend).
-	$(call RUN_UNBUFFERED,-m metaculus_bot.ablation.cli --stages score)
 
 test_e2e:
 	$(call RUN_UNBUFFERED,-m pytest -m e2e -v --tb=short)
@@ -198,6 +122,15 @@ test_live:
 
 test_fast:
 	$(call RUN_UNBUFFERED,-m pytest -m 'not live and not e2e' --tb=short)
+
+# Free, offline replay over local collector-format performance records.
+aggregation_replay:
+	uv run python -m metaculus_bot.performance_analysis.aggregation_replay $(ARGS)
+
+# Free, offline: every member on one ability scale (docs/performance_analysis.md "Model ability on one scale").
+.PHONY: model_ability
+model_ability:
+	uv run python -m metaculus_bot.performance_analysis.model_ability $(ARGS)
 
 # --- Research persistence (backtest replay) ---
 
@@ -289,7 +222,10 @@ sync_all:
 	@echo "=== Trace-review index rebuild (docs/trace_review.md) ==="
 	uv run python -m metaculus_bot.trace_review
 	@echo ""
-	@echo "=== sync_all complete: research + telemetry + raw-research archives and the trace-review index refreshed ==="
+	@echo ""
+	@echo "=== Commit and push the private artifacts repo ==="
+	$(MAKE) artifacts_push
+	@echo "=== sync_all complete: archives and the trace-review index refreshed, artifacts repo pushed ==="
 
 # OFFLINE re-parse: rebuild all three archives from the persisted artifact store
 # (backtests/gha_artifact_store/) with ZERO network calls. This is the payoff of
@@ -371,21 +307,13 @@ trace_index:
 review:
 	uv run streamlit run metaculus_bot/trace_review/app.py --server.address localhost --browser.gatherUsageStats false $(ARGS)
 
-# One-question probe of gap-fill v1's per-gap resolver: replays the gaps the archive recorded
-# for question QUESTION=<question id> through the production resolver path
-# (gap_fill_search_prompt + build_native_search_llm) at every model x search_context_size cell
-# of a grid (default: the current resolver model and gpt-6-luna, each at high/medium/low),
-# and writes the answers side by side with OpenRouter's per-call cost and tokens to
-# scratch/probes/. PAID (ask-first gate, see AGENTS.md): gaps x cells resolver calls at up to
-# ~$0.20 each on the operator's PERSONAL OpenRouter key (the donated key is forced off); the
-# script prints its ceiling first and refuses without ARGS="--i-accept-spend". Narrow with
-# ARGS="--grid current:high luna:low" or ARGS="--gaps 1,2".
-probe_resolver:
-	$(if $(QUESTION),,$(error probe_resolver needs QUESTION=<question id>, e.g. make probe_resolver QUESTION=44267))
-	uv run python scripts/probes/gap_fill_resolver_probe.py --question $(QUESTION) $(ARGS)
-
 probe_forecaster_timing:
 	uv run python scripts/probes/forecaster_timing_probe.py $(ARGS)
+
+# Agent forecaster probe, with publishing disabled. PAID (ask-first gate, see AGENTS.md): about
+# $1.20 per question with --loop-only and about $2.75 per question with all three forecasters.
+probe_agent_forecaster:
+	uv run python scripts/probes/agent_forecaster_probe.py $(ARGS)
 
 # Trigger-delivery watch: per bot workflow and per UTC day, how many `schedule` and
 # `workflow_dispatch` runs GitHub Actions ran and how they concluded, against the cron entries
@@ -443,30 +371,16 @@ download_research:
 backfill_comments:
 	uv run python scripts/backfill_research_from_comments.py $(ARGS)
 
-# Run backtest using cached (non-leaky) research from the archive.
-backtest_with_cache:
-	$(call RUN_UNBUFFERED,backtest.py --num-questions 20 --research-dir backtests/research_archive/latest $(ARGS))
-
 # Check OpenRouter key balances. Pass ARGS="--key donated" or ARGS="--key personal"
 # to limit which key is queried (default: both).
 check_credits:
 	@uv run python -m metaculus_bot.check_openrouter_credits $(ARGS)
 
-# PAID, PERSONAL KEY ONLY (ask-first gate, see AGENTS.md): the paired section-strip bench forecasts
-# every resolved gap-fill pair four ways (full bundle, minus v1, minus v2, minus both) with one cheap
-# model on OPENROUTER_API_KEY and scores the arms against the resolutions. Nothing publishes and no
-# research runs; the estimate at the default 3 replicates is about $1.25. Every mode except
-# --rescore needs --pairs and --perf-json, which name the round directory being benched (they used
-# to default to a fixed round and silently went stale). So the plan-and-refuse call is
-# ARGS="--pairs <pairs.jsonl> --perf-json <perf_all_tagged.json>", the same plus ARGS="--dry-run"
-# is the free view, plus ARGS="--i-accept-spend" runs it under --max-spend-usd (default 10), and
-# ARGS="--rescore <run dir>" rebuilds results offline from a finished run.
-strip_bench:
-	uv run python -m scripts.probes.section_strip_bench $(ARGS)
+backtest:
+	uv run python -m metaculus_bot.backtest $(ARGS)
 
-# Cross-pollination bench: build a frozen manifest, inspect its estimate, then explicitly approve any spend.
-cross_pollination_bench:
-	uv run python -m scripts.probes.cross_pollination_bench $(ARGS)
+backtest_view:
+	uv run streamlit run metaculus_bot/backtest/analysis/viewer.py --server.address localhost --browser.gatherUsageStats false $(ARGS)
 
 # Symlink the gitignored artifact trees (backtests/, scratch/, benchmarks/, research_outputs/,
 # run_logs/) to the private sibling repo that carries them between machines. Free, offline, and
@@ -481,3 +395,11 @@ artifacts_check:
 
 artifacts_migrate:
 	@scripts/artifacts_link.sh --migrate
+
+# Commit everything pending in the private artifacts repo and push it; the secret hook guards the commit.
+ARTIFACTS_DIR ?= $(or $(METACULUS_BOT_ARTIFACTS_DIR),$(abspath ../metaculus-bot-artifacts))
+artifacts_push:
+	@scripts/artifacts_link.sh --check
+	git -C "$(ARTIFACTS_DIR)" add -A
+	git -C "$(ARTIFACTS_DIR)" diff --cached --quiet || git -C "$(ARTIFACTS_DIR)" commit --quiet -m "Sync artifacts"
+	git -C "$(ARTIFACTS_DIR)" push origin main

@@ -35,7 +35,8 @@ GAP_FILL_V2_LINE = (
     "steps=7 tool_calls=9 searches=4 fetches=3 rendered=1 reads=2 dup_tool_calls=0 deadline_hit=False "
     "concluded_early=True wall_s=312.44 findings=5 pending_leads=1 lint_rejections=0 "
     "provenance_rejections=1 quote_mismatch_warnings=2 plan_gaps=3 plan_skipped=False "
-    "conclude_gate_rejections=1 error=None"
+    "conclude_gate_rejections=1 python_calls=2 cache_read_tokens=101 cache_write_tokens=202 "
+    "fallback_config=False error=None"
 )
 # Verbatim from research/agentic/loop.py:_log_completion; error= alone tells this crash from a healthy idle run.
 GAP_FILL_V2_CRASHED_LINE = (
@@ -338,6 +339,10 @@ class TestGapFillV2:
         assert rec["conclude_gate_rejections"] == 1
         # error= (added 2026-07-23) coerces "None" to Python None on a healthy run.
         assert rec["error"] is None
+        assert rec["python_calls"] == 2
+        assert rec["cache_read_tokens"] == 101
+        assert rec["cache_write_tokens"] == 202
+        assert rec["fallback_config"] is False
 
     def test_crashed_run_carries_error_repr(self):
         """A v2 crash and a legitimate idle run emit byte-identical counters; only error= tells them apart, which
@@ -2087,6 +2092,10 @@ class TestHtmlCommentMarkers:
         assert rec["marker"] == "stacker_outcome"
         assert rec["outcome"] == "primary"
 
+    def test_stacker_outcome_conditional_mean_fallback(self):
+        rec = _parse_one("<!-- STACKER_OUTCOME=fallback_base_mean -->")
+        assert rec["outcome"] == "fallback_base_mean"
+
     def test_stacker_outcome_skipped_config_off(self):
         """The longer literal must win over its "skipped" prefix in the alternation."""
         rec = _parse_one("<!-- STACKER_OUTCOME=skipped_config_off -->")
@@ -2361,6 +2370,10 @@ MEMBER_FORECAST_BINARY_LINE = (
     PFX + "MEMBER_FORECAST: question=44874 model=openrouter/google/gemini-3.1-pro-preview role=member qtype=binary "
     "raw=0.005 published=0.02"
 )
+MEMBER_FORECAST_CONTINUATION_LINE = (
+    PFX + "MEMBER_FORECAST: question=44874 model=openrouter/anthropic/claude-opus-5.5 role=member qtype=binary "
+    "raw=0.42 published=0.42 forecast_method=continuation cache_read_tokens=31 cache_write_tokens=47"
+)
 MEMBER_FORECAST_MC_LINE = (
     PFX + "MEMBER_FORECAST: question=45189 model=openrouter/openai/gpt-5.6-sol role=member qtype=multiple_choice "
     "raw=[0.9,0.005,0.095] published=[0.891,0.01,0.099]"
@@ -2412,6 +2425,12 @@ class TestMemberForecast:
         rec = _parse_one(MEMBER_FORECAST_BINARY_LINE)
         assert rec["qid"] == 44874
         assert rec["qid_kind"] == "question_id"
+
+    def test_continuation_cache_usage_is_recorded(self):
+        rec = _parse_one(MEMBER_FORECAST_CONTINUATION_LINE)
+        assert rec["forecast_method"] == "continuation"
+        assert rec["cache_read_tokens"] == 31
+        assert rec["cache_write_tokens"] == 47
 
     def test_does_not_collide_with_the_thin_publish_floor_raw_field(self):
         """Both specs spell a field `raw`; the per-spec raw_fields keeps this one verbatim without turning the

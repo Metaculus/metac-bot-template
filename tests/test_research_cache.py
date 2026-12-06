@@ -13,6 +13,15 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from main import TemplateForecaster
+from metaculus_bot.research.section_format import detect_providers, provider_header
+
+
+def _provider_section_payloads(research: str) -> dict[str, list[str]]:
+    sections = {}
+    for section in research.split("\n\n---\n\n"):
+        header, _, body = section.partition("\n")
+        sections[header] = body.splitlines()
+    return sections
 
 
 @pytest.fixture(autouse=True)
@@ -41,20 +50,22 @@ async def test_research_cache_enabled_in_benchmarking_mode(mock_question, test_l
     )
 
     # Mock the research provider
-    mock_provider = AsyncMock(return_value="Cached research result")
+    payload = "research-payload:benchmark-cache:12345"
+    mock_provider = AsyncMock(return_value=payload)
     bot._research._custom_provider = mock_provider
 
     # First call should hit provider and cache result
     result1 = await bot.run_research(mock_question)
-    # Research now includes provider header
-    assert "Cached research result" in result1
-    assert "## Research (Custom)" in result1
-    assert "Cached research result" in shared_cache[12345]
+    assert detect_providers(result1) == ["custom"]
+    custom_header = provider_header("custom")
+    assert _provider_section_payloads(result1)[custom_header] == [payload]
+    assert _provider_section_payloads(shared_cache[12345])[custom_header] == [payload]
     assert mock_provider.call_count == 1
 
     # Second call should use cache, not hit provider
     result2 = await bot.run_research(mock_question)
-    assert "Cached research result" in result2
+    assert detect_providers(result2) == ["custom"]
+    assert _provider_section_payloads(result2)[custom_header] == [payload]
     assert mock_provider.call_count == 1  # Should not increase
 
 
@@ -69,7 +80,8 @@ async def test_research_cache_shared_between_bots(mock_question, test_llms):
         research_cache=shared_cache,
         llms=test_llms,
     )
-    bot1._research._custom_provider = AsyncMock(return_value="Shared research")
+    bot1_payload = "research-payload:bot-one"
+    bot1._research._custom_provider = AsyncMock(return_value=bot1_payload)
 
     # Create second bot with same cache
     bot2 = TemplateForecaster(
@@ -77,16 +89,21 @@ async def test_research_cache_shared_between_bots(mock_question, test_llms):
         research_cache=shared_cache,
         llms=test_llms,
     )
-    bot2._research._custom_provider = AsyncMock(return_value="Different research")
+    bot2_payload = "research-payload:bot-two"
+    bot2._research._custom_provider = AsyncMock(return_value=bot2_payload)
 
     # First bot caches result
     result1 = await bot1.run_research(mock_question)
-    assert "Shared research" in result1
+    assert detect_providers(result1) == ["custom"]
+    custom_header = provider_header("custom")
+    assert _provider_section_payloads(result1)[custom_header] == [bot1_payload]
     assert bot1._research._custom_provider.call_count == 1
 
     # Second bot should use cached result, not call its provider
     result2 = await bot2.run_research(mock_question)
-    assert "Shared research" in result2  # Should get cached result
+    assert detect_providers(result2) == ["custom"]
+    assert _provider_section_payloads(result2)[custom_header] == [bot1_payload]
+    assert _provider_section_payloads(result2)[custom_header] != [bot2_payload]
     assert bot2._research._custom_provider.call_count == 0  # Should not be called
 
 
@@ -101,17 +118,20 @@ async def test_research_cache_disabled_in_non_benchmarking_mode(mock_question, t
         research_cache=shared_cache,
         llms=test_llms,
     )
-    bot._research._custom_provider = AsyncMock(return_value="Non-cached research")
+    first_payload = "research-payload:uncached-first"
+    second_payload = "research-payload:uncached-second"
+    bot._research._custom_provider = AsyncMock(side_effect=[first_payload, second_payload])
 
     # First call
     result1 = await bot.run_research(mock_question)
-    assert "Non-cached research" in result1
     assert bot._research._custom_provider.call_count == 1
+    custom_header = provider_header("custom")
+    assert _provider_section_payloads(result1)[custom_header] == [first_payload]
 
     # Second call should hit provider again, not use cache
     result2 = await bot.run_research(mock_question)
-    assert "Non-cached research" in result2
     assert bot._research._custom_provider.call_count == 2  # Should increase
+    assert _provider_section_payloads(result2)[custom_header] == [second_payload]
 
 
 @pytest.mark.asyncio
@@ -123,12 +143,13 @@ async def test_research_cache_disabled_when_cache_is_none(mock_question, test_ll
         research_cache=None,  # No cache provided
         llms=test_llms,
     )
-    bot._research._custom_provider = AsyncMock(return_value="No cache research")
+    payload = "research-payload:no-cache-object"
+    bot._research._custom_provider = AsyncMock(return_value=payload)
 
     # Should work normally without caching
     result = await bot.run_research(mock_question)
-    assert "No cache research" in result
     assert bot._research._custom_provider.call_count == 1
+    assert _provider_section_payloads(result)[provider_header("custom")] == [payload]
 
 
 @pytest.mark.asyncio
@@ -154,10 +175,13 @@ async def test_research_cache_different_questions_separate_cache_entries(test_ll
     )
 
     # Mock provider to return different results based on question
+    payloads_by_qid = {
+        question1.id_of_question: "research-payload:question-one",
+        question2.id_of_question: "research-payload:question-two",
+    }
+
     async def mock_provider(question):
-        if "Question 1" in question.question_text:
-            return "Research for Q1"
-        return "Research for Q2"
+        return payloads_by_qid[question.id_of_question]
 
     bot._research._custom_provider = mock_provider
 
@@ -165,9 +189,9 @@ async def test_research_cache_different_questions_separate_cache_entries(test_ll
     result1 = await bot.run_research(question1)
     result2 = await bot.run_research(question2)
 
-    # Should have separate cache entries
-    assert "Research for Q1" in result1
-    assert "Research for Q2" in result2
-    assert "Research for Q1" in shared_cache[11111]
-    assert "Research for Q2" in shared_cache[22222]
-    assert len(shared_cache) == 2
+    custom_header = provider_header("custom")
+    assert _provider_section_payloads(result1)[custom_header] == [payloads_by_qid[question1.id_of_question]]
+    assert _provider_section_payloads(result2)[custom_header] == [payloads_by_qid[question2.id_of_question]]
+    assert set(shared_cache) == {11111, 22222}
+    assert _provider_section_payloads(shared_cache[11111])[custom_header] == [payloads_by_qid[question1.id_of_question]]
+    assert _provider_section_payloads(shared_cache[22222])[custom_header] == [payloads_by_qid[question2.id_of_question]]

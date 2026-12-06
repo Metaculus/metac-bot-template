@@ -859,7 +859,7 @@ class TestSeriesClockAndCalendarBases:
         monkeypatch.setenv("TS_ANCHOR_CHART_ENABLED", "true")
         monkeypatch.setattr(ts, "fetch_series", lambda *_a, **_k: continuous)
         monkeypatch.setattr(
-            "metaculus_bot.research.ts_chart.render_anchor_chart",
+            "metaculus_bot.research.timeseries_anchor.render_anchor_chart",
             lambda *_a, **kw: captured.update(kw) or "FAKE_PNG_BASE64",
         )
         q = _make_numeric_q(
@@ -1818,7 +1818,7 @@ class TestChartBackstop:
         monkeypatch.setenv("TS_ANCHOR_CHART_ENABLED", "true")
         monkeypatch.setattr(ts, "fetch_series", lambda *_a, **_k: self._flat_series())
         monkeypatch.setattr(
-            "metaculus_bot.research.ts_chart.render_anchor_chart",
+            "metaculus_bot.research.timeseries_anchor.render_anchor_chart",
             MagicMock(side_effect=AssertionError("chart must not render on a bounds-rejected section")),
         )
         q = _make_numeric_q(resolution_criteria=_DGS10_RC, lower_bound=250.0, upper_bound=350.0)
@@ -1833,7 +1833,7 @@ class TestChartBackstop:
         monkeypatch.setenv("TS_ANCHOR_CHART_ENABLED", "true")
         monkeypatch.setattr(ts, "fetch_series", lambda *_a, **_k: self._flat_series())
         monkeypatch.setattr(
-            "metaculus_bot.research.ts_chart.render_anchor_chart",
+            "metaculus_bot.research.timeseries_anchor.render_anchor_chart",
             lambda *_a, **_k: "FAKE_PNG_BASE64",
         )
         q = _make_numeric_q(qid=8123, resolution_criteria=_DGS10_RC, lower_bound=0.0, upper_bound=1.0)

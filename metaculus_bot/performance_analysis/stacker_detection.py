@@ -3,7 +3,7 @@
 Combines explicit flags, comment-body markers, spread thresholds, and
 production-vs-median deltas to classify whether an LLM stacker fired on a
 given resolved-question record. Designed to be importable from notebooks,
-scripts, and ablation analyses.
+scripts and model-removal analyses.
 
 Signal hierarchy (strongest first):
 1. Explicit ``was_stacked`` field (authoritative log).
@@ -55,7 +55,7 @@ _STACKER_FIRED_OUTCOMES: frozenset[str] = frozenset({"primary", "fallback_llm"})
 # "skipped" = spread at/below threshold; "skipped_config_off" = spread exceeded
 # the threshold but the per-type <TYPE>_STACKING_ENABLED gate was off.
 _STACKER_MEDIAN_OUTCOMES: frozenset[str] = frozenset(
-    {"skipped", "skipped_config_off", "fallback_median", "fallback_mean"}
+    {"skipped", "skipped_config_off", "fallback_median", "fallback_mean", "fallback_base_mean"}
 )
 
 

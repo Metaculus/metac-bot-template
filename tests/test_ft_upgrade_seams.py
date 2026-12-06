@@ -41,13 +41,6 @@ patched tuple contract and that the captured original float-casts the bounds but
 leaves zero_point raw — the exact split that makes the narrowing (rather than a
 full drop) correct, and not a silent behavior drift.
 
-Seam 5 (``TestHeartbeatWrapsRunABatch``): ``install_benchmarker_heartbeat`` wraps
-``Benchmarker._run_a_batch`` (0.2.54, in ``cp_benchmarking``) to emit progress
-logs during long backtests. If ft HEAD renames the batch method or moves the
-Benchmarker module, the wrap becomes a silent no-op and backtests lose their
-heartbeat. This pins that the wrap actually replaces the method and that a stub
-batch run emits the ``[HB]`` log line.
-
 Seam 6 (``TestApiPreflightBaseUrlSeam``): ``api_preflight`` derives the URL it vets
 from ``MetaculusClient().base_url``. This one has already bitten: the module was
 originally written against ``MetaculusApi.API_BASE_URL``, which 0.2.92 removed, so
@@ -59,7 +52,6 @@ prod startup.
 from __future__ import annotations
 
 import asyncio
-import logging
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -67,7 +59,6 @@ import numpy as np
 import pytest
 import requests
 from forecasting_tools import (
-    Benchmarker,
     BinaryQuestion,
     MetaculusApi,
     MetaculusClient,
@@ -87,7 +78,6 @@ from forecasting_tools.helpers import metaculus_client as ft_client
 from forecasting_tools.helpers.metaculus_client import ApiFilter
 
 from metaculus_bot import api_preflight, fetch_hardening, publish_hardening
-from metaculus_bot.benchmark.heartbeat import install_benchmarker_heartbeat
 from metaculus_bot.numeric.config import STANDARD_PERCENTILES
 from metaculus_bot.numeric.pipeline import build_numeric_distribution, sanitize_percentiles
 
@@ -603,71 +593,6 @@ class TestQuestionBoundsPatchTargetExistsAndBehaves:
         assert isinstance(lower, float)
         assert zero_point == 100
         assert isinstance(zero_point, int)  # ...but leaves zero_point a raw int
-
-
-class TestHeartbeatWrapsRunABatch:
-    """Seam 5: the heartbeat must actually replace Benchmarker._run_a_batch and fire.
-
-    ``install_benchmarker_heartbeat`` wraps ``Benchmarker._run_a_batch`` (0.2.54,
-    ``cp_benchmarking.benchmarker``) so long backtests emit ``[HB]`` progress
-    logs. This pins that the wrap swaps the method for a different callable (with
-    the ``_has_heartbeat`` sentinel) and that a stubbed batch run both delegates
-    to the original and logs the heartbeat. If ft HEAD renames the batch method
-    or relocates Benchmarker, the wrap silently no-ops and this goes red.
-    """
-
-    @pytest.fixture
-    def restore_run_a_batch(self) -> Any:
-        original = Benchmarker.__dict__["_run_a_batch"]
-        try:
-            yield
-        finally:
-            Benchmarker._run_a_batch = original
-
-    def test_install_wraps_and_heartbeat_fires(
-        self, restore_run_a_batch: None, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        calls: list[Any] = []
-
-        async def stub_run_a_batch(self: Any, batch: Any) -> None:
-            calls.append(batch)
-
-        Benchmarker._run_a_batch = stub_run_a_batch  # type: ignore[assignment]
-
-        # interval_seconds=0 so the heartbeat loop ticks at least once before the
-        # stubbed batch (which returns immediately) completes.
-        install_benchmarker_heartbeat(interval_seconds=0, progress_state={})
-
-        wrapped = Benchmarker._run_a_batch
-        assert wrapped is not stub_run_a_batch, "heartbeat must replace the batch method"
-        assert getattr(wrapped, "_has_heartbeat", False) is True, "the wrapper must carry the _has_heartbeat sentinel"
-
-        batch = MagicMock()
-        batch.benchmark.name = "seam-batch"
-        batch.questions = [object(), object()]
-
-        with caplog.at_level(logging.INFO, logger="metaculus_bot.benchmark.heartbeat"):
-            asyncio.run(Benchmarker._run_a_batch(MagicMock(), batch))
-
-        assert len(calls) == 1, "the wrapper must delegate to the original _run_a_batch"
-        heartbeat_logs = [r.getMessage() for r in caplog.records if "[HB]" in r.getMessage()]
-        assert heartbeat_logs, "a heartbeat log line must fire during the batch run"
-        assert "seam-batch" in heartbeat_logs[0]
-
-    def test_install_is_idempotent(self, restore_run_a_batch: None) -> None:
-        """A second install must not double-wrap (guards against runaway nesting)."""
-
-        async def stub_run_a_batch(self: Any, batch: Any) -> None:
-            return None
-
-        Benchmarker._run_a_batch = stub_run_a_batch  # type: ignore[assignment]
-
-        install_benchmarker_heartbeat(interval_seconds=0, progress_state={})
-        after_first = Benchmarker._run_a_batch
-        install_benchmarker_heartbeat(interval_seconds=0, progress_state={})
-        after_second = Benchmarker._run_a_batch
-
-        assert after_first is after_second, "second install must be a no-op (already wrapped)"
 
 
 class TestApiPreflightBaseUrlSeam:

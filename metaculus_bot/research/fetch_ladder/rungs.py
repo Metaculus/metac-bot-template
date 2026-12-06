@@ -728,7 +728,7 @@ _WAYBACK_TRIGGER_STATUSES: frozenset[FetchStatus] = frozenset({"blocked", "error
 
 # A body an archived copy is no more readable than the live one, so the archive adds nothing: a
 # declared image, which only a model read can turn into text at all.
-_WAYBACK_EXCLUDED_REASONS: frozenset[FetchStatusReason] = frozenset({"image_needs_reader"})
+_WAYBACK_EXCLUDED_REASONS: frozenset[FetchStatusReason] = frozenset({"image_needs_reader", "image_reader_failed"})
 
 
 def _wayback_rung_applies(direct: FetchResult, pol: LadderPolicy) -> bool:
@@ -951,7 +951,9 @@ _URL_CONTEXT_TRIGGER_STATUSES: frozenset[FetchStatus] = frozenset(
 #   bots' forecasts read in as grading evidence. The same bypass `ssrf_blocked` is kept out of the
 #   trigger set to prevent, closed here by reason because the self-reference's status is `blocked`
 #   by contract.
-_URL_CONTEXT_EXCLUDED_REASONS: frozenset[FetchStatusReason] = frozenset({"no_matching_passage", "metaculus_self_ref"})
+_URL_CONTEXT_EXCLUDED_REASONS: frozenset[FetchStatusReason] = frozenset(
+    {"no_matching_passage", "metaculus_self_ref", "image_reader_failed"}
+)
 
 
 def _url_context_rung_applies(direct: FetchResult) -> bool:

@@ -43,8 +43,8 @@ free**: it hits only the Metaculus API (the tournament's resolved posts, paged o
 list endpoint under `with_cp=true` so each page already carries the token's own
 `my_forecasts` and no per-post GET is issued, plus the bot's own comments, user id
 275109, auth via `METACULUS_TOKEN`), makes no LLM or research calls and publishes
-nothing, so it is **not subject to the repo's cost gate** (unlike `make backtest_*` and
-live runs).
+nothing, so it is **not subject to the repo's cost gate** (unlike `make backtest ARGS="run ..."`
+and live runs).
 
 **`--output` is required for a live pull and saves on the `--cached` path too.** It has no
 default: it used to be `scratch/performance_data.json`, which is gitignored and absent in a
@@ -142,8 +142,7 @@ from the newest round plus a fresh paced pull:
   `to_thread` workers.
 
 `scripts/research_sync/` holds the launchd job, wired to `sync_all` for the same
-reason. The telemetry archive also feeds `make score_ghosts` (the gap-fill v2
-ghost-vs-published log-score gate, ~0 scoreable until v2-era questions resolve). Dated
+reason. The telemetry archive also feeds `make score_ghosts`, which compares the pre-research dry run with the Opus continuation forecast. Concluding ghost markers are historical and stop at the agent-forecaster merge. Dated
 round outputs land under `scratch/residual_<date>/` (gitignored).
 
 Per-question tracing is a first-class phase, not optional. Operator directive
@@ -227,8 +226,9 @@ Reading rules that follow from this:
 - `latest_timestamp` is the winning record's timestamp, not a freshness signal.
 - `scripts/research_sync/verify_completeness.py` gates the merge stage: a question
   holding an artifact record must be served by one in `latest/`.
-- `make backtest_with_cache` logs the source split it replays, so pre- and
-  post-2026-08-03 cached-backtest numbers are not comparable.
+- A backtest manifest (`metaculus_bot/backtest/manifest.py`) reads the winning record in
+  `latest/` for each question and skips a record marked `is_trimmed`, so it never replays
+  research shortened for a comment.
 
 ### The research record's fields
 
@@ -252,11 +252,9 @@ unambiguous derived lists. Those three arguments default to None so older caller
 the backfill paths, keep working.
 
 **`gap_fill_v2`** carries the agentic loop's trace when the v2 loop ran, and the key is
-written only in that case so records stay compact when the flag is off. It holds four
-keys: `transcript`, `telemetry`, `ghost` (nullable), and, since 2026-09-09, `ghost_v1`,
-the v1 ghost forecast, also nullable. `_stamp_v1_ghost` in
-`metaculus_bot/research/gap_fill_stages.py` writes `ghost_v1`, and writes None when the
-v1 ghost did not run or did not survive its budget.
+written only in that case so records stay compact when the flag is off. It holds
+`transcript`, `delivered_evidence`, `telemetry` and, when images were viewed, `images`.
+Older records also carry `ghost` and `ghost_v1`.
 
 **`provider_diagnostics_block`** is the rendered `## Provider Diagnostics` markdown.
 Since the diagnostics seam landed (2026-07) it is no longer embedded in `research_text`,
@@ -564,9 +562,10 @@ scaling FLATTERS misses and dulls hits: q44872 scored peer −15.0 against spot 
   keeps spot-scored and peer-only records in separate sort tiers.
 
 Bot-side scores are a different quantity entirely and are unaffected: Brier and log
-score in `performance_analysis/scoring.py`, `expected_baseline_score` in
-`scoring_patches.py` (a log score against the community prediction, not a platform peer
-score), and `backtest.py`'s own scoring, which never reads platform peer at all.
+score in `performance_analysis/scoring.py`, and the backtest report
+(`metaculus_bot/backtest/report.py`), which converts its own log scores with
+`baseline_to_peer_factor` and, for the single-arm level report, starts from the published
+`spot_peer_score`, never `peer_score`.
 
 ## Price a counterfactual with `spot_peer_delta`, never by hand
 
@@ -787,16 +786,23 @@ the score model, are counted as missing horizon, and receive no horizon adjustme
 horizon term has no variation and is omitted.
 
 Diagnostics include maximum R-hat, minimum bulk and tail effective sample sizes, and the divergence count and draw
-count. By default, a missing R-hat, any R-hat above 1.01, or a divergence rate above 1% raises an error before the
-reports are written. `--allow-diagnostics-warnings` allows the Markdown and JSON reports to be written with the
-failed diagnostics recorded; it does not make the fit reliable.
+count. Any divergence, a missing R-hat or one above 1.005, or a bulk or tail effective sample size below 1,000 on any
+parameter raises an error before the reports are written (`posterior_summary.MAX_R_HAT`,
+`MIN_EFFECTIVE_SAMPLE_SIZE`, `MAX_DIVERGENCES`; operator ruling 2026-12-02). There is no command-line override: a
+failed gate is a model defect to fix, by removing a term the data do not identify or reparameterizing, before
+reaching for more draws. The `allow_diagnostics_warnings` keyword remains only so unit tests can exercise report
+plumbing on deliberately tiny fits.
 
 ## Paired score comparisons
 
 `metaculus_bot.performance_analysis.paired_comparison` provides reusable Bayesian analysis for paired score
 differences. Each row identifies a unit, its event cluster, a group, a replicate, and the score difference. The
 module fits hierarchical Student-t and normal models with partially pooled group, event, and unit offsets; optional
-member labels add member offsets. It also reports an event-level Bayesian bootstrap, leave-one-event-out shifts,
+member labels add member offsets. The headline effect is the type-mix-weighted marginal. By default, each type receives
+its share of distinct questions; callers can provide a positive weight for every type present in the data. The
+intercept remains separately inspectable, while type effects remain conditional means. The event-level Bayesian
+bootstrap uses the same type mix, resampling events and calculating a weighted mean within each type before combining
+types. The module also reports leave-one-event-out shifts,
 influential units, and a sample-size estimate from between-unit and within-unit variance. The module is an offline
 analysis library and is not imported by the live bot's `performance_analysis` package initializer.
 
@@ -804,6 +810,104 @@ Call `prepare_paired_data` to validate and index rows, then use `compare_paired`
 robustness summaries. Use `fit_model` and `summarize_fit` directly when a caller needs one likelihood or a custom
 analysis. The sampler controls, thresholds and diagnostics policy are explicit arguments; failed diagnostics raise
 unless the caller opts to record them as warnings.
+
+The backtest report, `metaculus_bot/backtest/report.py`, calls it (how to run the report is in `docs/operations.md`
+"Backtesting"). For each question and model it averages each arm's scored draws, takes treatment minus reference in
+spot-peer points, and passes those rows to `compare_paired` per model, pooled over models and for the ensemble, with
+`allow_diagnostics_warnings=False` so a failed sampler diagnostic stops the report. The paired rows it fitted are saved
+as `paired_rows.jsonl` beside the report, so a different analysis can start from them.
+
+## Model ability on one scale
+
+`metaculus_bot.performance_analysis.model_ability` puts every LLM that has served as an ensemble member on one
+ability scale, so models from different eras can be compared although they never forecast the same questions. The
+reference design is Epoch's Capabilities Index (github.com/epoch-research/eci-public, MIT): a per-model ability, a
+per-item term that absorbs difficulty, sum-to-zero identification and wide ability priors. The likelihood is our own,
+because the response here is a continuous score per model and question rather than a benchmark accuracy.
+
+`make model_ability` reads `backtests/trace_index/` (build it with `make trace_index`) and writes `ability.csv`,
+`ability_by_type.csv`, `period_deviations.csv`, `spreads.csv`, `pairwise.csv`, `linking.csv` and `summary.json` to
+`scratch/model_ability/` (`ARGS="--spec pooled"` fits the earlier one-ability-per-model specification). It is free
+and offline. One fit takes about two minutes: chains run in parallel, one per CPU device, which the module requests
+from JAX at import (`numpyro.set_host_device_count`), so import it before anything else starts JAX. The review notebook
+is `notebooks/model_ability_review.py` (marimo, not a project dependency:
+`uv run --with marimo marimo edit notebooks/model_ability_review.py`); it compares the two specifications, explains
+the same-model gaps across periods and exports dark SVG and PNG figures to `scratch/model_ability/figures/`. The
+longer `notebooks/model_ability.py` documents the pooled specification. Both save fits and tables under
+`scratch/model_ability/fits/`, one folder per index build.
+
+**The response is the member's own score, expressed in spot-peer point units.** `own_score` in `members.parquet` is the Metaculus
+baseline log score of the member's declared forecast scored alone (`member_replay.replay_solo_score`), converted to
+spot-peer points using the factor appropriate to each question and option count. It is absolute, so the strength of
+the other bots, which has risen over time, does not enter it. Binary scores are
+recomputed from `prob_on_outcome` with the 2% and 98% clamp, because comment values are post-clamp and the clamp was
+1% and 99% before the widening flip. Numeric scores at the grid's floor (`score_censored`) are kept as observed: the
+floor is what such a forecast earns.
+
+**The model.** `score[q, m] = offset[q] + ability[m, type(q)] + deviation[m, period(q)] + noise`, with normal noise
+whose scale is one value per question type times one multiplier per model. The question offset has a flat prior and
+is integrated out in closed form; a proper prior would let which questions a model saw leak into its ability. The
+ability is `vendor effect + trend(release date) + tier effect + model deviation + model-by-type deviation`. The trend
+is one natural cubic spline in release date shared by all vendors, with knots at Harrell's 5th, 35th, 65th and 95th
+percentiles of the fitted models' dates; the tier effect separates small or fast models (Sonnet, Flash, the fast Grok
+variants) from flagships; dates and tiers live in `constants.MODEL_RELEASES` (receipt in `docs/constants.md`). Each
+deviation (vendor, model, model by type, model by period) is a unit normal times a learned spread with a half-normal
+prior of scale `SPREAD_PRIOR_SD` (5 spot-peer points), non-centered. This scale retains a broad prior on model differences;
+halving or doubling the spread priors shifts the current members' posterior means by at most 0.22 points on the new
+score scale. Periods are the config eras, so a model whose scores drift
+with a pipeline change gets a deviation in that period. Period deviations are not centered within a model, so for a
+model seen in one period some signal is assigned to the period term and excluded from the headline, shrinking its
+ability toward vendor, trend and tier. OpenRouter's free route of a model is fitted as the same model plus a route term coded plus or minus one
+half, so the ability is the average of the routes; for grok-4-fast the route term is aliased with its weeks, since
+the two routes never overlapped. Abilities are centered across the fitted models within each type, and the headline
+averages them with `PRODUCTION_TYPE_MIX` (Metaculus since May 2026: binary 0.497, numeric 0.214, multiple choice
+0.169, discrete 0.12, from backlog task-52). The earlier specification (`Spec.POOLED`) has one ability per model with
+a zero-sum normal prior of sd 20 and no period or type terms. On the 2026-12-03 index, hierarchical minus pooled
+summed held-out log predictive density is +7.13 (SE 6.38) in ten-fold cross-validation over 1,004 questions, and
++25.78 (SE 2.22) on 89 questions submitted from 1 October 2026, using only outcomes resolved before that cutoff for
+training. The review notebook reports the other sensitivity checks.
+The analogous comparison on 157 questions submitted from 1 August is +30.33 (SE 2.79); the two holdouts overlap.
+On that October holdout, linear, quadratic and reduced-knot trends differ from the baseline spline by +0.19, -0.09
+and +0.01 in summed log predictive density, with standard errors 0.25, 0.17 and 0.09 respectively.
+Comparisons across eras still rest on chains of shared questions; `linking_table` reports each pair's direct
+overlap, hops and weakest link, and the preparation step raises if the model graph is disconnected.
+
+**Why the noise scale is not per question.** A per-question scale (with or without a discrimination term tying ability
+gaps to it) was tried in prototypes on 2026-12-03 and rejected. Those prototype fits did not pass the strict sampler
+gate, so their numbers are indicative only. A per-question scale weights calm questions far above surprising ones, so
+it measures advantage on a typical question and forgives confident misses: it turned gemini-3.1-pro-preview's raw
+paired deficit against gpt-5.5 (-8.3 points on 198 shared questions) into a lead of roughly 8 to 13 points. Gaps
+between models did grow with a question's spread, but sublinearly (an exponent near 0.4). Ties at the binary clamp
+also make per-question scales degenerate. The additive model reproduces raw paired means within their bootstrap
+intervals; the notebook's Section 5 shows the comparison.
+
+**What is left out.** The exclusion cohorts in `cohorts.py` (known-bug and degraded-run questions), questions with
+fewer than two fitted members, and models with fewer than `MIN_ROWS_PER_MODEL` rows, which are listed as not
+estimable. `canonical_model_name` merges `claude-4.6-opus` into `claude-opus-4.6`, one OpenRouter model under an old
+(version-first) and a new slug; the notebook refits without the merge as a check. The research record classes
+(artifact, comment backfill, log backfill) do not split member scores, which come from the published comment.
+
+**Checks** (`model_ability_checks.py`, run by the notebooks): held-out scoring with whole questions left out
+(`kfold_by_question`, `held_out_scores`, and PSIS-LOO by question in `loo_by_question`, whose Pareto k exceeds 0.7 on
+about a dozen heavy-tailed questions, so the K-fold numbers are the primary comparison); recovery of known abilities
+simulated from either specification on the real model-by-question pattern; recovery when binary forecasts with per-model sharpness and noise are simulated and
+scored by the real rule, which tests the mean-points estimand on skewed scores; prior and posterior predictive checks
+per model and per type; and refits with `gemini-3.1-pro-preview` split by config era. The normal noise does not
+reproduce the lower tail of each model's scores, which are more often close to their co-members and occasionally much
+further away. In eight hierarchical replications using skewed binary scores, 184 of 200 nominal 90% intervals covered
+their simulated abilities (92%; replication-level coverage ranged from 76% to 100%). The fitted-Gaussian recovery
+covered 195 of 200 (97.5%). Every recovery fit passed the strict sampler gate.
+
+**Reading rules.** The fit treats questions as independent, so related questions about one event can make intervals, pairwise probabilities and held-out standard errors overconfident. The headline is the production-mix average of per-type abilities; in the pooled specification each
+type was instead weighted by its rows over its noise variance (`type_weights`), which gave multiple choice 16% of the
+weight from 13% of the rows on the spot-peer scale. A model id run at another reasoning effort is treated as the same model. The newest
+members' estimates lean on the vendor and trend structure, because none of them shares many questions with older
+models; their narrower intervals come from that structure, not from new links. Two same-model gaps from the pooled
+fit are explained in the review notebook: grok-4-fast's free and paid routes (the OpenAI co-members, not grok, moved
+between the two windows, and the free window's 50 questions held almost no large misses), and
+gemini-3.1-pro-preview between 18 May and 21 July 2026 (near misses just past its outer numeric percentiles took the
+minimum score under that period's narrower numeric tails). The score is a member's forecast scored alone, not its
+contribution to the published aggregate.
 
 ## Building a round's cluster structure
 
@@ -1091,7 +1195,7 @@ split boundary. Per-era rows report training and test counts, fitted parameters 
 change with resolution-day cluster intervals; the pooled row averages the held-out question changes. Positive change
 means the fitted layer would have helped, but a layer still requires a decisive out-of-sample era test before shipping.
 
-The MC discrimination table compares the published forecast, each complete member vector, and the ghost when an
+The concluding ghost comparison has data only before the agent-forecaster merge. The MC discrimination table compares the published forecast, each complete member vector, and the ghost when an
 archive is supplied. It reports top accuracy, normalized rank and probability of the winning option, counterfactual
 spot peer and paired delta where both forecasts can be scored, and symmetric counts for member-only and published-
 only top rankings. Top accuracy scores the first tied option in option order when a ballot ties at the top; the two
@@ -1127,8 +1231,11 @@ clip-threshold sweep. Any change motivated by these diagnostics still needs the 
 above before it ships.
 
 Ghost marker parsing and joining now live in `metaculus_bot/performance_analysis/ghosts.py`, shared with
-`scripts/score_ghosts.py`; the report joins ghost records by post id. The report is an offline analysis of cached
-round data and a local telemetry archive, so it makes no paid research or model calls.
+`scripts/score_ghosts.py`; the historical ghost report joins records by post id. Its Opus continuation read pairs
+`GHOST_PRE_JSON` post ids with `member_forecast` question ids through `performance_analysis.id_mapping`, then requires
+the same run and `forecast_method=continuation`. It scores the raw pre-research and member values before publish
+clamping and reports unmatched, fallback and single-call exclusions separately. The report is an offline analysis of
+cached round data and a local telemetry archive, so it makes no paid research or model calls.
 
 ## Receipts behind the survivor-conditional markers
 
@@ -1590,9 +1697,10 @@ now reaches the collector. It does not enter the dataset:
 `collector.py` `_process_single_question` skips it with a WARNING naming the question and
 the post (`Skipping Q<id> (post <id>): date question, excluded from residual analysis by
 decision`), ahead of `parse_resolution`, which would otherwise have filed it under "Unknown
-question type" and made the exclusion look like a parser bug. The backtest
-(`backtest/question_prep.py`) and the ablation harness (`ablation/run_pdf.py`) carry the same
-exclusion at their own seams, and `scripts/score_ghosts.py` counts date ghosts by type and says
+question type" and made the exclusion look like a parser bug. The backtest manifest
+(`backtest/manifest.py`) builds from this dataset and accepts binary, multiple-choice, numeric
+and discrete questions only, and
+`scripts/score_ghosts.py` counts date ghosts by type and says
 in its report that none can be scored. The decision is recorded in backlog task-26 "Mantic, awaiting live data" and holds until a date question has resolved under the live date path. A round pull
 over a tournament with date questions logs one such WARNING per resolved date question; their
 count is the number of resolved questions the round is not reading.
@@ -1673,6 +1781,40 @@ for each pulled tournament, `question_weights.json` for leaderboard weights, and
 logs a WARNING and contributes nothing; an optional slug whose file is missing is silent, which
 is how a probed-but-empty successor tournament is meant to behave. `label` and `prior_label` are
 the provenance strings a record carries, so they are the round names and not paths.
+
+### Optional ability fit for a round
+
+Round construction and `write_round_outputs` do not fit model abilities. To opt in, pass a current
+trace-review index explicitly to the maintained `round_ability` entry point after building the dataset:
+
+```python
+from metaculus_bot.performance_analysis.round_ability import fit_round_ability
+
+dataset = build_round_dataset(spec)
+write_round_outputs(dataset)
+fit_round_ability(dataset, index_dir=Path("backtests/trace_index"))
+```
+
+`fit_round_ability(dataset)` returns `None` and reads or writes nothing. Supplying `index_dir` runs
+an offline CPU fit using the shared hierarchical model and writes its standard tables and diagnostics
+under `<round_dir>/model_ability/`. The usual `spec`, `draws`, `tune`, `chains` and `seed` fitting arguments
+are available; `spec` here is the model's `Spec` enum, rather than the round's `RoundSpec`.
+
+The perf pulls alone do not provide the shared fit's member-row table. Build the trace index from the
+current round and telemetry archive using the maintained trace-review tooling (`docs/trace_review.md`)
+before requesting this lane. For an already staged round, the offline index command is
+`make trace_index ARGS="--perf-dataset scratch/residual_<date>/perf_all_tagged.json --skip-fresh-pull --platforms metaculus"`.
+The function loads rankable member rows through the shared loader, keeps
+only Metaculus questions present in the round, and rejects mismatched question types or configuration
+eras before sampling. It does not refresh the index or fetch anything. Use an index rebuilt after any
+re-resolution, since the round does not rescore the index's stored member values against new outcomes.
+
+`summary.json` includes `round_coverage`: round questions with and without rankable members, questions
+in the index outside the round, and selected member rows before the shared cohort and sparse-model
+exclusions. Those exclusions remain in the standard ability summary. Missing member rows contribute
+no inferred score. Read these coverage counts and the fit diagnostics before interpreting comparisons;
+this lane keeps the existing model-ability treatment of record sources and does not change round
+headline aggregates.
 
 ### What the spine does, in order
 
@@ -1843,3 +1985,28 @@ lands twice or not at all. The one thing that must agree is checked: `_log_pull_
 warns when the local ternary `platform_rescored_pull_tag` distribution departs from the pull's own
 `tag_distribution`. Both sides do read the same quantity for the two shared fields, by different
 route on each end, for the reason the previous section gives.
+
+
+## Aggregation replay
+
+`metaculus_bot.performance_analysis.aggregation_replay` (`make aggregation_replay ARGS="--records A.json [B.json ...] --output-dir DIR"`)
+re-aggregates every resolved question's members under each combining rule and prices each rule against the median. It
+is offline and free. Inputs are round pulls (`perf_<slug>.json`, whose file name supplies the tournament) and tagged
+round files (`perf_all_tagged.json`, whose records carry `source_tournament`); a question id repeated across files takes
+the record from the last file given. A question is eligible when it is resolved and replayable, outside the exclusion
+cohorts, not a confirmed stacker record, and has at least three named members that can each be scored on their own;
+anonymous `Forecaster N` keys are dropped, and every exclusion is counted in the output.
+
+Numeric and discrete questions form one family, compared on the pointwise median of the members' CDFs, the pointwise
+mean (the equal-weight mixture production publishes since December 2026), and the 50/50 average of the two. Binary and
+multiple choice are compared on the median and the mean. Each rule's log score comes from `member_replay`'s
+`replay_subset_score`, and the probability it put on the outcome from `replay_subset_outcome_probability`, which reads
+the same aggregate, so the spot-peer change (`spot_peer_delta`, mean or blend against the median) and the score always
+describe one curve. Summaries never pool research source classes. Within each source class and family there are three
+cuts: every eligible question, the triple era, and the current four-member roster (the `fall_four_member` sub-era). Each cut reports the mean score, the mean of
+the worst 10% of questions and the minimum for every rule, the summed change by where the outcome fell under the median
+(outside the range, the lower or upper 10% tail, or the centre), and the ten worst questions under the median. When a cut
+spans at least two tournaments and twenty questions it also gets the shared hierarchical paired fit
+(`compare_paired`, questions nested in tournaments) with the strict sampler gate; a smaller cut says why it was not
+fitted. Outputs: `per_question.csv`, `summary.json` and `report.md`. `--allow-diagnostics-warnings` with small
+`--draws`/`--tune`/`--chains` is for smoke runs only.

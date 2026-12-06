@@ -17,17 +17,12 @@ run, surface the exact command and rough cost, then stop.
 
 | Ask before running | Cost |
 |---|---|
-| `make run` / `python main.py` in any live mode (`test_questions`, `tournament`, `metaculus_cup`, `minibench`, `mantic`) | credits AND publishes |
-| `make run_mantic`, `make run_mantic_one POST=<id>` (`--mode mantic`, `--only-posts`) | ~$3/question, publishes to Mantic Crucible, PERSONAL keys only: needs `DONATED_OPENROUTER_KEY_ENABLED=false`, fails shut without it |
-| `make backtest_smoke_test` / `_small` / `_medium` / `_large` | every forecaster and research call plus the leakage screen; no publish |
-| `make backtest_with_cache` | research replayed from `--research-dir`, forecaster spend still real |
-| `make ablation_qa_research` / `_smoke` / `_small` / `_medium` | real research and forecaster spend (`ablation_score` is the free exception) |
-| `make benchmark_run_*` | deprecated, still fans the real ensemble over real questions |
+| `make run` / `python main.py` in any live mode (`test_questions`, `tournament`, `metaculus_cup`, `minibench`, `mantic`) | estimated ~$3/question on Metaculus, ~$1.50 on Mantic, pending probes; spends credits AND publishes |
+| `make run_mantic`, `make run_mantic_one POST=<id>` (`--mode mantic`, `--only-posts`) | estimated ~$1.50/question pending probes, publishes to Mantic Crucible, PERSONAL keys only: needs `DONATED_OPENROUTER_KEY_ENABLED=false`, fails shut without it |
+| `make backtest ARGS="run --run-dir <dir> --experiment <name> --budget-usd <X> --i-accept-spend"` | forecaster calls on archived research plus salvage-parser calls; no publish; refuses without both flags; the budget caps this one invocation; `--batch-api` costs about half the sync rate and a submitted batch cannot be cancelled; the free `plan` subcommand prints the estimate to quote |
 | `make test_live` | the only suite leaving the network; a `:free` slug, so cents, but real calls needing a key |
-| `make probe_resolver QUESTION=<id>` | resolver grid, personal key; refuses without `ARGS="--i-accept-spend"` |
 | `make probe_forecaster_timing ARGS="--qid <id> --model <name> --i-accept-spend"` | one forecaster call; roughly $0.10 Argon or $0.50 Fable |
-| `make strip_bench` | ~$1.25; `ARGS="--dry-run"` is the free view |
-| `make cross_pollination_bench` | smoke ~$0.30 under a $1 cap, main run ~$8 under a $20 cap; Haiku on the shared key, the rest personal; `ARGS="--run-dir <dir> --dry-run"`, `--rescore` and `--analyze` are free, `--build-manifest` makes Metaculus reads only |
+| `make probe_agent_forecaster ARGS="--qid <id> --i-accept-spend"` | live agent forecaster; about $1.20/question with `--loop-only`, about $2.75/question with all three forecasters; no publish |
 | `uv run python scripts/probes/gemini_verify.py --i-accept-spend` | three live google-genai calls, personal AI Studio key; refuses without the flag |
 | Any bot workflow run or dispatch (`run_bot_on_*.yaml`, `test_bot*.yaml`); any edit to a `schedule:` block or to a research or model flag that adds runs or raises per-run cost | spends and publishes exactly as a local run |
 | `make cronjob_dispatch_setup ARGS="--apply"` | every firing it adds is a paid, publishing bot run |
@@ -44,10 +39,12 @@ expected and not worth raising, and the Metaculus Cup workflow is enabled for fa
 **Free, run freely.** `make test`, `test_fast`, `test_e2e`, `lint`, `format`, `typecheck`, `typecheck_ty`, `cov`,
 `audit`, `deps`, `lint_imports`, `precommit*`. The suite is self-contained: `e2e` means full pipeline with MOCKED LLMs,
 and the autouse `_block_network_egress` fixture in `tests/conftest.py` raises on any non-loopback connect. Read-only
-pulls and views: `make sync_all` and its parts, the `performance_analysis` package, `score_ghosts`,
-`close_margin_watch`, `ablation_score`, `supply_probe`, `supply_probe_mantic`, `benchmark_display`, `dispatch_watch`, a
-bare `cronjob_dispatch_setup`, `cost_report`, `check_credits`, and `scripts/probes/fetch_diagnostic.py`, which forces
-the paid rung off before probing.
+pulls and views: `make sync_all` (which ends by pushing the private artifacts repo) and its parts, the
+`performance_analysis` package, `aggregation_replay`, `score_ghosts`, `close_margin_watch`, `supply_probe`,
+`supply_probe_mantic`, `dispatch_watch`, a bare `cronjob_dispatch_setup`, `cost_report`, `check_credits`,
+`scripts/probes/fetch_diagnostic.py`, which forces the paid rung off before probing, `make backtest_view`, and
+`make backtest` with `plan`, `report`, `analyze` or `convert-legacy` (local files only) or `manifest`
+(Metaculus reads only).
 
 ## Repo overrides
 
@@ -63,13 +60,15 @@ A fork of the Metaculus starter template on the `forecasting-tools` framework. P
 several providers in parallel, runs a small ensemble of frontier LLMs for independent forecasts, combines them, and
 publishes the result as a comment. `--mode mantic` runs the same pipeline against Mantic's Crucible competition, a
 Metaculus fork with the same API shape, through a swapped platform client. Aggregation defaults to
-`CONDITIONAL_STACKING`, but **stacking is disabled in production, so prod publishes the MEDIAN of the raw forecasts.**
+`CONDITIONAL_STACKING`, but **stacking is disabled in production, so prod publishes the mean of member forecasts
+for every question type**, including the pointwise mean of CDFs for numeric, discrete and date questions.
 
-`main.py` is a shim re-exporting `TemplateForecaster` and invoking the CLI, `backtest.py` scores predictions against real
-resolutions, and `community_benchmark.py` is DEPRECATED apart from `make benchmark_display`. Inside `metaculus_bot/`: the
-per-question pipeline is `forecaster.py` and `cli.py`, research `research/`, numeric math `numeric/`, aggregation and
-publish hardening `aggregation_pipeline.py` / `publish_hardening.py` / `publish_gate.py`, residual analysis
-`performance_analysis/`, the Mantic seam `mantic.py` / `question_platform.py`. Sync, analysis and probe tooling is in
+`main.py` is a shim re-exporting `TemplateForecaster` and invoking the CLI. Inside `metaculus_bot/`: the per-question
+pipeline is `forecaster.py` and `cli.py`, research `research/`, numeric math `numeric/`, aggregation and publish
+hardening `aggregation_pipeline.py` / `publish_hardening.py` / `publish_gate.py`, residual analysis
+`performance_analysis/`, the Mantic seam `mantic.py` / `question_platform.py`, and the one offline backtest framework
+`backtest/` (replays resolved questions on archived research; CLI `make backtest ARGS="<subcommand> ..."`, experiments
+in `backtest/experiments/`, detail in `docs/operations.md` "Backtesting"). Sync, analysis and probe tooling is in
 `scripts/`, where only `probes/fetch_diagnostic.py` is free to run. `docs/architecture.md` is the module map, and
 `scratch_docs_and_planning/` holds dated plans, the live ones being the residual playbook, the fall 2026
 preregistration and the fetch-ladder unification plan.
@@ -82,15 +81,17 @@ New outbound fetches go through the existing transports, never a hand-rolled cli
 Per question, in `forecaster.py:_research_and_make_predictions`. Stage by stage: `docs/architecture.md`.
 
 0. **Time budget** from close time, before any spend: it can skip the question, take a fast path dropping the slow
-   optional providers and both gap-fill passes, or cancel stragglers. Logs `TIME_BUDGET`.
-1. **Research**: one primary provider by priority, the env-gated add-ons in parallel, then two gap-fill passes.
-2. **Forecaster fan-out** under `FORECASTER_SOFT_DEADLINE`, values read out of a fenced STRUCTURED FORECAST block by the
+   optional providers and the agentic research loop, or cancel stragglers. Logs `TIME_BUDGET`.
+1. **Research**: one primary provider by priority and env-gated add-ons in parallel, then an Opus agentic loop.
+2. **Forecaster fan-out**: Opus continues its research conversation; Astra and Sol read the bundle and loop transcript.
+   Under `FORECASTER_SOFT_DEADLINE`, values are read out of a fenced STRUCTURED FORECAST block by the
    extraction ladder. A Mantic question on an enumerable grid (`elicit_per_bin`) is elicited PER BIN instead and
    bypasses the sanitizing, PCHIP repair and unit-mismatch guard.
 3. **Min-forecasters guard** (`MIN_FORECASTERS_TO_PUBLISH`): at a floor of 1 a lone survivor publishes and routing
    short-circuits before spread, which needs two predictions. Logs `FORECASTERS_SURVIVED`.
-4. **Aggregation** pointwise in CDF space; MEDIAN in prod since the spread gates are off, except that per-bin Mantic
-   members pool by MEAN and Mantic's open tails are lifted toward 5%. `NUMERIC_AGGREGATE ... method=` records the rule.
+4. **Aggregation**, with the spread gates off in prod: mean for binary and multiple choice, the pointwise mean of the
+   members' CDFs for numeric, discrete and date, on both platforms; Mantic's open tails are
+   then lifted toward 5%. `NUMERIC_AGGREGATE ... method=` records the rule.
 5. **Publish behind a close-time gate** (`publish_gate.py`): a question past its window is skipped entirely, prediction
    and comment together, and the skip is alertable.
 
@@ -114,7 +115,8 @@ Each has cost real work at least once. The group's pointer carries the reasoning
 
 - Model ids live only in `llm_configs.py` and `constants.py`; `tests/test_model_name_locations.py` pins the files.
 - Never state the roster from memory; "latest per vendor" resolves only from a live model-list read.
-- A roster or pipeline-behaviour change is a config-era boundary: one merge, before the season's first question.
+- A roster or pipeline-behaviour change is a config-era boundary: one merge, labelled in `eras.py`. It ships when
+  ready, mid-season included: performance comes first, and measurability is a means to it.
 - Never restate `STANDARD_PERCENTILES`, its count or its label; derive from `numeric/config.py`.
 - Constants go in `constants.py`, or `numeric/config.py` when grid-scoped, never inline in a function.
 - Only `OAI_ANTH_OPENROUTER_KEY` is shared; every other key, `GOOGLE_API_KEY` included, is personal.
@@ -145,8 +147,9 @@ Each has cost real work at least once. The group's pointer carries the reasoning
 
 - A prompt rule survives only if the pipeline needs it, it scaffolds the model's reasoning, or it corrects a measured
   failure with no shorter form. State it once as a named constant.
-- Every surviving rule has a presence pin and every removed one an absence pin in `tests/prompts/`, and no base-prompt
-  rule may appear in the three stacking prompts.
+- Prompt tests check the formatter, never wording (global rule #no-brittle-tests): each question type renders,
+  placeholders are filled, and the STRUCTURED FORECAST block round-trips through the parser. Delete text and
+  constant pins in `tests/prompts/` when you touch them. No base-prompt rule belongs in the three stacking prompts.
 
 **Analysis** (`docs/performance_analysis.md`; per-round procedure in the residual playbook)
 
@@ -175,6 +178,7 @@ Each has cost real work at least once. The group's pointer carries the reasoning
 - Patch a name where it is USED: every `Fred` / `fetch_series` target is `research.fred_rendering`, not
   `financial_data`, and hoisting a late-bound import binds the unpatched object and defeats the test.
 - Fix all occurrences: if you found a bug pattern, grep for its siblings.
+- Tests check caller-visible behavior, not wording or current constant values; see global rule #no-brittle-tests.
 
 ## Development, commits, API notes
 

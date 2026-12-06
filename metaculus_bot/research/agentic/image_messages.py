@@ -14,12 +14,12 @@ _IMAGE_REFERENCE_TYPE = "image_reference"
 _IMAGE_BATCH_LABEL = "Images returned by the preceding tool calls follow."
 
 
-def image_reference_message(image_ids: Iterable[str]) -> dict[str, Any]:
+def image_reference_message(image_ids: Iterable[str], *, label: str = _IMAGE_BATCH_LABEL) -> dict[str, Any]:
     """Build the byte-free message stored after a batch's textual tool messages."""
     return {
         "role": "user",
         "content": [
-            {"type": "text", "text": _IMAGE_BATCH_LABEL},
+            {"type": "text", "text": label},
             *[{"type": _IMAGE_REFERENCE_TYPE, "image_id": image_id} for image_id in image_ids],
         ],
     }
@@ -81,12 +81,8 @@ def bind_image_materialization(
     async def call_with_images(
         messages: list[dict[str, Any]],
         tools_json: list[dict[str, Any]] | None,
-        *,
-        tool_choice: str | None = None,
     ) -> Any:
         materialized = _materialize_messages(messages, image_views_by_id, image_sources_by_id)
-        if tool_choice is None:
-            return await llm_call(materialized, tools_json)
-        return await llm_call(materialized, tools_json, tool_choice=tool_choice)
+        return await llm_call(materialized, tools_json)
 
     return call_with_images

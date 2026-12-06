@@ -22,6 +22,7 @@ silently going stale.
 from __future__ import annotations
 
 import datetime as _dt
+import re
 import uuid
 from types import SimpleNamespace
 from typing import cast
@@ -33,6 +34,22 @@ from asknews_sdk.dto.news import SearchResponseDictItem
 from forecasting_tools import MetaculusQuestion
 from google.genai import types as genai_types
 from pydantic import AnyUrl
+
+
+def _rendered_citation_numbers(text: str) -> list[int]:
+    return [int(number) for number in re.findall(r"\[(\d+)\]", text)]
+
+
+def _rendered_source_entries(text: str) -> list[tuple[int, str]]:
+    return [
+        (int(number), url)
+        for number, url in re.findall(r"^\[(\d+)\]\s+[^\s]+\s+—\s+(https?://\S+)$", text, re.MULTILINE)
+    ]
+
+
+def _rendered_source_links(text: str) -> list[tuple[str, str]]:
+    return re.findall(r"\[([^\]]+)\]\((https?://[^)]+)\)", text)
+
 
 # Helpers — build realistic, real-typed payloads.
 
@@ -199,17 +216,11 @@ class TestGeminiGroundedFormatterAgainstRealTypes:
 
             out = await invoke_gemini_grounded("prompt about apple and tesla")
 
-        # Self-cited links are resolved and numbered while the real pydantic
-        # Segment / GroundingSupport instances still exercise SDK schema construction.
-        assert "Apple source [1]" in out
-        assert "Tesla source [2]" in out
-
-        # Sources block cites resolved domains and URLs, never the redirect blob.
-        assert "### Sources" in out
-        assert "[1] reuters.com — https://reuters.com/apple" in out
-        assert "[2] reuters.com — https://reuters.com/tesla" in out
-        assert "vertexaisearch" not in out
-        assert "grounding-api-redirect" not in out
+        source_entries = _rendered_source_entries(out)
+        source_numbers = [number for number, _ in source_entries]
+        assert source_numbers == list(range(1, len(source_numbers) + 1))
+        assert _rendered_citation_numbers(out) == source_numbers + source_numbers
+        assert [url for _, url in source_entries] == ["https://reuters.com/apple", "https://reuters.com/tesla"]
 
     @pytest.mark.asyncio
     async def test_real_response_with_chunks_but_no_supports(
@@ -247,14 +258,11 @@ class TestGeminiGroundedFormatterAgainstRealTypes:
 
             out = await invoke_gemini_grounded("prompt")
 
-        # The self-cited links are numbered even though supports was None.
-        assert "Source A [1]" in out
-        assert "Source B [2]" in out
-        # The Sources section is appended for both resolved targets.
-        assert "### Sources" in out
-        assert "[1] example.com — https://example.com/a" in out
-        assert "[2] b.example.com — https://b.example.com/b" in out
-        assert "vertexaisearch" not in out
+        source_entries = _rendered_source_entries(out)
+        source_numbers = [number for number, _ in source_entries]
+        assert source_numbers == list(range(1, len(source_numbers) + 1))
+        assert _rendered_citation_numbers(out) == source_numbers + source_numbers
+        assert [url for _, url in source_entries] == ["https://example.com/a", "https://b.example.com/b"]
 
     @pytest.mark.asyncio
     async def test_real_response_with_empty_chunks_list_suppressed(
@@ -402,22 +410,22 @@ class TestAskNewsFormatterAgainstRealTypes:
         from metaculus_bot.research.providers import _format_asknews_dual_sections
 
         hist_old = _make_real_asknews_article(
-            eng_title="Background article from a year ago",
-            summary="Long-running context that frames the question.",
+            eng_title="title:historical-old",
+            summary="summary:historical-old",
             article_url="https://example.com/news/historical-1",
             pub_date=_dt.datetime(2025, 6, 1, 12, 0, tzinfo=_dt.UTC),
             source_id="Reuters",
         )
         hist_recent = _make_real_asknews_article(
-            eng_title="More recent background article",
-            summary="Slightly more recent piece that still belongs in historical.",
+            eng_title="title:historical-recent",
+            summary="summary:historical-recent",
             article_url="https://example.com/news/historical-2",
             pub_date=_dt.datetime(2026, 1, 15, 12, 0, tzinfo=_dt.UTC),
             source_id="AP",
         )
         hot = _make_real_asknews_article(
-            eng_title="Breaking development today",
-            summary="Hot off the press.",
+            eng_title="title:recent-news",
+            summary="summary:recent-news",
             article_url="https://example.com/news/hot-1",
             pub_date=_dt.datetime(2026, 5, 13, 9, 0, tzinfo=_dt.UTC),
             source_id="BBC",
@@ -425,27 +433,16 @@ class TestAskNewsFormatterAgainstRealTypes:
 
         out = _format_asknews_dual_sections(hot_articles=[hot], historical_articles=[hist_old, hist_recent])
 
-        # Both required section headers are present, in the documented order.
-        assert "## Historical Context & Background" in out
-        assert "## Recent Developments & Current News" in out
-        assert out.index("## Historical Context & Background") < out.index("## Recent Developments & Current News")
-
-        # Content from all three articles surfaces.
-        assert "Background article from a year ago" in out
-        assert "More recent background article" in out
-        assert "Breaking development today" in out
-        assert "Long-running context that frames the question." in out
-        assert "Hot off the press." in out
-
-        # Source attribution: source_id appears as Markdown link text.
-        assert "[Reuters]" in out
-        assert "[AP]" in out
-        assert "[BBC]" in out
-
-        # Sort order within historical: most recent first.
-        idx_hist_recent = out.index("More recent background article")
-        idx_hist_old = out.index("Background article from a year ago")
-        assert idx_hist_recent < idx_hist_old, "Historical articles must be sorted most-recent-first"
+        assert _rendered_source_links(out) == [
+            (hist_recent.source_id, str(hist_recent.article_url)),
+            (hist_old.source_id, str(hist_old.article_url)),
+            (hot.source_id, str(hot.article_url)),
+        ]
+        assert all(
+            payload in out
+            for article in (hist_recent, hist_old, hot)
+            for payload in (article.eng_title, article.summary)
+        )
 
     def test_cross_section_url_dedup_drops_duplicate_hot_articles(self) -> None:
         """Hot article duplicating a historical URL is dropped; historical wins."""
@@ -480,13 +477,10 @@ class TestAskNewsFormatterAgainstRealTypes:
             historical_articles=[hist],
         )
 
-        # Historical wins on cross-section dedup.
-        assert "Historical version of the same story" in out
-        assert "Hot version of the same story" not in out, (
-            "Hot article duplicating a historical URL should have been dropped"
-        )
-        # Unique hot article retained.
-        assert "Genuinely new hot article" in out
+        assert _rendered_source_links(out) == [
+            (hist.source_id, str(hist.article_url)),
+            (hot_unique.source_id, str(hot_unique.article_url)),
+        ]
 
     def test_empty_inputs_produce_nothing_at_all(self) -> None:
         """Both lists empty → ``""``, not a prose "no articles" sentence.
@@ -531,14 +525,14 @@ class TestAskNewsSDKResponseShapeContract:
 
         # Construct real SearchResponse objects (not a SimpleNamespace).
         hot_article = _make_real_asknews_article(
-            eng_title="Hot story headline",
-            summary="Hot story body.",
+            eng_title="title:wire-hot",
+            summary="summary:wire-hot",
             article_url="https://example.com/news/hot-real",
             source_id="WireService",
         )
         historical_article = _make_real_asknews_article(
-            eng_title="Historical story headline",
-            summary="Historical story body.",
+            eng_title="title:wire-historical",
+            summary="summary:wire-historical",
             article_url="https://example.com/news/hist-real",
             source_id="OldWire",
         )
@@ -573,14 +567,15 @@ class TestAskNewsSDKResponseShapeContract:
             q = SimpleNamespace(question_text="Will the topic resolve YES?")
             out = await provider(cast(MetaculusQuestion, q))
 
-        # Both articles surface, proving the .as_dicts → SearchResponseDictItem path
-        # threads end-to-end with real-typed objects.
-        assert "Hot story headline" in out
-        assert "Historical story headline" in out
-        assert "Hot story body." in out
-        assert "Historical story body." in out
-        assert "[WireService]" in out
-        assert "[OldWire]" in out
+        assert _rendered_source_links(out) == [
+            (historical_article.source_id, str(historical_article.article_url)),
+            (hot_article.source_id, str(hot_article.article_url)),
+        ]
+        assert all(
+            payload in out
+            for article in (historical_article, hot_article)
+            for payload in (article.eng_title, article.summary)
+        )
 
         # Both calls fired exactly once with the question text.
         assert fake_sdk.news.search_news.await_count == 2

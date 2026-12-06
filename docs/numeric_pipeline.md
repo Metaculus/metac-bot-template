@@ -220,8 +220,8 @@ narrow. The predicate is
 parses as) or any non-201 grid, the same predicate on which Step 7's discrete snap skips. On
 those shapes the spread is the final word; on the 201-point continuous grid of a
 `NumericQuestion` the unit spread is pre-processing the vote-gated snap can re-concentrate,
-so that grid is byte-identical. The ablation harness rehydrates questions as
-`NumericQuestion`, which diverges from prod only on Mantic 200-bin discrete questions, absent
+so that grid is byte-identical. Offline replay rehydrates questions as `NumericQuestion`, which diverges from prod only on
+Mantic 200-bin discrete questions, absent
 from the Metaculus archives it replays.
 
 It also resolves the `zero_point` every CDF for the question is built with
@@ -692,10 +692,15 @@ are the outcome space Step 3 spreads the collapse inside its bin and the guard p
    metric read a different distribution from the one published.
 
 Percentile-space averaging would blur multi-modal disagreement; CDF-space averaging
-preserves it. In production the base-combine path uses **MEDIAN** of the raw per-model
+preserves it. In production the base-combine path uses the pointwise **MEAN** of the raw per-model
 CDFs (`base_combine` in `aggregation_pipeline.py`, because the default strategy is
-`CONDITIONAL_STACKING` and stacking is disabled in prod). Backtests and the mean arm use
-MEAN.
+`CONDITIONAL_STACKING`, stacking is disabled in prod, and conditional stacking pools every numeric,
+discrete and date question by MEAN).
+The mean of the CDFs is the CDF of the equal-weight mixture, so at every outcome the published density is at least
+1/k of each member's: a member that alone expected the outcome keeps a share of it, which bounds the log loss of the
+worst misses. The December 2026 replay over resolved questions found it level with the median on average score and
+better on the worst decile (backlog decision-40 "Pointwise mean of CDFs for numeric and discrete"; the tool is
+`make aggregation_replay`). An explicit MEDIAN strategy still takes the median, so backtests can run it as an arm.
 
 **Per-bin members are pooled by the MEAN, on every path.** A member elicited per bin ("Per-bin
 elicitation", above) can be sharp, 0.99 on one bin, and the pointwise
@@ -709,10 +714,9 @@ the median and 0.3308 each under the pool: expected Series 1 score `50 * ln(p / 
 -112 against +69 if the three bins are equally likely, and +6 against +92 when two members
 agree. The pool never gives a bin less than a third of the mass any member put there.
 `aggregation_pipeline._numeric_combine_strategy` returns MEAN when `elicit_per_bin` holds for
-the question's numeric view and the configured strategy otherwise, so percentile members keep
-the MEDIAN everywhere, on both platforms (the benchmarked median-over-mean decision in
-backlog decision-9 "Mean over median, always-on stacking, stacker as judge, coherence weighting" stands for them). The `NUMERIC_AGGREGATE` marker's trailing `method=` records which rule ran: `mean` (pooled
-per-bin members), `median`, `stacked` or `single`; `unrecorded` means the aggregation never
+the question's numeric view and the configured strategy otherwise; production no longer reaches it, since its base
+combine pools every CDF question by MEAN, so the rule matters only under an explicit MEDIAN strategy. The `NUMERIC_AGGREGATE` marker's trailing `method=` records which rule ran: `mean` (the
+production rule for every CDF question since December 2026, and per-bin members on any strategy), `median`, `stacked` or `single`; `unrecorded` means the aggregation never
 recorded a method and is a bug signal.
 
 ## Step 10: the numeric spread metric
@@ -731,8 +735,7 @@ The largest of the three normalized spreads is the reported value. If it exceeds
 `CONDITIONAL_STACKING_NUMERIC_NORMALIZED_THRESHOLD` (`constants.py`), the
 aggregator extracts the disagreement crux, runs a targeted search, and invokes the
 stacker LLM; otherwise it returns the MEDIAN. (Stacking is disabled in all six bot
-workflows, so in prod this metric is computed but the stacker branch does not fire; the
-chain stays live in backtests and ablation.)
+workflows, so in prod this metric is computed but the stacker branch does not fire.)
 
 For discrete questions, the per-model `declared_percentiles` have already been
 overwritten with a resampled CDF grid whose labels are cumulative probabilities, so
@@ -790,8 +793,8 @@ Operator-approved 2026-09-08.
 **The platform gate.** Metaculus gets its own, lower floor, `METACULUS_OUT_OF_RANGE_TAIL_FLOOR`
 (2%, since 2026-11-24; reasoning and receipts in docs/constants.md), through the same code; an aggregate
 that needs no lift comes back as the very same object. Per-member forecasts are never touched (their `MEMBER_FORECAST` tails keep measuring what the
-models declared); the backtest, ablation and benchmark harnesses replay Metaculus questions, so
-the same 2% floor applies there too. Backtest and ablation results from before 2026-11-24
+models declared); the backtest and benchmark harnesses replay Metaculus questions, so
+the same 2% floor applies there too. Offline results from before 2026-11-24
 are not directly comparable with later results because the floor now applies there.
 
 **Telemetry.** `NUMERIC_AGGREGATE` keeps `oor_low` / `oor_high` as the PUBLISHED tails and adds

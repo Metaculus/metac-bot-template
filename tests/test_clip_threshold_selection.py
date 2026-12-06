@@ -46,8 +46,8 @@ class TestBootstrap:
         assert lo < sum(deltas) / len(deltas) < hi
 
     def test_index_cache_is_opt_in_and_the_sweep_opts_in(self):
-        """The ablation harness derives a distinct seed per scoring group, so a cache that filled on
-        every call would grow for the process lifetime with zero reuse; only the sweep, which repeats
+        """A distinct seed per scoring group means a cache that filled on every call would grow
+        for the process lifetime with zero reuse; only the sweep, which repeats
         ``(n, B, seed)`` across cells, asks for it. Cached and uncached draws are the same matrix."""
         bootstrap._INDEX_CACHE.clear()
         uncached = bootstrap.bootstrap_indices(7, n_bootstrap=5, seed=3)

@@ -2,7 +2,7 @@
 
 Binary, numeric and MC each run the whole ``forecast_questions`` pipeline offline, driving the
 REAL code paths of every external dependency on the forecast critical path (research, forecaster
-fan-out, aggregation, gap-fill v1 and v2) and stubbing ONLY the outermost network boundary, the
+fan-out, aggregation, agentic research) and stubbing ONLY the outermost network boundary, the
 socket-opening client call. That is what caught the litellm 1.92 ``tools=`` crash, which fired
 only when the real call executed and which the agentic v2 loop then soft-failed to "".
 
@@ -138,22 +138,6 @@ def _canned_ranking(prompt: str) -> str:
     return json.dumps(picks)
 
 
-# gap-fill v1 analyzer: a single-gap JSON payload, graded to pass triage so the resolver path runs.
-_CANNED_GAP_ANALYZER = json.dumps(
-    {
-        "gaps": [
-            {
-                "gap": "Latest BLS release date",
-                "why_matters": "Anchors the level",
-                "search_query": "BLS release",
-                "answerable_now": True,
-                "already_in_first_pass": False,
-                "same_need_as": None,
-            }
-        ]
-    }
-)
-
 # Providers that MUST report `ok` in the diagnostics block for these questions.
 _REQUIRED_OK_PROVIDERS = frozenset({"asknews", "native_search", "gemini_search", "resolution_source"})
 
@@ -183,7 +167,7 @@ def _route_general_llm(kwargs: dict[str, Any]) -> str:
 
     Routes on prompt content. The base forecaster prompts embed a
     'STRUCTURED FORECAST' block schema and a per-type cue (percentiles / options
-    line); the summarizer/native-search/gap-fill-analyzer calls carry their own
+    line); the summarizer/native-search calls carry their own
     distinctive text. Order matters — most-specific first: the forecaster branch is checked
     before the summarizer signal because the base MC and numeric prompts also contain
     "Intelligence Briefing", and the prediction-market ranker before the generic branches because
@@ -210,15 +194,11 @@ def _route_general_llm(kwargs: dict[str, Any]) -> str:
     if "You are writing search queries to find prediction markets" in text:
         return _CANNED_QUERY_AUTHOR
 
-    # gap-fill v1 analyzer: asks for a JSON {"gaps": [...]} list.
-    if "research-quality auditor" in lower or '"gaps"' in text:
-        return _CANNED_GAP_ANALYZER
-
     # AskNews summarizer: builds an "intelligence briefing" from raw <research>.
     if "intelligence briefing" in lower or "<research>" in lower:
         return _CANNED_SUMMARY_PROSE
 
-    # Native / targeted web search and the gap-fill resolver: no block.
+    # Native / targeted web search: no block.
     return _CANNED_NATIVE_SEARCH_PROSE
 
 
@@ -247,6 +227,10 @@ def _install_llm_router(monkeypatch: pytest.MonkeyPatch) -> None:
     agentic_state = {"step": 0}
 
     async def agentic_router(**kwargs: Any) -> Any:
+        if "Research is over; now forecast the question." in _messages_text({"messages": kwargs["messages"][-1:]}):
+            return await real_acompletion(
+                **kwargs, mock_response=_route_general_llm({"messages": kwargs["messages"][-1:]})
+            )
         if kwargs.get("tools"):
             step = agentic_state["step"]
             agentic_state["step"] += 1
@@ -319,7 +303,7 @@ def _install_llm_router(monkeypatch: pytest.MonkeyPatch) -> None:
                 mock_response="driving the agentic loop",
                 mock_tool_calls=mock_tool_calls,
             )
-        # The ghost phase calls with tools=None, and _summarize_ghost parses a plain block.
+        # The model returns a structured forecast block.
         return await real_acompletion(**kwargs, mock_response=_CANNED_BINARY)
 
     monkeypatch.setattr(ft_general_llm, "acompletion", general_llm_router)
@@ -655,7 +639,6 @@ def _install_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "NATIVE_SEARCH_ENABLED",
         "GEMINI_SEARCH_ENABLED",
         "FINANCIAL_DATA_ENABLED",
-        "GAP_FILL_ENABLED",
         "GAP_FILL_V2_ENABLED",
         "PREDICTION_MARKETS_ENABLED",
         "RESOLUTION_SOURCE_ENABLED",
@@ -858,6 +841,8 @@ def _assert_pipeline_ran(caplog: pytest.LogCaptureFixture, bot: TemplateForecast
 
     messages = [rec.getMessage() for rec in caplog.records]
     text = "\n".join(messages)
+    assert "Continuation forecast failed" not in text
+    assert "forecast_method=continuation" in text
 
     # Forecaster value-extraction landed on rung 1 for the expected question type.
     extraction_lines = [m for m in messages if "EXTRACTION_RUNG:" in m]
@@ -878,16 +863,6 @@ def _assert_pipeline_ran(caplog: pytest.LogCaptureFixture, bot: TemplateForecast
     assert tool_call_counts, f"GAP_FILL_V2 marker has no tool_calls= field: {clean_v2_lines}"
     assert any(n > 0 for n in tool_call_counts), (
         f"gap-fill v2 ran but issued no tool calls (tool_calls=0) — driver stopped sending tools: {clean_v2_lines}"
-    )
-
-    # Gap-fill v1 graded its gap, kept it, and the resolved section reached the research bundle.
-    triage_lines = [m for m in messages if "GAP_FILL_V1_TRIAGE:" in m]
-    assert triage_lines, "no GAP_FILL_V1_TRIAGE marker — the gap-fill v1 analyzer/triage never ran"
-    assert any("listed=1 kept=1" in m for m in triage_lines), (
-        f"gap-fill v1 triage dropped the canned gap (expected listed=1 kept=1): {triage_lines}"
-    )
-    assert "### Gap 1: Latest BLS release date" in text, (
-        f"gap-fill v1 kept its gap but no resolved gap section reached the research bundle:\n{text}"
     )
 
     # The stubbed providers ran end to end: every required one `ok`, and none `errored`.

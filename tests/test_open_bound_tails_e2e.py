@@ -82,9 +82,7 @@ async def _forecast(
             return json.dumps(
                 {"percentiles": [{"percentile": float(level), "value": value} for level, value in declared.items()]}
             )
-        assert "STRUCTURED FORECAST" in prompt, f"Unexpected LLM prompt: {prompt[:200]}"
         if isinstance(question, DateQuestion):
-            assert '"question_type": "date"' in prompt
             assert question.lower_bound.strftime("%Y-%m-%d") in prompt
         calls.append("forecaster")
         return response

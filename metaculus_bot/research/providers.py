@@ -20,6 +20,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from asknews_sdk.errors import APIError
 from forecasting_tools import GeneralLlm
 from forecasting_tools.data_models.questions import MetaculusQuestion
 
@@ -29,6 +30,7 @@ from metaculus_bot.constants import (
     ASKNEWS_MAX_CONCURRENCY,
     ASKNEWS_MAX_RPS,
     ASKNEWS_MAX_TRIES,
+    ASKNEWS_OUT_OF_CREDITS_CODE,
     ASKNEWS_SECRET_ENV,
     ASKNEWS_WALL_TIMEOUT,
     NATIVE_SEARCH_CONTEXT_SIZE,
@@ -61,6 +63,23 @@ logger = logging.getLogger(__name__)
 _ASKNEWS_GLOBAL_SEMAPHORE: asyncio.Semaphore | None = None
 _ASKNEWS_RATE_LOCK: asyncio.Lock | None = None
 _ASKNEWS_LAST_CALL_TS: float = 0.0
+_ASKNEWS_OUT_OF_CREDITS = False
+
+
+def asknews_out_of_credits() -> bool:
+    return _ASKNEWS_OUT_OF_CREDITS
+
+
+def mark_asknews_out_of_credits() -> None:
+    global _ASKNEWS_OUT_OF_CREDITS  # noqa: PLW0603  # process-wide flag: one empty wallet disables AskNews for the run
+    if not _ASKNEWS_OUT_OF_CREDITS:
+        _ASKNEWS_OUT_OF_CREDITS = True
+        logger.info("ASKNEWS_OUT_OF_CREDITS: provider=asknews")
+
+
+def _asknews_disabled(qid: int | None) -> str:
+    record_provider_detail(qid, "asknews", {"sources": {"asknews": "out_of_credits"}})
+    return ""
 
 
 def _get_asknews_rate_lock() -> asyncio.Lock:
@@ -202,20 +221,21 @@ async def _asknews_phase(
     raise AssertionError("unreachable: the retry ladder either returns or raises")
 
 
+async def _run_asknews_fetch(question: MetaculusQuestion, fetch_impl: Callable[..., Awaitable[str]]) -> str:
+    qid = getattr(question, "id_of_question", None)
+    if asknews_out_of_credits():
+        return _asknews_disabled(qid)
+    try:
+        return await asyncio.wait_for(fetch_impl(question.question_text, qid=qid), timeout=ASKNEWS_WALL_TIMEOUT)
+    except APIError as exc:
+        if exc.code != ASKNEWS_OUT_OF_CREDITS_CODE:
+            raise
+        mark_asknews_out_of_credits()
+        return _asknews_disabled(qid)
+
+
 def _asknews_provider() -> ResearchCallable:
     get_asknews_semaphore()
-
-    async def _fetch(question: MetaculusQuestion) -> str:
-        """Fetch AskNews research for one question under a hard wall-clock cap.
-
-        The inner retry ladder fails fast on non-retryable errors but leaves a genuine
-        network hang (connect stall, DNS hang, an unclosed stream) unbounded, so the cap
-        is what stops a stuck AskNews call holding the whole research phase hostage.
-        """
-        return await asyncio.wait_for(
-            _fetch_impl(question.question_text, qid=getattr(question, "id_of_question", None)),
-            timeout=ASKNEWS_WALL_TIMEOUT,
-        )
 
     async def _fetch_impl(question_text: str, *, qid: int | None = None) -> str:
         assert _ASKNEWS_GLOBAL_SEMAPHORE is not None
@@ -223,6 +243,8 @@ def _asknews_provider() -> ResearchCallable:
         backoff = float(ASKNEWS_BACKOFF_SECS)
 
         async with _ASKNEWS_GLOBAL_SEMAPHORE:
+            if asknews_out_of_credits():
+                return _asknews_disabled(qid)
             from asknews_sdk import (  # noqa: PLC0415  # late import: tests patch asknews_sdk.AsyncAskNewsSDK at source
                 AsyncAskNewsSDK,
             )
@@ -243,6 +265,8 @@ def _asknews_provider() -> ResearchCallable:
             ) as sdk:
                 logger.info(f"AskNews: Waiting {_ASKNEWS_PHASE_WAIT_SEC}s before hot news call...")
                 await asyncio.sleep(_ASKNEWS_PHASE_WAIT_SEC)
+                if asknews_out_of_credits():
+                    return _asknews_disabled(qid)
                 hot_articles, hot_attempt_used = await _asknews_phase(
                     sdk, question_text, phase="hot", tries=tries, backoff=backoff, qid=qid
                 )
@@ -250,6 +274,8 @@ def _asknews_provider() -> ResearchCallable:
 
                 logger.info(f"AskNews: Waiting {_ASKNEWS_PHASE_WAIT_SEC}s before historical news call...")
                 await asyncio.sleep(_ASKNEWS_PHASE_WAIT_SEC)
+                if asknews_out_of_credits():
+                    return _asknews_disabled(qid)
                 historical_articles, _ = await _asknews_phase(
                     sdk,
                     question_text,
@@ -281,7 +307,10 @@ def _asknews_provider() -> ResearchCallable:
                 )
                 return formatted_articles
 
-    return _fetch
+    async def fetch(question: MetaculusQuestion) -> str:
+        return await _run_asknews_fetch(question, _fetch_impl)
+
+    return fetch
 
 
 def _format_single_article(article: Any) -> str:
@@ -349,8 +378,7 @@ def build_native_search_llm(
 ) -> GeneralLlm:
     """Build a GeneralLlm configured for OpenAI native web search via OpenRouter.
 
-    Shared by the native search research provider, the targeted research module, the gap-fill
-    resolver and the resolver probe (``scripts/probes/gap_fill_resolver_probe.py``). ``role`` is
+    Shared by the native search research provider and the targeted research module. ``role`` is
     the CREDIT_ROLE_SPEND line the completions book under, so the search spend lines stay
     separable in the run log.
 

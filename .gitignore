@@ -59,6 +59,7 @@ scripts/research_sync/*.plist
 *.json
 !tests/data/**/*.json
 !tests/fixtures/forecast_alert_degraded.json
+!tests/fixtures/backtest_legacy/**/*.json
 # The residual round's curated correlation-cluster tables: package data, not an analysis dump.
 !metaculus_bot/performance_analysis/cluster_tables.json
 
@@ -249,3 +250,5 @@ benchmarks.pre_link/
 
 # Playwright MCP screenshots and traces from UI QA passes.
 .playwright-mcp/
+# marimo's per-notebook cache and session state.
+__marimo__/

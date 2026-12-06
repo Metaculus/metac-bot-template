@@ -18,7 +18,6 @@ from forecasting_tools.data_models.numeric_report import NumericDistribution, Pe
 from forecasting_tools.data_models.questions import DiscreteQuestion, NumericQuestion
 
 from main import TemplateForecaster
-from metaculus_bot.backtest.scoring import numeric_log_score
 from metaculus_bot.constants import DISCRETE_SNAP_MAX_INTEGERS, NUM_MAX_STEP, NUM_MIN_PROB_STEP
 from metaculus_bot.numeric.discrete_snap import (
     OutcomeTypeResult,
@@ -27,6 +26,7 @@ from metaculus_bot.numeric.discrete_snap import (
     snap_distribution_to_integers,
 )
 from metaculus_bot.numeric.pchip_processing import _validate_pchip_cdf, create_pchip_numeric_distribution
+from metaculus_bot.scoring_common import numeric_log_score
 
 
 def _make_question(

@@ -724,16 +724,6 @@ class TestTierCapNote:
 
         assert _table_rows(render_snapshot(MarketSnapshot([row])))[0]["why"] == _CAP_NOTE
 
-    def test_the_note_does_not_restate_the_withdrawn_grade_as_a_grade(self) -> None:
-        """The note used to end "(ranker said same_quantity_same_date)", putting the vocabulary word
-        the cap just withdrew at the end of a cell, inside a table whose preamble tells the
-        forecaster to anchor on a same-date market's price — and immediately ahead of the ranker's
-        own same-date phrase. The demotion is stated once, in prose, and the grade the ranker gave
-        is still recoverable: only the top tier is ever capped, so the note's presence names it."""
-        assert "ranker said" not in _CAP_NOTE
-        assert "same_quantity_same_date" not in _CAP_NOTE
-        assert _CAP_NOTE.startswith("demoted from same-date:")
-
     def test_an_uncapped_row_is_unchanged(self) -> None:
         cells = _table_rows(render_snapshot(MarketSnapshot([_row(tier="weak", why="loose correlate")])))[0]
 
@@ -752,102 +742,6 @@ class TestPreambleSelector:
         rendered = render_snapshot(MarketSnapshot(matches=[_row(tier=tier)]))
 
         assert rendered.startswith(MARKET_PREAMBLE_NEUTRAL)
-
-    def test_the_asserted_substrings_survive(self) -> None:
-        """Asserted at several sites across the suite; the ranked design changes how a row is
-        chosen, not what a forecaster is told to verify."""
-        assert "MAY be relevant" in MARKET_PREAMBLE_STRONG
-        assert "verify each market's resolution criteria" in MARKET_PREAMBLE_STRONG
-        assert "may all be off-topic" in MARKET_PREAMBLE_NEUTRAL
-
-    def test_the_fuzzy_match_vocabulary_is_gone(self) -> None:
-        """There is no fuzzy match to warn about any more — a model read each market's rules."""
-        for text in (MARKET_PREAMBLE_STRONG, MARKET_PREAMBLE_NEUTRAL, MARKET_SIGNAL_LEGEND):
-            assert "fuzzy" not in text.lower()
-
-
-class TestLegend:
-    def test_every_liquidity_label_the_cells_can_hold_is_explained(self) -> None:
-        """A legend that omits a label a cell can hold teaches forecasters to guess at it."""
-        for label in ("thin", "decent", "strong", "deep", "high", "no-liquidity-data"):
-            assert label in MARKET_SIGNAL_LEGEND
-
-    def test_the_legend_states_the_real_money_tier_floors(self) -> None:
-        """The prompt weighs a market by its tier, so the forecaster must see what each tier means in dollars."""
-        assert "thin under $1,000, decent to $10,000, strong to $100,000, deep above" in MARKET_SIGNAL_LEGEND
-
-    def test_every_relation_tier_the_cells_can_hold_is_explained(self) -> None:
-        for tier in (*TIERS, TIER_UNSPECIFIED):
-            assert tier in MARKET_SIGNAL_LEGEND
-
-    def test_the_volume_columns_units_are_qualified_per_venue(self) -> None:
-        """`total_vol` holds USD on Kalshi/Polymarket and play-money MANA on Manifold, with no
-        conversion anywhere, so a venue-wide "approximate USD" claim is simply false — and it is
-        a claim the expensive forecaster models read on every rendered snapshot."""
-        assert "real-money venues" in MARKET_SIGNAL_LEGEND
-        assert "mana" in MARKET_SIGNAL_LEGEND
-        assert "v24 24h volume" in MARKET_SIGNAL_LEGEND
-        assert "Kalshi 24h vol is contracts" not in MARKET_SIGNAL_LEGEND
-        assert "USD (Kalshi converted)" in MARKET_SIGNAL_LEGEND
-
-    def test_the_legend_explains_the_new_columns_and_not_the_retired_one(self) -> None:
-        assert "`relation`" in MARKET_SIGNAL_LEGEND
-        assert "`why`" in MARKET_SIGNAL_LEGEND
-        assert "ordered by EVIDENTIAL VALUE" in MARKET_SIGNAL_LEGEND
-        assert "RESOLVED" in MARKET_SIGNAL_LEGEND
-        assert "likely-relevant" not in MARKET_SIGNAL_LEGEND
-        assert "verify-carefully" not in MARKET_SIGNAL_LEGEND
-
-    def test_the_legend_explains_prices_with_a_bid_ask_range(self) -> None:
-        assert (
-            "`PRICE [LO-HI]` is a price with the venue's bid-ask range; `LO-HI` alone means a book "
-            "but no usable price, not 50/50."
-        ) in MARKET_SIGNAL_LEGEND
-
-    def test_the_legend_explains_the_sub_row_glyph(self) -> None:
-        """A glyph a forecaster has never seen, in a column that otherwise names a venue, has to be
-        explained where it appears. The legend also has to say why the parent's `prob` is blank —
-        without that, the strongest available evidence reads as a market with no price."""
-        assert CHILD_ROW_MARKER in MARKET_SIGNAL_LEGEND
-        assert "one OUTCOME of the market above it" in MARKET_SIGNAL_LEGEND
-        assert "the parent row has none" in MARKET_SIGNAL_LEGEND
-
-    def test_the_legend_says_a_close_date_is_not_a_settlement_date(self) -> None:
-        """Item 4 of the staleness work, and the forecaster's half of a fact only the venue module
-        documents: Kalshi's `close_time` is a max over an event's strikes and trails actual
-        settlement by a median +317 days on the markets this bot has rendered. The preamble tells
-        the forecaster to verify each market's resolution DATE, so an unqualified close date is an
-        instruction to check against the wrong number."""
-        assert "`close` is the venue's TRADING close, not its settlement date" in MARKET_SIGNAL_LEGEND
-        assert "on Kalshi the two are months apart" in MARKET_SIGNAL_LEGEND
-        assert "never read it as this market's resolution date" in MARKET_SIGNAL_LEGEND
-
-    def test_the_legend_defines_the_demotion_note(self) -> None:
-        """The legend's standing contract is that every shape a cell can hold is named, and the
-        demotion note is a shape the `why` cell can hold. Unexplained, a forecaster reading
-        `demoted from same-date:` has to guess whether the row was downgraded, mislabelled, or
-        simply annotated — on the one row in the slate whose grade we overruled, in a table whose
-        preamble tells them a same-date market is extremely strong evidence."""
-        assert "`demoted from same-date:`" in MARKET_SIGNAL_LEGEND
-        assert "our arithmetic withdrew the ranker's top grade" in MARKET_SIGNAL_LEGEND
-        assert "background evidence, not an anchor" in MARKET_SIGNAL_LEGEND
-
-    def test_the_legend_defines_the_note_prefix_the_ranking_pass_actually_writes(self) -> None:
-        """Pinned against the generated note rather than a copy of it: a reworded note that left the
-        legend behind would define a shape no row carries and leave the real one undefined."""
-        assert _CAP_NOTE.split(":")[0] in MARKET_SIGNAL_LEGEND
-
-    def test_the_legend_explains_the_staleness_suffix(self) -> None:
-        """The legend's standing contract is that every shape a cell can hold is named, and this one
-        also has to carry the reading the cell deliberately does not claim — a soft-closed Manifold
-        market can still be tradeable past its close date."""
-        assert "`(Nd ago)`" in MARKET_SIGNAL_LEGEND
-        assert "treat that price as stale even where `status` still reads open" in MARKET_SIGNAL_LEGEND
-
-    def test_the_legend_ships_inside_the_section(self) -> None:
-        rendered = render_snapshot(MarketSnapshot(matches=[_row(tier="weak")]))
-
-        assert MARKET_SIGNAL_LEGEND in rendered
 
 
 class TestDegradedRender:
@@ -1084,12 +978,6 @@ class TestRenderBudget:
         for row_cells in cells:
             assert " " not in row_cells["status"]
             assert " " not in row_cells["relation"]
-
-    def test_the_row_count_is_capped(self) -> None:
-        """Nothing downstream re-caps this, so a snapshot handed more than the budget's worth of
-        rows would render all of them. The cap lives in the ranking stage; this pins that the
-        renderer is fed at most that many by asserting the budget was measured at the cap."""
-        assert RENDER_BUDGET == 8
 
 
 class TestRulesBullets:

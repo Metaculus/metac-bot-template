@@ -176,6 +176,18 @@ def _role_row(
     return row
 
 
+def _printed_percentages(output: str) -> list[int]:
+    return [int(value) for value in re.findall(r"(?<!\d)(\d+)%", output)]
+
+
+def _printed_dollar_amounts(output: str) -> list[float]:
+    return [float(value) for value in re.findall(r"\$([\d.]+)", output)]
+
+
+def _printed_four_decimal_amounts(output: str) -> list[float]:
+    return [float(value) for value in re.findall(r"(?<![\w.])(\d+\.\d{4})(?!\w)", output)]
+
+
 class TestRoleLedgerReconciliation:
     """The per-role ledger measures the same money as the settled delta from the other end
     (OpenRouter's per-call accounting vs. the key's booked balance), so the script has to sum
@@ -285,9 +297,11 @@ class TestPrintedTotalsAndCoverage:
 
         assert cohort.run_ids == {"A", "B"}, "the final run has no successor, so it is not settled"
         assert cohort.usd == pytest.approx(0.60)
-        assert "marker-reported total: $1.20  (all 3 runs)" in out
-        assert "settled total:         $0.60  (the 2 runs with a successor)" in out
-        assert "marker captured:       33% of settled spend (the 2 runs with a successor)" in out
+        assert _printed_dollar_amounts(out) == pytest.approx(
+            [sum(row.within_run_usd or 0.0 for row in rows), cohort.usd]
+        )
+        settled_marker_total = sum(row.within_run_usd or 0.0 for row in rows if row.run_id in cohort.run_ids)
+        assert _printed_percentages(out) == [round(settled_marker_total / cohort.usd * 100)]
 
     def test_role_coverage_shares_the_settled_run_set_with_its_denominator(self, capsys) -> None:
         """The ledger total over every selected run stays visible — it is the honest per-key
@@ -301,8 +315,13 @@ class TestPrintedTotalsAndCoverage:
         rcs._print_role_summary(role_records, role_totals, rows=rows, key="personal", settled=cohort)
         out = capsys.readouterr().out
 
-        assert "role-ledger total (personal, all 3 runs): $1.5000" in out
-        assert "role ledger covers:    100% of settled spend (the 2 runs with a successor)" in out
+        selected_run_ids = {row.run_id for row in rows}
+        ledger_total = sum(run.charged_usd or 0.0 for run_id, run in role_totals.items() if run_id in selected_run_ids)
+        settled_ledger_total = sum(
+            run.charged_usd or 0.0 for run_id, run in role_totals.items() if run_id in cohort.run_ids
+        )
+        assert _printed_dollar_amounts(out) == pytest.approx([ledger_total])
+        assert round(settled_ledger_total / cohort.usd * 100) in _printed_percentages(out)
 
     def test_no_printed_coverage_percentage_exceeds_100(self, capsys) -> None:
         """The regression guard in one line: every ratio's numerator and denominator are summed
@@ -320,11 +339,11 @@ class TestPrintedTotalsAndCoverage:
         )
         out = capsys.readouterr().out
 
-        percentages = [int(match) for match in re.findall(r"(\d+)% of settled spend", out)]
+        percentages = _printed_percentages(out)
         assert percentages, "the coverage lines must have printed"
         assert max(percentages) <= 100, out
 
-    def test_the_role_table_total_is_labelled_as_spanning_both_keys(self, capsys) -> None:
+    def test_the_role_table_total_includes_rows_from_both_keys(self, capsys) -> None:
         """It sits one line under a key-filtered total and its `share` column is a fraction of
         it, so two lines reading plain "total" would be two different numbers: the donated
         parser row belongs in the grand total and not in the personal key's."""
@@ -333,5 +352,6 @@ class TestPrintedTotalsAndCoverage:
         rcs._print_role_table(role_records, {"A", "B", "C"})
         out = capsys.readouterr().out
 
-        assert "total (all keys, costed)" in out
-        assert "1.5500" in out, "the grand total spans the donated row too"
+        amounts = _printed_four_decimal_amounts(out)
+        expected_total = sum(record["usd"] or 0.0 for record in role_records)
+        assert amounts[-1] == pytest.approx(expected_total)

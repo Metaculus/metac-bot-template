@@ -95,9 +95,10 @@ _RESEARCH_TEXT = (
     "no forecast in this run depends on the contents of this section.\n"
 )
 
-# Per-forecaster declarations; every triple's spread sits below its stacking threshold, so the median publishes.
+# Per-forecaster declarations; every triple's spread sits below its stacking threshold.
 _BINARY_MEMBER_PROBS: tuple[float, ...] = (0.20, 0.22, 0.25)
 BINARY_MEDIAN = 0.22
+BINARY_MEAN = round(sum(_BINARY_MEMBER_PROBS) / len(_BINARY_MEMBER_PROBS), 3)
 # What the platform reports as standing after the previous run published that median: ``[1 - p, p]``.
 BINARY_PRIOR_FORECAST_VALUES = (1.0 - BINARY_MEDIAN, BINARY_MEDIAN)
 # In the fixture's option order: a hike above 25bp, a 25bp hike, a hold, a cut.
@@ -477,9 +478,11 @@ class ManticRun:
         return matches[0]
 
 
-async def _stub_research(question: MetaculusQuestion, time_budget: QuestionTimeBudget | None = None) -> str:
+async def _stub_research(
+    question: MetaculusQuestion, time_budget: QuestionTimeBudget | None = None
+) -> tuple[str, None]:
     """Stand in for ``TemplateForecaster.run_research`` with its real signature: no provider runs."""
-    return _RESEARCH_TEXT
+    return _RESEARCH_TEXT, None
 
 
 def run_mantic_mode(
@@ -515,7 +518,7 @@ def run_mantic_mode(
             min_forecasters_to_publish=FORECASTS_PER_QUESTION,
             metaculus_client=ManticClient(token=FAKE_TOKEN),
         )
-        mp.setattr(bot, "run_research", _stub_research)
+        mp.setattr(bot, "run_research_with_loop", _stub_research)
 
         with _captured_bot_logs() as records:
             reports = asyncio.run(bot.forecast_on_tournament(MANTIC_TOURNAMENT_ID, return_exceptions=True))

@@ -712,3 +712,8 @@ class TestMemberSpread:
 
     def test_a_date_question_has_no_spread_rule(self):
         assert member_spread({"type": "date"}) is None
+
+
+class TestConditionalMeanFallbackMarker:
+    def test_marker_records_stacker_did_not_fire(self):
+        assert has_stacker_body_marker({"comment_text": "<!-- STACKER_OUTCOME=fallback_base_mean -->"}) is False

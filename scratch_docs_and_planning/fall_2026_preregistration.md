@@ -143,11 +143,11 @@ on the clustered interval. Everything else is noise until the next checkpoint, a
 verdict is reported as a score gap and nothing more. A miss (a wrong-sided consensus, a forfeit, a
 `WALLCLOCK_ABORT`) gets a trace dossier per the residual-analysis playbook whatever these rules say.
 
-Four things stay fixed through the season. The roster stays as it is, because a change would open a
-new era and reset every read. `TAIL_WIDEN_K_TAIL` stays at 1.0 under the rule in read (b). Stacking
-(a second LLM rewriting the ensemble's forecast), the probabilistic tools and a mean aggregate stay
-off, since all three were benchmarked and rejected; the per-bin Mantic grids are the one standing
-exception. A new prompt rule ships only on a cohort measurement.
+At preregistration, four things were held fixed through the season. The roster was to stay as it was,
+because a change would open a new era and reset every read. `TAIL_WIDEN_K_TAIL` was to stay at 1.0 under
+the rule in read (b). Stacking (a second LLM rewriting the ensemble's forecast), the probabilistic tools
+and a mean aggregate were to stay off, since all three had been benchmarked and rejected; the per-bin
+Mantic grids were the one standing exception. A new prompt rule was to ship only on a cohort measurement.
 
 ## Amendments (2026-11-04, first checkpoint)
 
@@ -161,6 +161,10 @@ runnable because `era_gap` accepts several labels per arm. The operator also shi
 prompt rule ships only on a cohort measurement" clause above; the market snapshot gained a metadata column in
 the same branch. Both change what forecasters see and take an era label at their merge. First-checkpoint
 numbers are in `scratch/residual_2026-11-04/SYNTHESIS.md`.
+
+## Amendment (2026-12-04, agent-forecaster change)
+
+A fifth mid-season configuration change opens the `agent-forecaster-2026-12` era at the merge-to-`main` committer timestamp. Opus 5.5 now drives the research loop and continues its conversation as a published member; Astra and Sol read the loop transcript. The Google forecaster slot and gap-fill v1 are removed, and the mean is used for binary and multiple-choice questions on structural grounds for the new panel. The 2026-12-03 replay was neutral on those types, so this change does not claim a measured aggregation gain. The era boundary is recorded as `agent-forecaster-2026-12` in `metaculus_bot/performance_analysis/eras.py` at merge time.
 
 ## Links
 

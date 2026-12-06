@@ -55,3 +55,13 @@ repos:
         stages: [pre-commit]
         pass_filenames: false
         always_run: true
+
+      # Refuses a commit that adds an API key: exact .env values plus the provider key formats. The same script
+      # guards the private artifacts repo through the core.hooksPath that scripts/artifacts_link.sh sets.
+      - id: no-secrets
+        name: refuse a commit that adds an API key
+        entry: scripts/hooks/no_secrets.py
+        language: script
+        stages: [pre-commit]
+        pass_filenames: false
+        always_run: true

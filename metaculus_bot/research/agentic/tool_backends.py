@@ -246,8 +246,11 @@ async def _call_asknews_search(query: str) -> list[Any]:
     backoff = float(ASKNEWS_BACKOFF_SECS)
     semaphore = research_providers.get_asknews_semaphore()
 
-    async with semaphore, AsyncAskNewsSDK(client_id=client_id, client_secret=secret, scopes={"news"}) as sdk:
-        return await _asknews_search_with_retry(sdk, query, tries, backoff)
+    async with semaphore:
+        if research_providers.asknews_out_of_credits():
+            return []
+        async with AsyncAskNewsSDK(client_id=client_id, client_secret=secret, scopes={"news"}) as sdk:
+            return await _asknews_search_with_retry(sdk, query, tries, backoff)
 
 
 async def _run_exa_search(query: str, end_published_date: str | None) -> Any:

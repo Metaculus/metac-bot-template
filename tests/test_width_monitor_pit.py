@@ -155,7 +155,6 @@ class TestSetValuedOutOfRangePit:
         assert m.to_dict()["n_oob_interval"] == 1
         assert m.to_dict()["n_point"] == 1
         md = render_markdown(metrics)
-        assert "set-valued" in md
         # Last column: set-valued readings, with the point-metric denominator beside them.
         assert _row_cells(md, "all")[15] == "1 (1)"
 

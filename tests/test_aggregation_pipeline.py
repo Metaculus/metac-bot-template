@@ -43,6 +43,7 @@ from metaculus_bot.numeric.config import STANDARD_PERCENTILES
 from metaculus_bot.numeric.date_axis import EpochDateQuestion, numeric_view
 from metaculus_bot.numeric.pipeline import build_numeric_distribution, sanitize_percentiles
 from metaculus_bot.numeric.utils import aggregate_numeric
+from metaculus_bot.stacking_route import route_after_forecasts
 from tests.conftest import make_mock_numeric_question
 from tests.mantic_fakes import load_preseason_date_question
 from tests.pipeline_test_helpers import (
@@ -156,18 +157,17 @@ class TestBaseCombineReentry:
         assert pipeline.counters.stacking_unexpected_combine_count == 1
 
     @pytest.mark.asyncio
-    async def test_multiple_binary_uses_median_for_conditional_stacking(self):
+    async def test_multiple_binary_uses_mean_for_conditional_stacking(self):
         pipeline = _make_pipeline(strategy=AggregationStrategy.CONDITIONAL_STACKING)
         question = _make_binary_question(qid=103)
         pipeline.register_expected_base_combine(question)
 
         result = pipeline.base_combine(
-            predictions=[0.30, 0.50, 0.70],
+            predictions=[0.2, 0.3, 0.9],
             question=question,
         )
 
-        # Median of [0.30, 0.50, 0.70] = 0.50
-        assert result == 0.50
+        assert result == pytest.approx(0.467)
 
     @pytest.mark.asyncio
     async def test_multiple_binary_uses_mean_for_stacking(self):
@@ -411,7 +411,7 @@ class TestStackingFallbackChain:
 
         # Median of [0.20, 0.50, 0.80] = 0.50
         assert abs(cast(float, result) - 0.50) < 0.01
-        assert pipeline.outcomes[203] == "fallback_median"
+        assert pipeline.outcomes[203] == "fallback_base_mean"
         assert pipeline.counters.stacker_primary_failed_count == 1
         assert pipeline.counters.stacker_fallback_used_count == 1
         assert pipeline.counters.stacker_fallback_failed_count == 1
@@ -756,7 +756,7 @@ class TestThinPublishFloorInBaseCombine:
     @pytest.mark.parametrize(
         ("members", "expected_median"),
         [
-            ([0.03, 0.10, 0.15], 0.10),
+            ([0.03, 0.10, 0.15], 0.093),
             # The sharper case: a multi-member median BELOW the floor publishes as is.
             # The floor must never touch a multi-member publish — the receipt priced a
             # global [0.05, 0.95] over 408 binaries at -52.02 spot peer, 50 losses to 1 win.
@@ -1003,38 +1003,25 @@ class TestNumericCombineStrategy:
         assert pipeline.numeric_combine_methods == {question.id_of_question: "mean"}
         assert "STACKING base combine: numeric mean aggregation" in caplog.text
 
-    def test_base_combine_keeps_the_median_for_a_mantic_percentile_grid(self) -> None:
-        """450 bins is far above the per-bin threshold, so a Mantic question this wide stays on
-        percentiles and its members are medianed byte for byte, exactly as before Wave C."""
-        pipeline = _make_pipeline()
-        question = make_count_question(450, open_upper=False)
-        members = _percentile_members(question)
-        expected = cdf_heights(aggregate_numeric(members, question, "median"))
-
-        combined = pipeline.base_combine(cast("list[PredictionTypes]", members), question)
-
-        assert isinstance(combined, NumericDistribution)
-        assert np.array_equal(cdf_heights(combined), expected)
-        assert pipeline.numeric_combine_methods[700] == "median"
-
-    def test_base_combine_keeps_the_median_byte_for_byte_for_percentile_members(self) -> None:
-        pipeline = _make_pipeline()
+    def test_the_explicit_median_strategy_keeps_the_median_byte_for_byte_for_percentile_members(self) -> None:
+        """Plain MEDIAN stays a real median, so a backtest can still run it as a comparison arm."""
+        pipeline = _make_pipeline(strategy=AggregationStrategy.MEDIAN)
         question = make_real_numeric_question()
         members = _percentile_members(question)
         expected = cdf_heights(aggregate_numeric(members, question, "median"))
 
-        combined = pipeline.base_combine(cast("list[PredictionTypes]", members), question)
+        combined = pipeline.simple_combine(cast("list[PredictionTypes]", members), question)
 
         assert isinstance(combined, NumericDistribution)
         assert np.array_equal(cdf_heights(combined), expected)
         assert pipeline.numeric_combine_methods == {question.id_of_question: "median"}
 
-    def test_the_median_fallback_pools_per_bin_members_too(self) -> None:
+    def test_the_stacker_failure_fallback_pools_per_bin_members_too(self) -> None:
         pipeline = _make_pipeline()
         question = _MANTIC_DATE_651
         members = _sharp_members(question, (3, 5, 7))
 
-        combined = pipeline._median_fallback(cast("list[PredictionTypes]", members), question)
+        combined = pipeline._base_combine_fallback(cast("list[PredictionTypes]", members), question)
 
         assert isinstance(combined, NumericDistribution)
         assert pmf_of(combined)[[3, 5, 7]] == pytest.approx([0.3308] * 3, abs=1e-3)
@@ -1050,6 +1037,93 @@ class TestNumericCombineStrategy:
         assert isinstance(combined, NumericDistribution)
         assert pmf_of(combined)[[3, 5, 7]] == pytest.approx([0.3308] * 3, abs=1e-3)
         assert pipeline.numeric_combine_methods == {question.id_of_question: "mean"}
+
+
+class TestConditionalStackingPoolsCdfQuestionsByMean:
+    """Production's base combine: the pointwise MEAN of the members' CDFs for every numeric,
+    discrete and date question, the MEDIAN for binary and multiple choice.
+
+    The mean of the CDFs is the CDF of the equal-weight mixture, so at every outcome the published
+    density is at least 1/k of each member's. A member that alone saw an outcome coming keeps a
+    share of it, which bounds the log loss of the worst misses. The 2026-12 replay tied the median
+    on average score and did better on the worst decile; backlog decision-40 "Pointwise mean
+    of CDFs for numeric and discrete" has the numbers.
+    """
+
+    @pytest.mark.parametrize(
+        "question",
+        [
+            pytest.param(make_real_numeric_question(), id="metaculus-201-point"),
+            pytest.param(
+                make_count_question(11, page_url=metaculus_url(700), open_upper=False), id="metaculus-discrete"
+            ),
+            pytest.param(make_count_question(450, open_upper=False), id="mantic-450-bin-count"),
+        ],
+    )
+    def test_base_combine_pools_percentile_members_by_the_mean(self, question) -> None:
+        pipeline = _make_pipeline()
+        members = _percentile_members(question)
+        expected = cdf_heights(aggregate_numeric(members, question, "mean"))
+
+        combined = pipeline.base_combine(cast("list[PredictionTypes]", members), question)
+
+        assert isinstance(combined, NumericDistribution)
+        assert np.array_equal(cdf_heights(combined), expected)
+        assert pipeline.numeric_combine_methods == {question.id_of_question: "mean"}
+
+    def test_simple_combine_pools_percentile_members_by_the_mean(self) -> None:
+        pipeline = _make_pipeline()
+        question = make_real_numeric_question()
+        members = _percentile_members(question)
+        expected = cdf_heights(aggregate_numeric(members, question, "mean"))
+
+        combined = pipeline.simple_combine(cast("list[PredictionTypes]", members), question)
+
+        assert isinstance(combined, NumericDistribution)
+        assert np.array_equal(cdf_heights(combined), expected)
+        assert pipeline.numeric_combine_methods == {question.id_of_question: "mean"}
+
+    def test_the_stacker_failure_fallback_pools_percentile_members_by_the_mean(self) -> None:
+        pipeline = _make_pipeline()
+        question = make_real_numeric_question()
+        members = _percentile_members(question)
+        expected = cdf_heights(aggregate_numeric(members, question, "mean"))
+
+        combined = pipeline._base_combine_fallback(cast("list[PredictionTypes]", members), question)
+
+        assert isinstance(combined, NumericDistribution)
+        assert np.array_equal(cdf_heights(combined), expected)
+
+    def test_the_stacker_failure_fallback_uses_the_binary_mean(self) -> None:
+        pipeline = _make_pipeline()
+        combined = pipeline._base_combine_fallback([0.2, 0.3, 0.9], _make_binary_question())
+        assert combined == pytest.approx(0.467)
+
+    def test_a_lone_dissenter_keeps_a_third_of_its_mass_where_only_it_expected_the_outcome(self) -> None:
+        """Two members agree on a narrow centre and one puts a wide upper tail where the question
+        resolves. The median publishes almost nothing there; the mean keeps about a third of the
+        dissenter's mass in that bin."""
+        pipeline = _make_pipeline()
+        question = make_real_numeric_question()
+        span = question.upper_bound - question.lower_bound
+        members = []
+        for centre, width in ((0.40, 0.04), (0.41, 0.04), (0.45, 0.30)):
+            declared = [
+                Percentile(percentile=p, value=question.lower_bound + span * (centre + width * (p - 0.5)))
+                for p in STANDARD_PERCENTILES
+            ]
+            sanitized, zero_point = sanitize_percentiles(declared, question, model_name="test-model")
+            members.append(build_numeric_distribution(sanitized, question, zero_point, model_name="test-model"))
+        outcome_bin = 116  # 0.575 of the way through the range: inside the dissenter's upper tail only
+        dissenter_mass = pmf_of(members[2])[outcome_bin]
+        median_mass = pmf_of(aggregate_numeric(members, question, "median"))[outcome_bin]
+
+        combined = pipeline.base_combine(cast("list[PredictionTypes]", members), question)
+
+        assert isinstance(combined, NumericDistribution)
+        published_mass = pmf_of(combined)[outcome_bin]
+        assert dissenter_mass > 5 * median_mass
+        assert published_mass == pytest.approx(dissenter_mass / 3, rel=0.1)
 
 
 class TestNumericCombineMethodRecording:
@@ -1068,11 +1142,11 @@ class TestNumericCombineMethodRecording:
             ReasonedPrediction(prediction_value=0.5, reasoning="Model: m2\n\nLate."),
         ]
 
-    def test_base_combine_records_the_median_under_conditional_stacking(self) -> None:
+    def test_base_combine_records_the_mean_under_conditional_stacking(self) -> None:
         pipeline = _make_pipeline()
         question = make_real_numeric_question()
         pipeline.base_combine(cast("list[PredictionTypes]", _percentile_members(question)), question)
-        assert pipeline.numeric_combine_methods == {question.id_of_question: "median"}
+        assert pipeline.numeric_combine_methods == {question.id_of_question: "mean"}
 
     def test_base_combine_records_the_mean_under_plain_stacking(self) -> None:
         pipeline = _make_pipeline(strategy=AggregationStrategy.STACKING)
@@ -1100,7 +1174,6 @@ class TestNumericCombineMethodRecording:
 
         assert combined is member
         assert pipeline.numeric_combine_methods == {qid: NUMERIC_COMBINE_METHOD_SINGLE}
-        assert NUMERIC_COMBINE_METHOD_SINGLE == "single"
 
     def test_a_lone_per_bin_survivor_records_single_as_well(self) -> None:
         pipeline = _make_pipeline()
@@ -1132,7 +1205,6 @@ class TestNumericCombineMethodRecording:
         assert adopted is stacked
         assert pipeline.outcomes[qid] == "primary"
         assert pipeline.numeric_combine_methods == {qid: NUMERIC_COMBINE_METHOD_STACKED}
-        assert NUMERIC_COMBINE_METHOD_STACKED == "stacked"
 
         pipeline.register_expected_base_combine(question)
         re_entered = pipeline.base_combine([adopted], question)
@@ -1167,7 +1239,7 @@ class TestNumericCombineMethodRecording:
         assert pipeline.numeric_combine_methods == {question.id_of_question: "stacked"}
 
     @pytest.mark.asyncio
-    async def test_a_failed_stack_records_the_fallback_median(self) -> None:
+    async def test_a_failed_stack_records_the_fallback_outcome_and_the_mean(self) -> None:
         pipeline = _make_pipeline()
         question = make_real_numeric_question()
         members = _percentile_members(question)
@@ -1181,8 +1253,8 @@ class TestNumericCombineMethodRecording:
             )
 
         assert isinstance(combined, NumericDistribution)
-        assert pipeline.outcomes == {question.id_of_question: "fallback_median"}
-        assert pipeline.numeric_combine_methods == {question.id_of_question: "median"}
+        assert pipeline.outcomes == {question.id_of_question: "fallback_base_mean"}
+        assert pipeline.numeric_combine_methods == {question.id_of_question: "mean"}
 
     def test_binary_and_mc_questions_never_write_the_record(self) -> None:
         pipeline = _make_pipeline()
@@ -1212,7 +1284,7 @@ class TestTheAggregateMarkerMethod:
         return [r.getMessage() for r in caplog.records if r.getMessage().startswith("NUMERIC_AGGREGATE:")]
 
     @pytest.mark.asyncio
-    async def test_a_percentile_question_logs_method_median(self, caplog: pytest.LogCaptureFixture) -> None:
+    async def test_a_percentile_question_logs_method_mean(self, caplog: pytest.LogCaptureFixture) -> None:
         caplog.set_level(logging.INFO, logger="metaculus_bot")
         bot = make_e2e_bot(AggregationStrategy.CONDITIONAL_STACKING)
         question = make_real_numeric_question()
@@ -1224,7 +1296,7 @@ class TestTheAggregateMarkerMethod:
         assert isinstance(aggregated, NumericDistribution)
         (line,) = self._aggregate_lines(caplog)
         assert line.startswith(f"NUMERIC_AGGREGATE: question={question.id_of_question} qtype=numeric cdf_size=201 ")
-        assert line.endswith(" tail_floor=0.020000 method=median"), "the Metaculus tail floor lifts the open upper tail"
+        assert line.endswith(" tail_floor=0.020000 method=mean"), "the Metaculus tail floor lifts the open upper tail"
         assert bot._pipeline.numeric_combine_methods == {}, (
             "popped at the seam, so a record never outlives its question"
         )
@@ -1267,4 +1339,68 @@ class TestTheAggregateMarkerMethod:
         assert isinstance(aggregated, NumericDistribution), "the floor may rebuild the object; it still publishes"
         (line,) = self._aggregate_lines(caplog)
         assert line.endswith(f" method={NUMERIC_COMBINE_METHOD_UNRECORDED}")
-        assert NUMERIC_COMBINE_METHOD_UNRECORDED == "unrecorded"
+
+
+class TestConfiguredRosterFloor:
+    def test_single_member_roster_is_not_degraded(self):
+        pipeline = _make_pipeline()
+        pipeline.forecaster_count = 1
+        question = _make_binary_question()
+        pipeline.register_expected_base_combine(question)
+        pipeline.skip_reasons[100] = "single_forecaster"
+        assert pipeline.base_combine([0.03], question) == 0.03
+
+    @pytest.mark.parametrize("count", [2, 3])
+    def test_multiple_choice_mean_aligns_options(self, count):
+        pipeline = _make_pipeline()
+        question = _make_mc_question()
+        members = [
+            PredictedOptionList(
+                predicted_options=[PredictedOption(option_name=name, probability=value) for name, value in row]
+            )
+            for row in [
+                [("A", 0.8), ("B", 0.1), ("C", 0.1)],
+                [("C", 0.2), ("A", 0.2), ("B", 0.6)],
+                [("B", 0.1), ("C", 0.3), ("A", 0.6)],
+            ][:count]
+        ]
+        result = pipeline.base_combine(cast("list[PredictionTypes]", members), question)
+        assert isinstance(result, PredictedOptionList)
+        assert {o.option_name: o.probability for o in result.predicted_options} == pytest.approx(
+            {
+                name: sum(
+                    dict(row)[name]
+                    for row in [
+                        [("A", 0.8), ("B", 0.1), ("C", 0.1)],
+                        [("C", 0.2), ("A", 0.2), ("B", 0.6)],
+                        [("B", 0.1), ("C", 0.3), ("A", 0.6)],
+                    ][:count]
+                )
+                / count
+                for name in "ABC"
+            },
+            abs=0.001,
+        )
+
+
+class TestProductionRouterFloor:
+    @pytest.mark.parametrize(("roster_size", "expected"), [(1, 0.03), (3, 0.05)])
+    async def test_single_survivor_uses_configured_roster_size(self, roster_size, expected):
+        pipeline = _make_pipeline()
+        pipeline.forecaster_count = roster_size
+        question = _make_binary_question()
+        routed = await route_after_forecasts(
+            pipeline,
+            analyzer_llm=None,
+            is_benchmarking=False,
+            research_reports_per_question=1,
+            question=question,
+            qid=100,
+            valid_predictions=[ReasonedPrediction(prediction_value=0.03, reasoning="test")],
+            errors=[],
+            research="",
+            summary_report="",
+            diagnostics_block=None,
+            time_budget=MagicMock(),
+        )
+        assert pipeline.base_combine([p.prediction_value for p in routed.predictions], question) == expected

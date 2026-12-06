@@ -1042,7 +1042,7 @@ class TestRationaleBlockAwareTrim:
 # parsing._split_stacker_combined_body re-attributed that trailing model's
 # forecast values to the last surviving base model — silent misattribution in
 # residual analysis. Stacking is prod-disabled today, but the trim runs in
-# backtests/ablation and is armed for any stacking re-enable, so it must keep
+# backtests and is armed for any stacking re-enable, so it must keep
 # each base model paired with its own line and forecast block.
 # ---------------------------------------------------------------------------
 

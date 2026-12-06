@@ -20,3 +20,7 @@ Do not publish, blend in or up-weight the ghost. Findings:
 ## Consequences
 
 Status `rejected`. Revive only if, at about 30 resolved fall-config MC questions (backlog task-51), the ghost's MC lead survives without one or two questions carrying it AND passes the out-of-sample era test in docs/performance_analysis.md.
+
+## Supersession
+
+Superseded by decision-41, accepted 2026-12-04: the loop driver is a frontier member replacing a panel slot and its own conversation continues into its published forecast.

@@ -69,7 +69,7 @@ def _make_bot(strategy: AggregationStrategy, n_forecasters: int = 3) -> Template
         is_benchmarking=True,
         min_forecasters_to_publish=1,
     )
-    bot.run_research = AsyncMock(return_value="stubbed research")
+    bot.run_research_with_loop = AsyncMock(return_value=("stubbed research", None))
     return bot
 
 
@@ -114,7 +114,7 @@ def _serve_survivors(bot: TemplateForecaster, survivors: list[ReasonedPrediction
 
     # AsyncMock wraps a plain side_effect in a coroutine, so each fan-out call awaits
     # either the next survivor or the simulated failure.
-    bot._forecaster_with_soft_deadline = cast(Any, AsyncMock(side_effect=forecaster))
+    bot._make_prediction = cast(Any, AsyncMock(side_effect=forecaster))
 
 
 def _marker_lines(caplog: pytest.LogCaptureFixture, prefix: str) -> list[str]:
@@ -242,9 +242,7 @@ class TestMultiMemberPublishesAreUntouched:
         assert skip_marker.group(1) == "spread_below_threshold"
 
     @pytest.mark.asyncio
-    async def test_a_lone_extreme_member_outvoted_by_two_is_absorbed_by_the_median(
-        self, caplog: pytest.LogCaptureFixture
-    ):
+    async def test_a_lone_extreme_member_contributes_to_three_member_mean(self, caplog: pytest.LogCaptureFixture):
         bot = _make_bot(AggregationStrategy.CONDITIONAL_STACKING)
         question = _binary_question()
         _serve_survivors(
@@ -259,7 +257,7 @@ class TestMultiMemberPublishesAreUntouched:
         with caplog.at_level("WARNING"):
             report = await bot._run_individual_question(question)
 
-        assert report.prediction == pytest.approx(0.10)
+        assert report.prediction == pytest.approx(0.093)
         assert not _marker_lines(caplog, "THIN_PUBLISH_FLOOR:")
 
 

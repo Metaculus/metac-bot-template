@@ -294,7 +294,7 @@ async def test_gap_fill_caches_supported_raster_bytes_for_same_agent_viewing(
 
 
 @pytest.mark.asyncio
-async def test_resolution_still_refuses_raster_and_svg_is_an_explicit_local_refusal() -> None:
+async def test_resolution_reports_corrupt_raster_and_svg_is_an_explicit_local_refusal() -> None:
     raster_url = "https://example.com/chart.png"
     svg_url = "https://example.com/chart.svg"
     session = FakeSession(
@@ -315,9 +315,9 @@ async def test_resolution_still_refuses_raster_and_svg_is_an_explicit_local_refu
         ctx=LadderContext(session=session, host_sems={}),
     )
 
-    assert raster.status == "unsupported_type"
+    assert raster.status == "unreadable_document"
     assert raster.local_kind is None
-    assert run_cache.image_source_for(raster_url) is None
+    assert raster.status_reason == "malformed"
     assert svg.status == "unsupported_type"
     assert svg.local_read_refused is True
     assert run_cache.image_source_for(svg_url) is None

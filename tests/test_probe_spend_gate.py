@@ -2,7 +2,7 @@
 
 Every credit spend in this repo goes through the operator (AGENTS.md, "Cost discipline"), so a
 script anyone may run must be structurally incapable of spending. Two probes have a gate worth
-pinning, one class each below; the section-strip bench pins its own in tests/test_section_strip_bench.py.
+pinning, one class each below; bundle splitting is covered in tests/backtest/test_backtest_experiment_section_strip.py.
 
 `gemini_verify.py` is the one script whose whole purpose is to spend: three live calls on the
 operator's personal Google AI Studio key, which is why it sits in the PAID list. Between a bare

@@ -92,7 +92,7 @@ def grid_is_outcome_space(question: NumericQuestion) -> bool:
     inside its bin is the final word; on the 201-point continuous grid the count-like spread is
     a pre-processing step the snap can re-concentrate, so that grid stays byte-identical.
     ``cdf_size`` alone cannot carry the distinction: a 200-bin Mantic discrete question has
-    ``cdf_size == 201``. The ablation harness's replay caveat: ``docs/numeric_pipeline.md``, Step 7.
+    ``cdf_size == 201``. See ``docs/numeric_pipeline.md``, Step 7, for the replay caveat.
     """
     return isinstance(question, DiscreteQuestion) or question.cdf_size != PCHIP_CDF_POINTS
 

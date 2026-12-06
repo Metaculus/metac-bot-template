@@ -75,6 +75,7 @@ class AggregationPipeline:
     strategy: AggregationStrategy
     stacker_llm: GeneralLlm | None
     parser_llm: GeneralLlm
+    forecaster_count: int = 3
     stacking_fallback_on_failure: bool = True
     stacking_randomize_order: bool = True
     stacking_spread_thresholds: dict[str, float] = field(default_factory=dict)
@@ -307,6 +308,7 @@ class AggregationPipeline:
                 isinstance(question, BinaryQuestion)
                 and qkey is not None
                 and self.skip_reasons.get(qkey) == "single_forecaster"
+                and self.forecaster_count > 1
             ):
                 return self._floor_single_survivor_binary(cast(float, lone), qkey)
             # setdefault: a pre-stacked output re-enters here after stack_predictions already recorded it.
@@ -320,13 +322,7 @@ class AggregationPipeline:
             # is empty and majority_votes_discrete([]) is False).
             return self._maybe_snap_to_integers(lone, question)
 
-        # CONDITIONAL_STACKING uses MEDIAN; regular STACKING uses MEAN; per-bin members are pooled
-        base_combine_strategy = self._numeric_combine_strategy(
-            question,
-            AggregationStrategy.MEDIAN
-            if self.strategy == AggregationStrategy.CONDITIONAL_STACKING
-            else AggregationStrategy.MEAN,
-        )
+        base_combine_strategy = AggregationStrategy.MEAN
         strategy_name = base_combine_strategy.value
         self._log_base_combine_strategy(len(predictions), strategy_name, expected=expected)
 
@@ -461,23 +457,22 @@ class AggregationPipeline:
                 )
                 self.outcomes[qid_for_outcome] = "fallback_llm"
                 return self._adopt_stacked(stacked, question)
-            # Boundary, last rung of the ladder: fallback-stacker failure degrades to MEDIAN,
-            # never drops the question. Narrowing here would turn an unexpected stacker
-            # failure into a lost forecast.
+            # Boundary, last rung of the ladder: fallback-stacker failure degrades to the base
+            # combine, never drops the question.
             except Exception as fallback_exc:  # noqa: BLE001  # HARNESS-SCAN-EXEMPT-broad-except
                 self.counters.stacker_fallback_failed_count += 1
                 self.counters.stacking_fallback_count += 1
                 logger.error(
                     "STACKER_FALLBACK_FAILED: fallback stacker also failed on Q %s (%s: %s); "
-                    "falling back to MEDIAN aggregation",
+                    "falling back to the base combine",
                     question.id_of_question,
                     type(fallback_exc).__name__,
                     fallback_exc,
                 )
-                self.outcomes[qid_for_outcome] = "fallback_median"
-                return self._median_fallback(predictions, question)
+                self.outcomes[qid_for_outcome] = "fallback_base_mean"
+                return self._base_combine_fallback(predictions, question)
 
-    def _median_fallback(
+    def _base_combine_fallback(
         self,
         predictions: list[PredictionTypes],
         question: MetaculusQuestion,
@@ -485,8 +480,8 @@ class AggregationPipeline:
         combined = self._combine_by_type(
             predictions,
             question,
-            self._numeric_combine_strategy(question, AggregationStrategy.MEDIAN),
-            error_context="MEDIAN fallback",
+            AggregationStrategy.MEAN,
+            error_context="base-combine fallback",
         )
         return self._apply_platt_calibration(self._maybe_snap_to_integers(combined, question), question)
 
@@ -506,8 +501,9 @@ class AggregationPipeline:
         question 651's 12-bin grid). The pointwise MEAN of the CDFs is the CDF of the mixture PMF,
         so every believed bin keeps a third of the mass a member gave it (+69), and
         ``aggregate_numeric(..., "mean")`` already computes it. The elicitation is decided per
-        question, so an ensemble never mixes the two kinds of member; percentile members keep the
-        median on both platforms, and binary and MC questions are untouched.
+        question, so an ensemble never mixes the two kinds of member. Production's CONDITIONAL_STACKING
+        does not reach this: it pools every CDF question by MEAN,
+        so the rule matters only under an explicit MEDIAN strategy, such as a backtest arm.
         """
         if isinstance(question, (NumericQuestion, DateQuestion)) and elicit_per_bin(numeric_view(question)):
             return AggregationStrategy.MEAN
@@ -532,9 +528,10 @@ class AggregationPipeline:
             "Aggregating %s predictions with %s", self._prediction_type_label(first_prediction), self.strategy.value
         )
 
-        effective_strategy = self._numeric_combine_strategy(
-            question,
-            AggregationStrategy.MEDIAN if self.strategy == AggregationStrategy.CONDITIONAL_STACKING else self.strategy,
+        effective_strategy = (
+            AggregationStrategy.MEAN
+            if self.strategy == AggregationStrategy.CONDITIONAL_STACKING
+            else self._numeric_combine_strategy(question, self.strategy)
         )
 
         combined = self._combine_by_type(predictions, question, effective_strategy, error_context="aggregation")

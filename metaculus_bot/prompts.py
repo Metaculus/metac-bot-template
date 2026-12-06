@@ -87,8 +87,6 @@ __all__ = [
     "binary_prompt",
     "date_prompt",
     "disagreement_crux_prompt",
-    "gap_fill_analyzer_prompt",
-    "gap_fill_search_prompt",
     "multiple_choice_prompt",
     "numeric_prompt",
     "pmf_prompt",
@@ -146,7 +144,7 @@ def _forecasting_window_str(question: MetaculusQuestion) -> str:
 
 
 def forecasting_window_at(question: MetaculusQuestion, today: datetime) -> str:
-    """``_forecasting_window_str`` with an explicit "today", for the ablation harness's mid-window replay."""
+    """Render the forecasting window using an explicit current date."""
     # Typed as optional but always populated on a real API question, so a missing one is broken data.
     assert question.open_time is not None, "question.open_time is required"
     assert question.scheduled_resolution_time is not None, "question.scheduled_resolution_time is required"
@@ -491,6 +489,21 @@ _COUNT_IN_PERIOD_REFERENCE_CLASS = """
                  about the pipeline and updates that rate; it does not replace it."""
 
 
+_RESOLUTION_DECOMPOSITION_RULE = """            0b) Resolution decomposition (multi-part questions only)
+               • If the resolution criteria contain multiple independently-testable conditions (e.g. "X is available AND the provider is Y" or "an event occurs AND it is formally confirmed by the named source AND it falls within the question window"), write the criteria as a Boolean product: "Yes iff A × B × C × ... = 1", naming each factor.
+               • Write one worked Yes example (a concrete scenario where every factor = 1) and one worked No example (a concrete scenario where exactly one factor = 0, with that factor named). This is mechanical bait-and-switch protection: it forces the resolution criteria to be consumed as structured constraints rather than treated as a prose paraphrase.
+               • Do NOT assign probabilities to the clauses yet — that happens in step 5b, after the evidence review and red-team.
+               • For single-condition questions ("Will Z happen?"), write "single-condition, decomposition skipped" and move on."""
+
+
+_CONJUNCTIVE_PRICING_RULE = """            5b) Conjunctive criteria pricing (multi-part questions only — skip if you wrote "single-condition, decomposition skipped" in 0b)
+               • NOW price the clauses you listed in 0b, informed by the evidence review and red-team above. Write a small table: one row per resolution clause (e.g. formal instrument? in-window? threshold met? listed by named source?) with its own probability, then the product of the rows. On a multi-clause question this product is the number the "Anchor on your math" check in step 6 anchors to, because it is more specific than the step-2 base rate.
+               • Reconcile your final forecast against the product in one line. If you disagree with it, you have exactly three valid moves: revise the clause probabilities themselves and recompute; name a specific dependence between clauses (e.g. "A and B are positively correlated, so the independent product underestimates") and quantify its effect; or revise the clause decomposition from 0b and re-derive the product. Nothing else is a valid override — all hedging and adjustment must operate through the clauses, their dependence, or a corrected decomposition, not around them, so the criteria stay consumed as constraints rather than argued around. If none applies, stay at the product."""
+
+
+_ANCHOR_MATH_RULE = """               • Anchor on your math: if you computed a probability from data (base rate, frequency, z-score, rate extrapolation, probability union, clause product), your final answer should stay close to that number; a move of more than about 15 points needs a named, specific piece of new evidence. "I'll hedge to 30% because this is a novel situation" is NOT a valid adjustment — either your base rate was wrong (redo the calculation with different inputs) or the base rate stands with minor refinement."""
+
+
 # Binary, MC and numeric/discrete count questions. Receipt: docs/prompts.md "_COUNT_PROCESS_RULE".
 _COUNT_PROCESS_RULE = """
                • When the answer is a count of events in a window (launches, cases, filings, incidents), set the
@@ -556,9 +569,6 @@ _MARKET_READING_RULES = (
 
 # ``research/section_format.py`` imports it; the market clause gates on it. Receipt: docs/prompts.md "MARKET_SNAPSHOT_SECTION_HEADER".
 MARKET_SNAPSHOT_SECTION_HEADER = "## Prediction Market Snapshot"
-
-# The header gap-fill v1's section carries in the bundle; the orchestrator and the v1 ghost brief key on it.
-GAP_FILL_V1_SECTION_HEADER = "## Targeted Gap-Fill (second pass)"
 
 
 def _strong_evidence_market_clause(
@@ -759,11 +769,7 @@ def binary_prompt(question: BinaryQuestion, research: str) -> str:
             0a) Resolution check
                • Does the research already contain evidence that the resolution condition has been met (or is now impossible to meet)? If so, assign a near-extreme probability (≥95% or ≤5%), briefly explain why, and skip to the final answer. Do not perform full reference-class analysis for questions whose answers are already deterministic from current evidence.
 
-            0b) Resolution decomposition (multi-part questions only)
-               • If the resolution criteria contain multiple independently-testable conditions (e.g. "X is available AND the provider is Y" or "an event occurs AND it is formally confirmed by the named source AND it falls within the question window"), write the criteria as a Boolean product: "Yes iff A × B × C × ... = 1", naming each factor.
-               • Write one worked Yes example (a concrete scenario where every factor = 1) and one worked No example (a concrete scenario where exactly one factor = 0, with that factor named). This is mechanical bait-and-switch protection: it forces the resolution criteria to be consumed as structured constraints rather than treated as a prose paraphrase.
-               • Do NOT assign probabilities to the clauses yet — that happens in step 5b, after the evidence review and red-team.
-               • For single-condition questions ("Will Z happen?"), write "single-condition, decomposition skipped" and move on.
+{_RESOLUTION_DECOMPOSITION_RULE}
 
             0c) {_RESOLUTION_METRIC_ECHO_HEADER}
 {_resolution_metric_echo_bullets("binary")}
@@ -803,16 +809,14 @@ def binary_prompt(question: BinaryQuestion, research: str) -> str:
                • Strongest Bull Case (Yes): most compelling, evidence-based argument for Yes.
                • Red-team both: attack assumptions, data gaps, and causal claims.
 
-            5b) Conjunctive criteria pricing (multi-part questions only — skip if you wrote "single-condition, decomposition skipped" in 0b)
-               • NOW price the clauses you listed in 0b, informed by the evidence review and red-team above. Write a small table: one row per resolution clause (e.g. formal instrument? in-window? threshold met? listed by named source?) with its own probability, then the product of the rows. On a multi-clause question this product is the number the "Anchor on your math" check in step 6 anchors to, because it is more specific than the step-2 base rate.
-               • Reconcile your final forecast against the product in one line. If you disagree with it, you have exactly three valid moves: revise the clause probabilities themselves and recompute; name a specific dependence between clauses (e.g. "A and B are positively correlated, so the independent product underestimates") and quantify its effect; or revise the clause decomposition from 0b and re-derive the product. Nothing else is a valid override — all hedging and adjustment must operate through the clauses, their dependence, or a corrected decomposition, not around them, so the criteria stay consumed as constraints rather than argued around. If none applies, stay at the product.
+{_CONJUNCTIVE_PRICING_RULE}
 
             6) Final rationale and calibration — integrate outside→inside view
                • Explicitly state: "My base rate was X%. After considering current evidence, I'm moving to Y% because..."
                • Question-specific base rate: the relevant base rate is the historical frequency for questions LIKE THIS ONE (e.g., "how often do German federal elections return X"), not a generic "most things don't happen" prior.
                • Odds and delta check: translate your probability to odds (90% = 9:1, 99% = 99:1) — does it feel right, and would a ±10-point shift still be coherent with the rationale?
                • Trajectory check: consider whether the "status quo" means "nothing changes" or "the current trajectory reaches its natural conclusion" (e.g., a deadline arriving, a trend continuing, a process completing). Justify predictions that diverge from the most likely trajectory.
-               • Anchor on your math: if you computed a probability from data (base rate, frequency, z-score, rate extrapolation, probability union, clause product), your final answer should stay close to that number; a move of more than about 15 points needs a named, specific piece of new evidence. "I'll hedge to 30% because this is a novel situation" is NOT a valid adjustment — either your base rate was wrong (redo the calculation with different inputs) or the base rate stands with minor refinement.
+{_ANCHOR_MATH_RULE}
 
             7) Final checks
                • Bait-and-switch check: does your reasoning address the EXACT question and resolution criteria, not a related-but-different question?
@@ -2155,181 +2159,5 @@ def targeted_search_prompt(crux: str, question_text: str, *, is_benchmarking: bo
         Focus on: recent official data, primary sources, quantitative evidence, confirmed
         timelines, and resolution-relevant facts. Include inline citations [source](url)
         for all claims.{benchmarking_warning}
-        """
-    )
-
-
-def gap_fill_analyzer_prompt(
-    question_text: str,
-    resolution_criteria: str | None,
-    fine_print: str | None,
-    first_pass_research: str,
-    *,
-    is_benchmarking: bool = False,
-    max_gaps: int = 5,
-    options: Sequence[str] | None = None,
-) -> str:
-    """Prompt for a cheap model to identify factual gaps in the first-pass research.
-
-    Returns a JSON list of gap objects (or empty list), at most ``max_gaps``, ordered most
-    forecast-moving first (the cap truncates, so order is the ranking). The analyzer fills
-    its slots whatever it is told — since 2026-07-17 it fills every slot on about half of
-    questions and lists three or more gaps on 96% — so the prompt spends its words on WHICH
-    gaps earn a slot rather than on how many to return. Each gap carries three grades
-    (``answerable_now``, ``already_in_first_pass``, ``same_need_as``) that
-    ``research/targeted.py`` ``triage_gaps`` reads to drop a gap before its search is paid
-    for. ``options`` is the MC ballot (see ``_mc_options_line``) — a gap like "no coverage of
-    candidate X" is only findable when the analyzer knows the candidates.
-    """
-    benchmarking_warning = _benchmarking_warning("gap_flagging") if is_benchmarking else ""
-    resolution_block = (resolution_criteria or "(none provided)").strip()
-    fine_print_block = (fine_print or "(none provided)").strip()
-
-    return clean_indents(
-        f"""
-        You are a research-quality auditor. A forecaster has received first-pass research
-        on a question. Your job: identify up to {max_gaps} specific factual gaps where
-        additional targeted search would meaningfully improve the forecast.{benchmarking_warning}
-
-        Only flag a gap if resolving it would change how a superforecaster reasons about the
-        question. DO NOT invent gaps for completeness: each gap is a paid search, and a slot
-        spent on a gap that would not move the forecast is a slot not spent on one that would.
-
-        Gap types to look for:
-
-        1. Unread resolution sources — specific URLs, datasets, or reports named in
-           resolution criteria or fine print that the first pass did not retrieve.
-           These are often authoritative ground truth.
-        2. Missing dates / chronology — first pass says "recently" or "this year" but
-           the question turns on when exactly.
-        3. Unaccessed flagged sources — first pass mentions a URL, PDF, or paywalled
-           source it could not open.
-        4. Missing quantitative specifics — first pass uses vague quantifiers
-           ("high", "several", "many") where the question turns on a number.
-        5. Unresolved contradictions — two sources disagree and the first pass did
-           not fetch a tiebreaker.
-        6. Missing base rate / reference class — the question asks about a class of
-           event but first pass gives anecdotes rather than historical frequency data.
-           Where the question resolves through an institutional rule (an electoral
-           threshold, a quota, an allocation formula, a cut-off score), this includes how
-           that rule actually applied at its most recent real application, as a realized
-           count or outcome — a different fact from the question's own resolution threshold.
-        7. Missing expert opinion — first pass asserts a claim that should have a
-           named expert or institution behind it but does not cite one.
-        8. Stale first-pass info — first pass appears drawn from training data rather
-           than current search (e.g., no {datetime.now(UTC).year} data on a near-term question).
-        9. Missing counter-evidence — first pass is one-sided; a "consider the
-           opposite" search would strengthen the forecast.
-
-        ANSWERABLE NOW. Every gap must be answerable from sources that exist today. When
-        the question resolves off a live data source — a tracker, index, polling or rate
-        average, counter, league table, or dashboard — at least ONE gap must ask what that
-        source reads NOW, in the present tense, because the current reading is the single
-        fact that most often decides these questions. A first pass that already states the
-        source's current reading WITH its as-of date counts as answered: spend the slot on
-        something the briefing lacks, and re-ask only if the stated reading is undated or
-        older than the source's own update cadence. Never phrase a gap as that source's
-        value on the resolution date ("what will <tracker> show on <date>"). If a candidate
-        gap can only be answered by a future observation, rewrite it as the present-tense
-        observable or drop it.
-
-        NULL RESULTS ARE SEARCH OUTCOMES. Where the first pass says it searched and
-        found nothing ("no record found", "no authoritative source located"), treat that
-        as an open question, not as an established negative fact. If the missing record
-        is load-bearing, the gap is to look for it in the specific authoritative place
-        that would hold it — name that source in the search query — and to establish what
-        its silence there would and would not show.
-
-        Order the gaps most forecast-moving first; the list ORDER is the ranking, so the
-        trailing slot holds the gap that would change the answer least. Do NOT add rank
-        fields or scores; keep the schema exactly as below.
-
-        GRADE EVERY GAP. Fill the three grade fields honestly: code reads them and drops a
-        failing gap before its search is paid for. answerable_now is false when the gap can
-        only be answered by an observation not yet made or a result not yet published.
-        already_in_first_pass is true when the first-pass research already states the value
-        or fact with its date. same_need_as
-        is the position (1 = the first gap) of an earlier gap in this list that the same fact
-        from the same source would answer, else null; a dashboard and its monthly summary, or
-        official and preliminary results, are one need and one search.
-
-        Output STRICT JSON, nothing else, matching this schema exactly:
-
-        {{"gaps": [
-            {{
-                "gap": "<specific factual question to resolve>",
-                "why_matters": "<1 sentence on why resolving this would change the forecast>",
-                "search_query": "<suggested search query, concise and specific>",
-                "answerable_now": <true or false>,
-                "already_in_first_pass": <true or false>,
-                "same_need_as": <position of the earlier gap this restates, or null>
-            }}
-        ]}}
-
-        If there are NO meaningful gaps, return {{"gaps": []}}.
-
-        Question:
-        {question_text}
-        {_mc_options_line(options)}
-
-        Resolution criteria:
-        {resolution_block}
-
-        Fine print (often contains resolution sources):
-        {fine_print_block}
-
-        First-pass research:
-        {first_pass_research}
-
-        Return ONLY the JSON object. No preamble, no trailing commentary.
-        """
-    )
-
-
-def gap_fill_search_prompt(
-    gap: str,
-    search_query: str,
-    question_text: str,
-    *,
-    resolution_criteria: str | None,
-    fine_print: str | None,
-    is_benchmarking: bool = False,
-) -> str:
-    """Prompt for a grounded search to resolve one specific gap.
-
-    The resolver reads the question's resolution criteria and fine print, not just its title:
-    a gap is routinely "which of these figures resolves the question", and on q44267 the
-    resolver answered it from a sister question's wording, never having seen this one's
-    criteria (-95.66 spot peer). See ``docs/prompts.md`` "Research-side prompt rules".
-    """
-    benchmarking_warning = _benchmarking_warning("search") if is_benchmarking else ""
-    resolution_block = (resolution_criteria or "(none provided)").strip()
-    fine_print_block = f"\n\nFine print:\n{fine_print.strip()}" if fine_print and fine_print.strip() else ""
-    return clean_indents(
-        f"""
-        You are a research assistant resolving ONE specific factual gap for a forecaster.
-
-        Gap to resolve:
-        {gap}
-
-        Suggested search query (feel free to refine or supplement):
-        {search_query}
-
-        This gap is from forecasting:
-        {question_text}
-
-        Resolution criteria (what the question actually resolves on):
-        {resolution_block}{fine_print_block}
-
-        Search the web for CURRENT, AUTHORITATIVE evidence addressing the gap. If the gap
-        names a specific source or document (e.g., a government report, an SEC filing,
-        a dataset), search for it by name and prioritize it before broadening out.
-
-        GUIDELINES:
-        - Be factual and specific; report what you find, not what you think
-        - Include inline citations for every factual claim (the tool auto-annotates)
-        - If the gap cannot be resolved with available sources, say so explicitly
-        - DO NOT hallucinate sources — only cite what you actually found
-        - DO NOT produce a forecast{benchmarking_warning}
         """
     )

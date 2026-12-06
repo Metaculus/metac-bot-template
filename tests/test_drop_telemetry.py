@@ -60,7 +60,7 @@ def _bot_with_distinct_forecasters(models: list[str], **kwargs: Any) -> Template
     bot._get_notepad = AsyncMock(
         return_value=MagicMock(total_research_reports_attempted=0, total_predictions_attempted=0)
     )
-    bot.run_research = AsyncMock(return_value="mock research")
+    bot.run_research_with_loop = AsyncMock(return_value=("mock research", None))
     return bot
 
 
@@ -97,17 +97,17 @@ class TestDropSiteAttribution:
     )
     @pytest.mark.asyncio
     async def test_raised_exception_records_cause(self, exc: BaseException, expected_cause: str, mock_binary_question):
-        """Gather done-loop site: the raised-exception drop is attributed to the right
+        """Model boundary: the raised-exception drop is attributed to the right
         model and classified by inspecting the already-caught exception — zero_output
         reuses llm_retry's own classifier so telemetry agrees with retry."""
         bot = _bot_with_distinct_forecasters(["prov/model-a", "prov/model-b"], min_forecasters_to_publish=1)
 
-        async def per_model(question, research, llm, qid, chart_b64=None):
+        async def per_model(question, research, llm, chart_b64=None):
             if llm.model == "prov/model-a":
                 return ReasonedPrediction(prediction_value=0.5, reasoning="ok")
             raise exc
 
-        bot._forecaster_with_soft_deadline = cast(Any, per_model)
+        bot._make_prediction = cast(Any, per_model)
 
         result = await bot._research_and_make_predictions(mock_binary_question)
 

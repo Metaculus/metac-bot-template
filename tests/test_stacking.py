@@ -835,7 +835,7 @@ class TestStackingResearchAndMakePredictions:
             min_forecasters_to_publish=1,
         )
 
-        question = Mock()
+        question = Mock(page_url="https://www.metaculus.com/questions/999/")
 
         # Mock predictions from forecasters. Declared before the patch block because
         # the gather stub is built from them (see gather_predictions_stub in conftest:
@@ -848,7 +848,7 @@ class TestStackingResearchAndMakePredictions:
 
         with (
             patch.object(bot, "_get_notepad") as mock_notepad,
-            patch.object(bot, "run_research", return_value="test research"),
+            patch.object(bot, "run_research_with_loop", return_value=("test research", None)),
             patch.object(
                 bot,
                 "_gather_predictions_with_wall_clock",
@@ -900,14 +900,14 @@ class TestStackingResearchAndMakePredictions:
             min_forecasters_to_publish=1,
         )
 
-        question = Mock()
+        question = Mock(page_url="https://www.metaculus.com/questions/999/")
 
         pred1 = ReasonedPrediction(prediction_value=0.6, reasoning="Analysis 1")
         pred2 = ReasonedPrediction(prediction_value=0.8, reasoning="Analysis 2")
 
         with (
             patch.object(bot, "_get_notepad") as mock_notepad,
-            patch.object(bot, "run_research", return_value="test research"),
+            patch.object(bot, "run_research_with_loop", return_value=("test research", None)),
             patch.object(
                 bot,
                 "_gather_predictions_with_wall_clock",
@@ -937,7 +937,7 @@ class TestStackingBenchmarkConfiguration:
         from main import TemplateForecaster as BenchmarkForecaster
         from metaculus_bot.aggregation_strategies import AggregationStrategy
 
-        # Test configuration similar to what's used in community_benchmark.py
+        # Exercise stacking with this representative configuration
         test_llm = GeneralLlm(model="test-model", temperature=0.0)
 
         # Simulate base models and stacking model configuration
@@ -1143,6 +1143,7 @@ class TestStackingGuardsAndReasoning:
 
         question = Mock(spec=BinaryQuestion)
         question.id_of_question = 999
+        question.page_url = "https://www.metaculus.com/questions/999/"
 
         pred1 = ReasonedPrediction(prediction_value=0.6, reasoning="Analysis 1")
         pred2 = ReasonedPrediction(prediction_value=0.8, reasoning="Analysis 2")
@@ -1150,7 +1151,7 @@ class TestStackingGuardsAndReasoning:
         # Mock internals to avoid network
         with (
             patch.object(bot, "_get_notepad") as mock_notepad,
-            patch.object(bot, "run_research", return_value="test research"),
+            patch.object(bot, "run_research_with_loop", return_value=("test research", None)),
             patch.object(
                 bot,
                 "_gather_predictions_with_wall_clock",

@@ -162,7 +162,7 @@ def _bot_with_forecasters(n: int) -> TemplateForecaster:
     bot._get_notepad = AsyncMock(
         return_value=MagicMock(total_research_reports_attempted=0, total_predictions_attempted=0)
     )
-    bot.run_research = AsyncMock(return_value="mock research")
+    bot.run_research_with_loop = AsyncMock(return_value=("mock research", None))
     return bot
 
 

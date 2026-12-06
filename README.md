@@ -12,7 +12,7 @@
 
 A bot that forecasts questions on [Metaculus](https://www.metaculus.com/) and competes in its
 bot tournaments. For each question it gathers research from several sources, asks an ensemble of large
-language models for forecasts, and publishes the median along with a comment showing
+language models for forecasts, and publishes their combined forecast along with a comment showing
 each model's reasoning. Originally forked from
 [starter template](https://github.com/Metaculus/metac-bot-template), built on the
 [forecasting-tools](https://github.com/Metaculus/forecasting-tools) framework, and it runs
@@ -50,21 +50,15 @@ Every question goes through the same pipeline, which lives in `metaculus_bot/for
    from yfinance and FRED (the St. Louis Fed's economic data service), and a snapshot of
    prediction-market prices from Polymarket, Kalshi, Manifold and PredictIt. A fetcher reads the
    pages the question names as its resolution source, and a numeric question that maps to a
-   known data series gets a summary of that series' history as an anchor. Two gap-fill passes
-   then look for facts the first round missed. In the first, a model lists the missing facts
-   and a web search runs for each. In the second, a model searches, fetches and reads documents
-   in a bounded loop until it has filled the gaps it listed. Each source has its own on/off
-   flag.
-3. Multiple models forecast independently from the same research. 
-   The roster lives in `metaculus_bot/llm_configs.py` and
-   changes as the vendors release new models. Each model writes its forecast in a structured
-   block, and the bot reads the value back out, repairing or salvaging a malformed block before
-   giving up on that model.
-4. The published forecast is the median of the three. For numeric and date questions the bot
-   converts each model's percentiles to a full probability distribution first and takes the
-   median pointwise. A stacker, a model that rewrites the forecast when the three disagree, is
-   in the code but off in production. In an 88-question test it scored no better than the
-   median.
+   known data series gets a summary of that series' history as an anchor. An Opus agent searches,
+   fetches, reads documents and runs Python in a bounded research loop.
+3. Opus continues its research conversation to forecast. Astra and Sol forecast from the research
+   bundle and the agent's visible transcript. The roster lives in `metaculus_bot/llm_configs.py`.
+   Each model writes a structured forecast block, which the bot parses and repairs when needed.
+4. The bot publishes the mean of the member forecasts. For numeric and date questions it converts
+   the percentiles to distributions first and takes the pointwise mean of their CDFs. A stacker is
+   available in code but disabled in production.
+
 5. A gate checks the question is still open, then the forecast and the comment go to the
    platform.
 
@@ -100,8 +94,10 @@ make format      # ruff format + autofix
 
 Everything below costs money. A live run calls every model and research source for each new
 question, about $2.60 per question in API credits, and publishes the result to the platform. A
-backtest replays already-resolved questions and scores the bot against the actual outcomes. It
-spends the same credits per question and publishes nothing.
+backtest replays already-resolved questions on the research the bot archived when it forecast them,
+calls only the forecasting models, and scores the replies against the actual outcomes. It publishes
+nothing, its free `plan` step prints the cost before anything is spent, and its paid `run` step
+refuses to start without a dollar budget. `docs/operations.md` "Backtesting" explains the workflow.
 
 `--mode tournament`, the default, forecasts the current FutureEval bot tournament.
 `metaculus_cup` forecasts the Metaculus Cup, `minibench` forecasts Metaculus's MiniBench
@@ -116,7 +112,7 @@ so donated credits are never spent outside Metaculus.
 make run                                                    # --mode tournament
 uv run python main.py --mode metaculus_cup
 uv run python main.py --mode tournament --only-posts 12345
-make backtest_smoke_test   # 4 questions; backtest_small, _medium and _large run 12, 32 and 100
+make backtest ARGS="plan --run-dir <dir> --experiment production"   # free: counts and prices the calls
 ```
 
 In production the bot runs from GitHub Actions, with the credentials in repository secrets. The
@@ -138,7 +134,7 @@ create. `docs/operations.md` covers the workflows, the credentials and the cost 
 | --- | --- |
 | `docs/architecture.md` | The per-question pipeline end to end, and where every module lives. |
 | `docs/research.md` | Each research source, what it returns, and the flag that gates it. |
-| `docs/agentic_gap_fill.md` | The second gap-fill pass: the bounded research loop and its tools. |
+| `docs/agentic_gap_fill.md` | The bounded research loop and its tools. |
 | `docs/numeric_pipeline.md` | Percentiles to a probability distribution, and the rules a submitted distribution must satisfy. |
 | `docs/value_extraction.md` | How a forecast value is read out of a model's answer. |
 | `docs/prompts.md` | Every rule in the forecasting prompts and the failure it corrects. |

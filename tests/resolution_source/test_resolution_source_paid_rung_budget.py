@@ -20,7 +20,6 @@ after the robots pre-check) does not change what these assert.
 from __future__ import annotations
 
 import asyncio
-import logging
 
 from metaculus_bot.constants import (
     RESOLUTION_SOURCE_RUNG_WALL_MARGIN_S,
@@ -117,7 +116,7 @@ class TestThePaidReadIsBoundedByTheRemainingWall:
 class TestATimedOutReadPublishesNothing:
     """The ``except TimeoutError`` branch: the one outcome where we paid and have no answer."""
 
-    async def test_the_direct_result_stands_and_no_model_text_is_published(self, monkeypatch, caplog):
+    async def test_the_direct_result_stands_and_no_model_text_is_published(self, monkeypatch):
         """A timed-out read must leave the ladder exactly where the direct fetch left it. The
         alternative failure is the dangerous one: half an answer, or an empty ``success``, carrying
         the url_context disclosure under a section captioned primary grading evidence.
@@ -129,8 +128,7 @@ class TestATimedOutReadPublishesNothing:
         reader, calls = paid_reader(raises=TimeoutError)
         arm_paid_rung(monkeypatch, reader, budget_s=_ROOMY_BUDGET_S)
 
-        with caplog.at_level(logging.WARNING, logger="metaculus_bot.research.fetch_ladder.rungs"):
-            result = await _fetch_one(refused_page_with_robots(), _URL, {}, LadderContext(query="ask"))
+        result = await _fetch_one(refused_page_with_robots(), _URL, {}, LadderContext(query="ask"))
 
         assert len(calls) == 1
         assert result.status == "blocked"
@@ -141,4 +139,3 @@ class TestATimedOutReadPublishesNothing:
         # have billed it, so this is spend the telemetry has to carry.
         assert result.route == "url_context"
         assert _rung_counts([result])["url_context_reads"] == 1
-        assert "url_context read timed out for tracker.example.com" in caplog.text

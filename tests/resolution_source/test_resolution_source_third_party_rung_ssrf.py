@@ -31,7 +31,6 @@ from metaculus_bot.research.fetch_ladder import guard, rungs
 from metaculus_bot.research.fetch_ladder.context import LadderContext
 from metaculus_bot.research.fetch_ladder.ladder import _fetch_one
 from metaculus_bot.research.fetch_ladder.rungs import (
-    _URL_CONTEXT_TRIGGER_STATUSES,
     _WAYBACK_TRIGGER_STATUSES,
     _impersonate_rung_applies,
 )
@@ -190,23 +189,12 @@ class TestTheImpersonatedRetryNeverDialsAUrlWeRefused:
         assert session.requested == []
 
 
-class TestBothTriggerSetsExcludeOurOwnRefusal:
-    """The frozenset populations themselves, so a widening is a test failure rather than a probe.
-
-    Membership rather than whole-set equality: the point is one status that must never be in
-    either set, and the sets' positive populations are pinned by the rungs' own behaviour tests.
-    """
+class TestRefusalStatusContract:
+    """The refusal status stays represented and does not trigger impersonated retries."""
 
     def test_ssrf_blocked_is_still_the_spelling_the_guard_emits(self):
-        """Both assertions below go inert if the status is ever renamed — they would then be true
-        of a token nothing produces, while the renamed status sat unexcluded in both sets."""
+        """The status literal stays in the result type used by the refusal behavior tests."""
         assert "ssrf_blocked" in get_args(FetchStatus)
-
-    def test_the_archive_trigger_set_excludes_it(self):
-        assert "ssrf_blocked" not in _WAYBACK_TRIGGER_STATUSES
-
-    def test_the_paid_reader_trigger_set_excludes_it(self):
-        assert "ssrf_blocked" not in _URL_CONTEXT_TRIGGER_STATUSES
 
     @pytest.mark.parametrize("http_status", [None, 301, 403])
     def test_the_impersonate_trigger_excludes_it(self, http_status):

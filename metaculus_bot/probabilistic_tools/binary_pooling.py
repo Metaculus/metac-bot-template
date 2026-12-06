@@ -11,7 +11,7 @@ is why ``overconfidence_divergence`` lives here too — the offline harness
 measures the gap before any weight is committed to.
 
 Nothing in this module runs in the live forecasting path. It is a reusable,
-offline-only primitive for the rigorous-PDF aggregation ablation.
+offline-only primitive for rigorous-PDF aggregation experiments.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from typing import Any
 from metaculus_bot.prob_math_utils import clamp_prob, logit, sigmoid
 from metaculus_bot.probabilistic_tools.base_rate import beta_binomial_update
 
-# Copy of ``ablation.run_pdf._STRENGTH_TO_LR``, kept in lockstep; see docs/roster_history.md.
+# Likelihood ratios used by the sequential evidence combiner; see docs/roster_history.md.
 _STRENGTH_TO_LR: dict[str, float] = {
     "weak": 1.5,
     "moderate": 3.0,
@@ -37,8 +37,7 @@ _BASE_PROB_CEIL: float = 0.999
 def _apply_evidence_lr(base_prob: float, evidence_items: list[Any]) -> float:
     """Sequential log-odds accumulation from evidence items.
 
-    Faithful re-implementation of
-    ``metaculus_bot.ablation.run_pdf._apply_evidence_lr``. Evidence items are
+    Sequentially applies each evidence item's likelihood ratio. Evidence items are
     duck-typed: each must expose ``.direction`` ("up"/"down"/"neutral"),
     ``.strength`` (key into ``_STRENGTH_TO_LR``), and ``.likelihood_ratio``
     (an explicit positive float that overrides the strength mapping, or None).

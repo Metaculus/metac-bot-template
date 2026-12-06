@@ -165,6 +165,7 @@ FetchStatusReason = Literal[
     "metaculus_self_ref",
     "oversize_document",
     "image_needs_reader",
+    "image_reader_failed",
     "undecodable_body",
 ]
 
@@ -671,6 +672,12 @@ def _fetch_result_sources(results: list[FetchResult]) -> dict[str, str]:
             key = f"{key}#{n}"
         if r.chart_id is not None and r.status == "stale_data":
             sources[key] = "none"
+        elif (
+            r.status != "success"
+            and r.http_status is not None
+            and (r.http_status in {401, 429, 451} or 500 <= r.http_status <= 599)
+        ):
+            sources[key] = f"http_{r.http_status}"
         else:
             sources[key] = fetch_outcome_token(r)
     return sources

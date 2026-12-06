@@ -16,9 +16,22 @@ Last verified against the code on 2026-09-04.
 
 ## The roster and the standing design rule
 
-`FORECASTER_LLMS` in `metaculus_bot/llm_configs.py` is the authoritative roster. It rotates frequently, so read it rather than trusting any copy. This file deliberately does not name the current members outside the dated history below. The standing design starts with the newest frontier reasoning model from each major vendor; the operator may add another slot when evidence warrants it. **"Latest" can only be resolved from a LIVE model-list read, never from memory or from this file**: nothing in the repo can say what it currently resolves to, and the 2026-08-31 gemini-slot review found a roster decision needs that one read before anything else. The read is a free OpenRouter metadata pull and the checks that go with it (reasoning tier, donated-key provider list, effort-enum ceiling) are in docs/operations.md "Season-start checklist"; `llm_configs.py` carries a pointer comment above `FORECASTER_LLMS`. It is an operator step, not an implementing session's: a roster change is also a config-era boundary, so it goes in one merge before the season's first question. Do NOT hardcode model names outside `llm_configs.py` and the support-model constants in `constants.py` (see "Support models" below for which roles sit where and why); `tests/test_model_name_locations.py` pins every file allowed to hold a model-id literal, so a new location reddens CI. Provider: OpenRouter with automatic key fallback. Dropping grok (x-ai) ended routine personal-key forecaster spend: the only forecaster still billing `OPENROUTER_API_KEY` is the Google slot pinned by the `DONATED_KEY_BLOCKED_GOOGLE_MODELS` blocklist (`fallback_openrouter.py`); the rest route via the donated key. Alongside the roster shrink, `MIN_FORECASTERS_TO_PUBLISH` (constants.py) was lowered 3→2→1 over 2026-07-20; the operator accepts publishing on a single surviving forecaster (median-of-1 = that forecast), with `route_after_forecasts` (`stacking_route.py`) short-circuiting the n==1 case before spread computation + stacking (the `spread_metrics` helpers require ≥2 predictions and raise otherwise). Exception-driven drops stay CI-visible via the alertable counter, so a degraded single-forecaster publish still reddens CI rather than silently withholding the question.
+`FORECASTER_LLMS` in `metaculus_bot/llm_configs.py` is the authoritative roster. It rotates frequently, so read it rather than trusting any copy. This file deliberately does not name the current members outside the dated history below. The standing design starts with the newest frontier reasoning model from each major vendor; the operator may add another slot when evidence warrants it. **"Latest" can only be resolved from a LIVE model-list read, never from memory or from this file**: nothing in the repo can say what it currently resolves to, and the 2026-08-31 gemini-slot review found a roster decision needs that one read before anything else. The read is a free OpenRouter metadata pull and the checks that go with it (reasoning tier, donated-key provider list, effort-enum ceiling) are in docs/operations.md "Season-start checklist"; `llm_configs.py` carries a pointer comment above `FORECASTER_LLMS`. It is an operator step, not an implementing session's: a roster change is also a config-era boundary, so it goes in one merge when ready, including mid-season. Do NOT hardcode model names outside `llm_configs.py` and the support-model constants in `constants.py` (see "Support models" below for which roles sit where and why); `tests/test_model_name_locations.py` pins every file allowed to hold a model-id literal, so a new location reddens CI. Provider routing and key fallback depend on the platform. Alongside the roster shrink, `MIN_FORECASTERS_TO_PUBLISH` (constants.py) was lowered 3→2→1 over 2026-07-20; the operator accepts publishing on a single surviving forecaster (median-of-1 = that forecast), with `route_after_forecasts` (`stacking_route.py`) short-circuiting the n==1 case before spread computation + stacking (the `spread_metrics` helpers require ≥2 predictions and raise otherwise). Exception-driven drops stay CI-visible via the alertable counter, so a degraded single-forecaster publish still reddens CI rather than silently withholding the question.
 
 ## Roster-change history
+
+**2026-12-03 (agent forecaster, `agent-forecaster-2026-12`):** Opus 5.5 drives
+one research loop and continues to forecast; Astra 6.2 and Sol 6.1 at high read its
+transcript. Mantic normally uses the Opus agent alone. Binary and multiple choice use the
+mean, as do CDFs. The change removes gap-fill v1 and the Google forecaster slot. The era
+starts at the eventual merge-to-main committer timestamp. On 85 fall questions, the
+leaderboard pairs in `scratch_docs_and_planning/ranks_metac_leaderboard_2026_12_03.txt`
+showed agent scores above single-prompt scores for seven models; the aggregation replay in
+`scratch/aggregation_replay_2026-12-03/report.md` was neutral for binary and multiple choice.
+The structural case for mean is that one member has more information. See backlog decisions
+41 through 45 and section 2 of `scratch_docs_and_planning/agent_forecaster_plan_2026-12-03.md`.
+Opus ran at medium effort until the pre-merge smoke (run 47547060644) showed it barely reasoning; the operator moved
+the loop driver and the Opus forecaster to high on 2026-12-05, before the merge, so the era has one setting.
 
 **2026-11-24 (four forecasters; Sol and Opus at high, Fable 5.2 and Argon at medium):** Fall triage adds
 Fable 5.2 as a fourth member on the shared key and moves Sol and Opus from xhigh to high. The reasoning-effort
@@ -87,14 +100,14 @@ gap-fill driver and the AskNews summarizer. Together they cost about $0.70 of a 
 tokens against Sol's $2/$10. A resolver probe on question 46032 and a two-question research-only run found Terra's
 resolver and driver output as complete as Sol's at roughly half the cost. Native search and the gap analyzer stay
 on `gpt-6.1-sol`: Terra's output there was thinner on the same trial, and the two roles cost about $0.16 per
-question between them. The disagreement analyzer, the forecasters, the stacker fallback and the ablation lineup
+question between them. The disagreement analyzer, the forecasters, and the stacker fallback
 also stay on Sol. Efforts, timeouts, token caps and key routing are unchanged. This is a research-pipeline boundary
 with no forecaster roster change.
 
 **2026-09-29 (GPT-6.1 Sol migration):** At the operator's request, every active `gpt-6-sol`
 default moves to `gpt-6.1-sol`: the OpenAI forecaster, AskNews summarizer,
 stacker fallback, disagreement analyzer, native search, gap analyzer, gap resolver, agentic gap-fill driver,
-and corresponding ablation defaults. The free live [OpenRouter model catalog](https://openrouter.ai/api/v1/models)
+and corresponding offline defaults. The free live [OpenRouter model catalog](https://openrouter.ai/api/v1/models)
 confirmed `openai/gpt-6.1-sol`; [OpenAI's model documentation](https://developers.openai.com/api/docs/models/gpt-6.1-sol)
 confirms the model and the low, medium and xhigh efforts already used here. Reasoning efforts,
 timeouts, token caps and key routing stay unchanged; standard input/output prices remain $2/$10
@@ -120,8 +133,7 @@ detector additionally moved from effort `low` with a `max_tokens=500` cap to eff
 entirely (operator: this screen is not time-sensitive, and a `max_tokens` cap crashes calls for no good reason
 since the reasoning tokens count against it). The same reasoning dropped the small caps on the financial classifier
 (500) and both prediction-market stages (3,000 / 1,500); their timeouts bound a runaway. The 32k/64k caps in
-`UTILITY_MODEL_CONFIG` / `REASONING_MODEL_CONFIG` stay: they sit far above any measured completion. Ablation prod-mirror entries (`ablation/forecaster_lineup.py`,
-`ablation/run_stacker.py`) followed the same swaps; `opus-4.6` in the free-tier-vs-prod ablation comparison was
+`UTILITY_MODEL_CONFIG` / `REASONING_MODEL_CONFIG` stay: they sit far above any measured completion. The offline prod-mirror entries followed the same swaps; `opus-4.6` in the free-tier-versus-production comparison was
 left untouched. GPT-6's effort enum is documented by OpenAI as `none/low/medium/high/xhigh/max`
 (developers.openai.com/api/docs/models/gpt-6-luna), and a live probe on 2026-09-22 confirmed OpenRouter's OpenAI
 route now accepts `max` on gpt-6-luna and gpt-6-sol (reasoning tokens rose with each tier; a bogus value 400s). The
@@ -151,11 +163,11 @@ A support model sits in one of two places, and the boundary is who builds the cl
 - **Gemini native SDK**: `GEMINI_SEARCH_DEFAULT_MODEL` (the grounded-search provider) and `GAP_FILL_V2_READER_MODEL` (the paid `url_context` reader on the resolution-source fetcher's last rung). Both call google-genai directly and never build a `GeneralLlm` at all. They deliberately carry the SAME id, so one live verification covers both surfaces and one model draws the 5,000-prompt monthly grounded allowance the whole AI Studio key shares; `tests/test_constants.py::TestGeminiNativeSdkModelDefaults` fails if they diverge. Rotating them is therefore a two-line edit in `constants.py` plus the one expected value in that test, checked with `uv run python scripts/probes/gemini_verify.py --i-accept-spend` (paid, cents, operator-gated; see [operations.md](operations.md)). A per-run override goes through the `GEMINI_SEARCH_MODEL` env var named by `GEMINI_SEARCH_MODEL_ENV`.
 - **Native OpenAI search**: `NATIVE_SEARCH_DEFAULT_MODEL`, overridable per run through the `NATIVE_SEARCH_MODEL` env var named by `NATIVE_SEARCH_MODEL_ENV`.
 - **Perplexity research**: `PERPLEXITY_RESEARCH_MODEL`, with `PERPLEXITY_RESEARCH_MODEL_VIA_OPENROUTER` derived from it by prefix so the one id can be called direct or through OpenRouter.
-- **Gap-fill roles**: `GAP_FILL_ANALYZER_MODEL` and `GAP_FILL_RESOLVER_MODEL` for v1 (`research/targeted.py`), and `GAP_FILL_V2_DRIVER_MODEL` for the agentic loop driver (`os.getenv`-overridable, like the v2 reader).
-- **Classifiers**: `FINANCIAL_CLASSIFIER_MODEL` (does this question need financial data?) and `LEAKAGE_DETECTOR_MODEL` (the backtest-only leakage screen). The leakage detector is a benchmarking guard, so treat a change to it as load-bearing rather than a tier tweak.
+- **Gap-fill role**: `GAP_FILL_V2_DRIVER_MODEL` for the agentic loop driver (`os.getenv`-overridable, like the v2 reader).
+- **Classifier**: `FINANCIAL_CLASSIFIER_MODEL` (does this question need financial data?). The backtest-only leakage screen and its `LEAKAGE_DETECTOR_MODEL` were deleted with the live-research backtest; the archive-replay backtest controls leakage with the manifest's leak cutoff instead.
 - **Page digest extractor**: `PAGE_DIGEST_EXTRACTOR_MODEL` at `PAGE_DIGEST_EXTRACTOR_EFFORT` (`research/page_digest.py`), the LLM-extractive digest of a long fetched page with a literal grounding check and a BM25 fallback, billing the `page_digest_extractor` role. The operator's choice of 2026-09-09 is luna at medium ("dirt cheap and medium will still be fast enough"), with `google/gemini-3.8-flash` the noted alternative. Standalone until the shared fetch ladder wires it in. Receipt: docs/constants.md "Page digest".
 
-Two further model-id homes exist by design rather than by neglect, and the same test pins both. `DONATED_KEY_BLOCKED_GOOGLE_MODELS` in `fallback_openrouter.py` is a routing blocklist matched against slugs, not a model choice. The offline harnesses pick their own lineups: `ablation/cli_args.py`, `ablation/forecaster_lineup.py`, `ablation/leakage_screen.py`, `ablation/run_stacker.py`, `benchmark/bot_factory.py` and `ensemble_analysis/ensemble_simulator.py`.
+One further model-id home exists by design rather than by neglect, and the same test pins it. `DONATED_KEY_BLOCKED_GOOGLE_MODELS` in `fallback_openrouter.py` is a routing blocklist matched against slugs, not a model choice. The backtest framework holds none: its cheap models take their slugs from `constants.py` and the roster slots from `llm_configs.py`.
 
 ## Probabilistic tools: wired, dormant in prod
 
@@ -169,7 +181,7 @@ Newly-added math (Workstreams D1-D3):
 - **Mixture-of-normals** (`mixtures.py`): `MixtureOfNormals` / `MixtureComponent` types, `mixture_cdf`, `fit_mixture_from_percentiles` (multi-start L-BFGS-B with single-normal fallback), and `percentiles_to_metaculus_cdf_via_mixture` (constraint-enforced `PCHIP_CDF_POINTS`-point CDF). The library itself is preserved but currently dormant: the `NumericStructured.mixture_components` schema slot and the router branch that consumed it were removed 2026-07-08 (landed on main in `642b027`, 2026-07-11). The removal was justified at the time as "zero prod fires", which turned out to be wrong: the 2026-08-24 counterfactual round proved one confirmed prod fire (q43826, 2026-06-06, gemini-3.1-pro, whose published CDF reproduces bit-exactly only through the mixture branch) and one rejected attempt (q43913, 2026-06-11, gpt-5.4). The removal decision itself stands on the benchmarks (percentiles+PCHIP outperformed the mixture path in every one), but don't cite "zero prod fires" as its evidence.
 - **Gamma waiting-time, conditional-given-survival**: `gamma_prob_event_before` with elapsed-window split (`survival_distributions.py`), which covers the missing waiting-time fitter alongside the existing exponential / Weibull / Gamma-hazard variants.
 
-`binary_pooling.py` deliberately duplicates two things from the ablation harness's `metaculus_bot/ablation/run_pdf.py` rather than importing them, so that this offline primitive carries no dependency on the ablation harness: the strength to likelihood-ratio table `_STRENGTH_TO_LR`, and the `[0.001, 0.999]` base-probability clamp that `run_pdf._apply_evidence_lr` applies inline before taking log-odds (`_BASE_PROB_FLOOR` / `_BASE_PROB_CEIL` here). Both copies must stay in lockstep with `run_pdf`, and the clamp is deliberately wider than `PROB_CLAMP_EPS`, because `_apply_evidence_lr` here exists to reproduce the ablation baseline exactly.
+`binary_pooling.py` owns the strength-to-likelihood-ratio table `_STRENGTH_TO_LR` and the `[0.001, 0.999]` base-probability clamp (`_BASE_PROB_FLOOR` / `_BASE_PROB_CEIL`) used by its evidence combiner. The clamp is deliberately wider than `PROB_CLAMP_EPS` so evidence updates remain bounded.
 
 ### `metaculus_bot/tool_runner.py`
 

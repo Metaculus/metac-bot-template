@@ -46,7 +46,7 @@ from urllib.parse import urlparse
 
 from metaculus_bot.constants import RENDERED_DOM_MAX_CHARS
 from metaculus_bot.research.fetch_ladder import guard
-from metaculus_bot.research.http_fetch import BROWSER_HEADERS
+from metaculus_bot.research.http_fetch import BROWSER_HEADERS, headers_for_host
 from metaculus_bot.research.public_suffix import registrable_domain
 
 logger = logging.getLogger(__name__)
@@ -481,7 +481,8 @@ async def _vet_route(route: Any, request: Any, playwright_error: type[BaseExcept
     """
     try:
         if await guard.is_public_http_url(request.url):
-            await route.continue_()
+            host = urlparse(request.url).hostname or ""
+            await route.continue_(headers=headers_for_host(host))
         else:
             await route.abort("blockedbyclient")
     except playwright_error as exc:  # the teardown race documented above, not a broad catch

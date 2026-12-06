@@ -59,6 +59,12 @@ ERROR_LABELS = {
     "credit_floor": "credit floor reached",
     "deprecated_model": "deprecated model",
     "forecast_drop": "forecast dropped",
+    "out_of_credits": "out of credits",
+    "site_blocked": "site blocked access",
+    "robots_disallowed": "robots disallowed access",
+    "no_resolving_content": "no resolving content",
+    "stale_data": "stale archive capture",
+    "not_found": "not found",
     "http_error": "HTTP error",
     "provider_failure": "provider failure",
     "publish_failure": "publication failure",
@@ -69,6 +75,7 @@ ERROR_LABELS = {
     "unknown": "unknown error",
 }
 DROP_CAUSES = {
+    "continuation_fallback",
     "error_other",
     "parse_extraction",
     "timeout_soft_deadline",
@@ -123,6 +130,7 @@ class RunStatus:
     models: Models
     forecasts: Counts
     comments: Counts
+    expected: tuple[Cause, ...] = ()
 
 
 def _fail(message: str) -> NoReturn:
@@ -238,13 +246,17 @@ def _parse_status(raw: object) -> RunStatus:
     if not isinstance(raw_causes, list):
         _fail("status.causes must be an array")
     causes = tuple(_cause(value, index) for index, value in enumerate(raw_causes))
+    raw_expected = status.get("expected", [])
+    if not isinstance(raw_expected, list):
+        _fail("status.expected must be an array")
+    expected = tuple(_cause(value, index) for index, value in enumerate(raw_expected))
     models = _models(_required(status, "models", "status"))
     publishing = _mapping(_required(status, "publishing", "status"), "publishing")
     forecasts = _publishing_counts(_required(publishing, "forecasts", "publishing"), "forecasts")
     comments = _publishing_counts(_required(publishing, "comments", "publishing"), "comments")
     if outcome == "clean":
         _validate_clean_outcome(models, forecasts, comments, causes)
-    return RunStatus(outcome, causes, models, forecasts, comments)
+    return RunStatus(outcome, causes, models, forecasts, comments, expected)
 
 
 def _validate_clean_outcome(models: Models, forecasts: Counts, comments: Counts, causes: tuple[Cause, ...]) -> None:
@@ -458,6 +470,8 @@ def _summary(status: RunStatus | None, fallback: str | None) -> str:
         lines.extend(f"- Cause: {_cause_description(cause)}." for cause in status.causes)
     else:
         lines.append("- Cause: none recorded.")
+    if status.expected:
+        lines.append("- Expected: " + "; ".join(_cause_description(item) for item in status.expected) + ".")
     lines.append(f"- {_models_line(status.models)}.")
     lines.append(f"- {_publishing_line('Forecasts', status.forecasts)}.")
     lines.append(f"- {_publishing_line('Comments', status.comments)}.")

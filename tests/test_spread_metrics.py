@@ -5,17 +5,17 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 from forecasting_tools import BinaryQuestion, MultipleChoiceQuestion, NumericDistribution, NumericQuestion
 from forecasting_tools.data_models.multiple_choice_report import PredictedOption, PredictedOptionList
 from forecasting_tools.data_models.numeric_report import Percentile
 
 from metaculus_bot.constants import (
-    CONDITIONAL_STACKING_BINARY_PROB_RANGE_THRESHOLD,
-    CONDITIONAL_STACKING_MC_MAX_OPTION_THRESHOLD,
     CONDITIONAL_STACKING_NUMERIC_NORMALIZED_THRESHOLD,
     MANTIC_SITE_URL,
 )
+from metaculus_bot.numeric.config import STANDARD_PERCENTILES
 from metaculus_bot.numeric.date_axis import as_epoch_question
 from metaculus_bot.numeric.pipeline import build_numeric_distribution, sanitize_percentiles
 from metaculus_bot.numeric.pmf_cdf import build_pmf_distribution
@@ -99,18 +99,14 @@ def _make_numeric_question(**overrides) -> NumericQuestion:
     return NumericQuestion(**defaults)
 
 
-# The 11 core labels callers supply; the helper extrapolates P1/P99, which the metric never reads.
-_CORE_PERCENTILE_LABELS = [2.5, 5, 10, 20, 40, 50, 60, 80, 90, 95, 97.5]
-
-
-def _make_percentile_list(predicted_values: list[float]) -> list[Percentile]:
-    """Build the standard 13-percentile list from 11 core values, extrapolating P1/P99 tails."""
-    assert len(predicted_values) == len(_CORE_PERCENTILE_LABELS)
-    p1_value = predicted_values[0] - (predicted_values[1] - predicted_values[0])
-    p99_value = predicted_values[-1] + (predicted_values[-1] - predicted_values[-2])
-    labels = [1.0, *_CORE_PERCENTILE_LABELS, 99.0]
-    values = [p1_value, *predicted_values, p99_value]
-    return [Percentile(percentile=pct / 100.0, value=val) for pct, val in zip(labels, values, strict=True)]
+def _make_percentile_list(quantile_anchors: dict[float, float]) -> list[Percentile]:
+    """Interpolate test values onto the configured percentile grid."""
+    anchor_labels = sorted(quantile_anchors)
+    anchor_values = [quantile_anchors[label] for label in anchor_labels]
+    return [
+        Percentile(percentile=percentile, value=float(np.interp(percentile, anchor_labels, anchor_values)))
+        for percentile in STANDARD_PERCENTILES
+    ]
 
 
 # binary_log_odds_spread
@@ -242,9 +238,9 @@ class TestNumericPercentileSpread:
     def test_two_models_closed_bounds(self):
         """Two models with different medians on [0, 100]."""
         # Model 1: centered at 40
-        model1 = _make_percentile_list([10, 15, 20, 25, 35, 40, 45, 55, 60, 65, 70])
+        model1 = _make_percentile_list({0.1: 20, 0.5: 40, 0.9: 60})
         # Model 2: centered at 60
-        model2 = _make_percentile_list([30, 35, 40, 45, 55, 60, 65, 75, 80, 85, 90])
+        model2 = _make_percentile_list({0.1: 40, 0.5: 60, 0.9: 80})
         question = _make_numeric_question()
 
         spread = numeric_percentile_spread([model1, model2], question)
@@ -253,8 +249,8 @@ class TestNumericPercentileSpread:
 
     def test_open_ended_bounds_uses_iqr_fallback(self):
         """Open-ended lower bound -- falls back to IQR denominator."""
-        model1 = _make_percentile_list([10, 15, 20, 25, 35, 40, 45, 55, 60, 65, 70])
-        model2 = _make_percentile_list([30, 35, 40, 45, 55, 60, 65, 75, 80, 85, 90])
+        model1 = _make_percentile_list({0.1: 20, 0.5: 40, 0.9: 60})
+        model2 = _make_percentile_list({0.1: 40, 0.5: 60, 0.9: 80})
         question = _make_numeric_question(open_lower_bound=True, open_upper_bound=True)
 
         spread = numeric_percentile_spread([model1, model2], question)
@@ -263,27 +259,27 @@ class TestNumericPercentileSpread:
 
     def test_all_models_agree(self):
         """All models produce same percentiles -- spread is zero."""
-        model = _make_percentile_list([10, 15, 20, 25, 35, 40, 45, 55, 60, 65, 70])
+        model = _make_percentile_list({0.1: 20, 0.5: 40, 0.9: 60})
         question = _make_numeric_question()
 
         spread = numeric_percentile_spread([model, model, model], question)
         assert spread == pytest.approx(0.0, abs=0.001)
 
     def test_single_prediction_raises(self):
-        model = _make_percentile_list([10, 15, 20, 25, 35, 40, 45, 55, 60, 65, 70])
+        model = _make_percentile_list({0.1: 20, 0.5: 40, 0.9: 60})
         question = _make_numeric_question()
 
         with pytest.raises(ValueError, match="at least 2"):
             numeric_percentile_spread([model], question)
 
     def test_short_percentile_list_raises(self):
-        """A list that is neither the 13 standard labels nor the question's own ``cdf_size``-point grid raises.
+        """A partial configured grid that is not the question's own ``cdf_size``-point grid raises.
 
-        Three points on a 201-point question cannot yield P10/P50/P90 without extrapolating
+        Three points on a 201-point question cannot yield the metric's required quantiles without extrapolating
         garbage, so the metric fails fast instead of interpolating.
         """
-        short_model = _make_percentile_list([10, 15, 20, 25, 35, 40, 45, 55, 60, 65, 70])[:3]
-        full_model = _make_percentile_list([10, 15, 20, 25, 35, 40, 45, 55, 60, 65, 70])
+        short_model = _make_percentile_list({0.1: 20, 0.5: 40, 0.9: 60})[:3]
+        full_model = _make_percentile_list({0.1: 20, 0.5: 40, 0.9: 60})
         question = _make_numeric_question()
 
         with pytest.raises(ValueError, match="standard percentiles"):
@@ -328,8 +324,8 @@ class TestComputeSpread:
 
     def test_numeric_dispatch(self):
         question = _make_numeric_question()
-        pcts1 = _make_percentile_list([10, 15, 20, 25, 35, 40, 45, 55, 60, 65, 70])
-        pcts2 = _make_percentile_list([30, 35, 40, 45, 55, 60, 65, 75, 80, 85, 90])
+        pcts1 = _make_percentile_list({0.1: 20, 0.5: 40, 0.9: 60})
+        pcts2 = _make_percentile_list({0.1: 40, 0.5: 60, 0.9: 80})
         dist_args: dict[str, Any] = {
             "lower_bound": question.lower_bound,
             "upper_bound": question.upper_bound,
@@ -348,36 +344,11 @@ class TestComputeSpread:
             compute_spread(unknown_question, [0.5, 0.5])
 
 
-# Constants are exported
-
-
-class TestConstants:
-    def test_threshold_values(self):
-        assert CONDITIONAL_STACKING_BINARY_PROB_RANGE_THRESHOLD == 0.15
-        assert CONDITIONAL_STACKING_MC_MAX_OPTION_THRESHOLD == 0.20
-        assert CONDITIONAL_STACKING_NUMERIC_NORMALIZED_THRESHOLD == 0.15
-
-
-# The 13 labels a continuous forecaster declares, so the builders see production's shape.
-_STANDARD_PERCENTILE_LABELS = [0.01, 0.025, 0.05, 0.1, 0.2, 0.4, 0.5, 0.6, 0.8, 0.9, 0.95, 0.975, 0.99]
-
-
-def _make_standard_percentile_list(values: list[float]) -> list[Percentile]:
-    """Build a full standard-13 percentile list directly from 13 values (no tail extrapolation)."""
-    assert len(values) == len(_STANDARD_PERCENTILE_LABELS)
-    return [Percentile(percentile=pct, value=val) for pct, val in zip(_STANDARD_PERCENTILE_LABELS, values, strict=True)]
-
-
-def _build_discrete_resampled_declared(question: NumericQuestion, values: list[float]) -> list[Percentile]:
-    """Run standard percentiles through the real discrete-resample pipeline.
-
-    For a discrete question (``cdf_size != 201``) ``build_numeric_distribution``
-    OVERWRITES ``declared_percentiles`` with a resampled CDF grid whose
-    ``.percentile`` labels are CUMULATIVE PROBABILITIES (e.g. 0.0, 0.05, 0.20,
-    ..., 1.0), NOT the standard percentile set. This is the exact shape that
-    used to crash ``PercentileSet.from_percentiles`` in ``compute_spread``.
-    """
-    sanitized, zero_point = sanitize_percentiles(_make_standard_percentile_list(values), question)
+def _build_discrete_resampled_declared(
+    question: NumericQuestion, quantile_anchors: dict[float, float]
+) -> list[Percentile]:
+    """Run configured percentile inputs through the real discrete-resample pipeline."""
+    sanitized, zero_point = sanitize_percentiles(_make_percentile_list(quantile_anchors), question)
     distribution = build_numeric_distribution(sanitized, question, zero_point)
     return distribution.declared_percentiles
 
@@ -395,11 +366,9 @@ class TestDiscreteResampledSpread:
     def test_discrete_declared_labels_are_cumulative_probabilities(self):
         """Sanity-check the fixture: resampled labels are NOT the standard set."""
         question = _make_numeric_question(lower_bound=-0.5, upper_bound=7.5, cdf_size=9)
-        declared = _build_discrete_resampled_declared(
-            question, [-0.3, 0.0, 0.5, 1.0, 1.5, 3.0, 3.5, 4.0, 5.5, 6.5, 7.0, 7.2, 7.4]
-        )
+        declared = _build_discrete_resampled_declared(question, {0.1: 0.5, 0.5: 3.5, 0.9: 7.0})
         labels = sorted(round(p.percentile, 6) for p in declared)
-        assert labels != sorted(_STANDARD_PERCENTILE_LABELS)
+        assert labels != sorted(STANDARD_PERCENTILES)
         # A cumulative-probability grid spans [0, 1] with endpoints pinned for closed bounds.
         assert labels[0] == pytest.approx(0.0, abs=1e-9)
         assert labels[-1] == pytest.approx(1.0, abs=1e-9)
@@ -407,12 +376,8 @@ class TestDiscreteResampledSpread:
     def test_numeric_percentile_spread_tolerates_discrete_labels(self):
         """numeric_percentile_spread must NOT raise on discrete-resampled percentiles."""
         question = _make_numeric_question(lower_bound=-0.5, upper_bound=7.5, cdf_size=9)
-        model1 = _build_discrete_resampled_declared(
-            question, [-0.3, 0.0, 0.5, 1.0, 1.5, 3.0, 3.5, 4.0, 5.5, 6.5, 7.0, 7.2, 7.4]
-        )
-        model2 = _build_discrete_resampled_declared(
-            question, [-0.2, 0.1, 0.6, 1.2, 1.8, 3.2, 3.7, 4.2, 5.7, 6.6, 7.05, 7.25, 7.45]
-        )
+        model1 = _build_discrete_resampled_declared(question, {0.1: 0.5, 0.5: 3.5, 0.9: 7.0})
+        model2 = _build_discrete_resampled_declared(question, {0.1: 0.6, 0.5: 3.7, 0.9: 7.05})
 
         spread = numeric_percentile_spread([model1, model2], question)
         assert isinstance(spread, float)
@@ -422,14 +387,8 @@ class TestDiscreteResampledSpread:
     def test_compute_spread_does_not_crash_on_discrete_question(self):
         """The headline regression: compute_spread on a discrete question returns a float."""
         question = _make_numeric_question(lower_bound=-0.5, upper_bound=7.5, cdf_size=9)
-        sanitized1, zp1 = sanitize_percentiles(
-            _make_standard_percentile_list([-0.3, 0.0, 0.5, 1.0, 1.5, 3.0, 3.5, 4.0, 5.5, 6.5, 7.0, 7.2, 7.4]),
-            question,
-        )
-        sanitized2, zp2 = sanitize_percentiles(
-            _make_standard_percentile_list([-0.2, 0.1, 0.6, 1.2, 1.8, 3.2, 3.7, 4.2, 5.7, 6.6, 7.05, 7.25, 7.45]),
-            question,
-        )
+        sanitized1, zp1 = sanitize_percentiles(_make_percentile_list({0.1: 0.5, 0.5: 3.5, 0.9: 7.0}), question)
+        sanitized2, zp2 = sanitize_percentiles(_make_percentile_list({0.1: 0.6, 0.5: 3.7, 0.9: 7.05}), question)
         dist1 = build_numeric_distribution(sanitized1, question, zp1)
         dist2 = build_numeric_distribution(sanitized2, question, zp2)
 
@@ -439,18 +398,18 @@ class TestDiscreteResampledSpread:
         assert spread >= 0.0
 
 
-class TestContinuousSpreadByteIdentical:
-    """Guard that the continuous (standard-13) path is byte-identical after the fix."""
+class TestContinuousSpreadBehavior:
+    """The continuous numeric path computes spread from configured percentile inputs."""
 
     def test_closed_bounds_exact_value(self):
-        model1 = _make_percentile_list([10, 15, 20, 25, 35, 40, 45, 55, 60, 65, 70])
-        model2 = _make_percentile_list([30, 35, 40, 45, 55, 60, 65, 75, 80, 85, 90])
+        model1 = _make_percentile_list({0.1: 20, 0.5: 40, 0.9: 60})
+        model2 = _make_percentile_list({0.1: 40, 0.5: 60, 0.9: 80})
         question = _make_numeric_question()
         assert numeric_percentile_spread([model1, model2], question) == 0.2
 
     def test_open_bounds_iqr_exact_value(self):
-        model1 = _make_percentile_list([10, 15, 20, 25, 35, 40, 45, 55, 60, 65, 70])
-        model2 = _make_percentile_list([30, 35, 40, 45, 55, 60, 65, 75, 80, 85, 90])
+        model1 = _make_percentile_list({0.1: 20, 0.5: 40, 0.9: 60})
+        model2 = _make_percentile_list({0.1: 40, 0.5: 60, 0.9: 80})
         question = _make_numeric_question(open_lower_bound=True, open_upper_bound=True)
         assert numeric_percentile_spread([model1, model2], question) == 0.5
 
@@ -508,21 +467,23 @@ class TestOpenTailCdfGrid:
 
 
 class TestDuplicateStandardLabelsHardening:
-    """A 14-item list covering all 13 standard labels plus one duplicate fails shut with the metric's
-    own message rather than crashing inside ``PercentileSet``.
+    """A duplicate configured label fails shut with the metric's own message.
 
     Unreachable in practice (``filter_to_standard_percentiles`` deduplicates upstream), but the
-    length check in ``_has_standard_labels`` is what routes it past ``PercentileSet``, and 14 points
-    are not the question's 201-point grid either.
+    length check in ``_has_standard_labels`` is what routes it past ``PercentileSet``; the extra
+    entry also cannot be the question's CDF grid.
     """
 
     def test_duplicate_standard_label_fails_shut_with_the_metrics_message(self):
-        """All 13 standard labels plus a duplicate P50: frozenset alone would match, the len check keeps PercentileSet out."""
-        standard_labels = [0.01, 0.025, 0.05, 0.10, 0.20, 0.40, 0.50, 0.60, 0.80, 0.90, 0.95, 0.975, 0.99]
-        standard_values = [1.0, 2.0, 3.0, 5.0, 8.0, 12.0, 15.0, 18.0, 22.0, 28.0, 32.0, 36.0, 40.0]
+        """The extra configured label exercises the length check before PercentileSet parsing."""
+        standard_labels = list(STANDARD_PERCENTILES)
+        standard_values = [float(index) for index in range(len(standard_labels))]
         model_pcts = [Percentile(percentile=p, value=v) for p, v in zip(standard_labels, standard_values, strict=True)]
-        model_pcts.append(Percentile(percentile=0.50, value=15.0))
-        assert len(model_pcts) == 14
+        duplicate_index = len(standard_labels) // 2
+        model_pcts.append(
+            Percentile(percentile=standard_labels[duplicate_index], value=standard_values[duplicate_index])
+        )
+        assert len(model_pcts) == len(STANDARD_PERCENTILES) + 1
 
         with pytest.raises(ValueError, match="neither the standard percentiles"):
             _key_percentile_values(model_pcts, _make_numeric_question())

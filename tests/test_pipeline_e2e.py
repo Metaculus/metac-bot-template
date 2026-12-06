@@ -42,7 +42,7 @@ class TestBinaryLowSpreadSkipsStacking:
 
         with (
             patch.object(bot, "_get_notepad") as mock_notepad,
-            patch.object(bot, "run_research", return_value="Canned research"),
+            patch.object(bot, "run_research_with_loop", return_value=("Canned research", None)),
             patch.object(
                 bot,
                 "_gather_predictions_with_wall_clock",
@@ -82,7 +82,7 @@ class TestBinaryHighSpreadTriggersStacking:
 
         with (
             patch.object(bot, "_get_notepad") as mock_notepad,
-            patch.object(bot, "run_research", return_value="Canned research"),
+            patch.object(bot, "run_research_with_loop", return_value=("Canned research", None)),
             patch.object(
                 bot,
                 "_gather_predictions_with_wall_clock",
@@ -143,7 +143,7 @@ class TestBinaryStackerPrimaryFailsFallbackSucceeds:
 
         with (
             patch.object(bot, "_get_notepad") as mock_notepad,
-            patch.object(bot, "run_research", return_value="Canned research"),
+            patch.object(bot, "run_research_with_loop", return_value=("Canned research", None)),
             patch.object(
                 bot,
                 "_gather_predictions_with_wall_clock",
@@ -166,19 +166,19 @@ class TestBinaryStackerPrimaryFailsFallbackSucceeds:
         assert bot._pipeline.counters.stacker_primary_failed_count == 1
 
 
-class TestBinaryBothStackersFailMedianFallback:
-    """Both primary and fallback stackers fail; falls back to MEDIAN of base predictions."""
+class TestBinaryBothStackersFailMeanFallback:
+    """Both primary and fallback stackers fail; falls back to the MEAN of base predictions."""
 
     @pytest.mark.asyncio
     @pytest.mark.e2e
-    async def test_binary_both_stackers_fail_median_fallback(self):
+    async def test_binary_both_stackers_fail_mean_fallback(self):
         bot = _make_bot(n_forecasters=3, strategy=AggregationStrategy.STACKING)
         question = make_real_binary_question(qid=6004)
 
         predictions = [
             ReasonedPrediction(prediction_value=0.30, reasoning="Model: m1\n\nBinary reasoning"),
             ReasonedPrediction(prediction_value=0.50, reasoning="Model: m2\n\nBinary reasoning"),
-            ReasonedPrediction(prediction_value=0.40, reasoning="Model: m3\n\nBinary reasoning"),
+            ReasonedPrediction(prediction_value=0.32, reasoning="Model: m3\n\nBinary reasoning"),
         ]
 
         async def always_fail(*args, **kwargs):
@@ -186,7 +186,7 @@ class TestBinaryBothStackersFailMedianFallback:
 
         with (
             patch.object(bot, "_get_notepad") as mock_notepad,
-            patch.object(bot, "run_research", return_value="Canned research"),
+            patch.object(bot, "run_research_with_loop", return_value=("Canned research", None)),
             patch.object(
                 bot,
                 "_gather_predictions_with_wall_clock",
@@ -205,13 +205,13 @@ class TestBinaryBothStackersFailMedianFallback:
 
         qid = question.id_of_question
         assert qid is not None
-        assert bot._pipeline.outcomes[qid] == "fallback_median"
+        assert bot._pipeline.outcomes[qid] == "fallback_base_mean"
         assert bot._pipeline.counters.stacker_fallback_failed_count == 1
 
         final_prediction = result.predictions[0].prediction_value
         assert isinstance(final_prediction, float)
-        expected_median = sorted([0.30, 0.50, 0.40])[1]
-        assert abs(final_prediction - expected_median) < 0.02
+        expected_mean = (0.30 + 0.50 + 0.32) / 3
+        assert abs(final_prediction - expected_mean) < 0.02
 
 
 class TestMinForecasterGuardRaises:
@@ -229,7 +229,7 @@ class TestMinForecasterGuardRaises:
 
         with (
             patch.object(bot, "_get_notepad") as mock_notepad,
-            patch.object(bot, "run_research", return_value="Canned research"),
+            patch.object(bot, "run_research_with_loop", return_value=("Canned research", None)),
             patch.object(
                 bot,
                 "_gather_predictions_with_wall_clock",

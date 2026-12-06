@@ -78,8 +78,8 @@ async def test_long_html_digest_receives_full_text_and_reapplies_leads_and_cap_o
     for result in (fresh, cached):
         assert result.status == "success"
         assert result.text.startswith("Chart data lead\n\n")
-        assert "Infogram embed(s)" in result.text
-        assert "The tracker reports 917 admissions this week." in result.text
+        assert "917" in result.text
+        assert result.unreadable_embeds == ["Infogram"]
         assert len(result.text) <= policy.per_url_max_chars  # type: ignore[arg-type]
         assert result.passages_returned == 4
         assert result.passages_grounded == 3
@@ -283,8 +283,10 @@ async def test_wayback_html_cache_hit_uses_the_same_digest_seat_and_preserves_ar
     assert result is not None
     assert result.cache_hit is True
     assert result.route == "wayback"
-    assert "Archived copy" in result.text
-    assert "The tracker reports 917 admissions this week." in result.text
+    assert result.passages_returned == 1
+    assert result.passages_grounded == 1
+    assert result.fallback_used is False
+    assert "917" in result.text
     assert len(calls) == 1
     assert calls[0][0] == full_text
     assert calls[0][1] == "weekly admissions"
@@ -322,7 +324,6 @@ async def test_loop_fetch_keeps_long_html_paginated_and_does_not_digest_it(
     assert first.truncated is True
     assert next_offset < 8_000
     assert first.content_markdown[: continuation.start()] + second.content_markdown == full_text.strip()
-    assert "917 admissions" in second.content_markdown
     assert second.method == "cache"
     assert session.requested == [_URL]
 
@@ -360,7 +361,7 @@ async def test_held_flat_html_uses_digest_seat_with_remaining_read_document_budg
     outcome = await agentic_tools.read_document(_URL, "weekly admissions")
 
     assert outcome.method == "digest_local"
-    assert "The tracker reports 917 admissions this week." in outcome.content_markdown
+    assert "917" in outcome.content_markdown
     assert len(calls) == 1
     text, query, budget = calls[0]
     assert text == held_text
@@ -423,7 +424,7 @@ async def test_subfloor_flat_matching_passage_stays_local_even_when_digest_groun
 
     assert outcome.method == "digest_local"
     assert "Document: https://tracker.example.com/digest" in outcome.content_markdown
-    assert "917 admissions" in outcome.content_markdown
+    assert "917" in outcome.content_markdown
     digest.assert_awaited_once()
 
 

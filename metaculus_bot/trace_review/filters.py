@@ -154,7 +154,7 @@ FILTER_SPECS: tuple[FilterSpec, ...] = (
             ("anchor", "anchor_present", KIND_TRISTATE, "Time-series anchor"),
             ("fast", "fast_path", KIND_TRISTATE, "Fast path"),
             ("rchars", "research_chars", KIND_RANGE, "Research characters"),
-            ("ghost", "ghost_present", KIND_TRISTATE, "Ghost forecast logged"),
+            ("ghost", "ghost_present", KIND_TRISTATE, "Concluding ghost logged (older questions only)"),
             ("ghostd", "ghost_score_delta", KIND_RANGE, "Ghost minus published score"),
         ],
     ),
@@ -203,7 +203,10 @@ PRESET_HELP: dict[str, str] = {
     "Worst misses": "Every forecast, lowest headline score first",
     "Confident & wrong": "Published probability on what happened at most 0.15 (numeric: outside the 5th-95th percentiles)",
     "Most disagreement": "Largest member spread first; pick one question type to compare like with like",
-    "Ghost vs published": "Forecasts with a gap-fill ghost, largest score difference from the published forecast first",
+    "Ghost vs published": (
+        "Concluding ghost (retired at the agent-forecaster merge; older questions only), "
+        "largest score difference from the published forecast first"
+    ),
     "Since last round": "Metaculus questions resolved since the round the index rests on",
     "Strict cohort": "No degraded, partially degraded or known-bug rows",
 }

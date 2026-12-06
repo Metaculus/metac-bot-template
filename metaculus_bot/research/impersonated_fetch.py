@@ -86,7 +86,12 @@ from metaculus_bot.constants import (
 )
 from metaculus_bot.research import rendered_fetch
 from metaculus_bot.research.fetch_ladder import guard
-from metaculus_bot.research.http_fetch import MAX_REDIRECTS, REDIRECT_STATUSES, semaphore_for_host
+from metaculus_bot.research.http_fetch import (
+    MAX_REDIRECTS,
+    REDIRECT_STATUSES,
+    is_wikimedia_host,
+    semaphore_for_host,
+)
 from metaculus_bot.research.resolution_fetch_result import _NON_OK_FETCH_STATUS, PDF_CONTENT_TYPES
 
 logger = logging.getLogger(__name__)
@@ -473,6 +478,10 @@ async def _fetch_pinned_hop(
     that dial holds a body that no longer declares a document to it: a host cannot declare a PDF
     once and then serve a page-cap-busting HTML body under the document cap.
     """
+    host = urlparse(hop_url).hostname or ""
+    if is_wikimedia_host(host):
+        # A Chrome TLS fingerprint paired with Wikimedia's required bot identity is incoherent.
+        raise ImpersonateDeclined("the TLS impersonation fingerprint is incompatible with Wikimedia")
     pinned = await _within_budget(
         rendered_fetch.resolve_pinned_host(hop_url), deadline_monotonic_s, waiting_on="the vetting lookup"
     )

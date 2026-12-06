@@ -1,9 +1,10 @@
 ---
 id: TASK-9
 title: 'Gemini 4 Carbon in the Google slot: decided against, 2026-11-19; Argon stays'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-24 18:24'
+updated_date: '2026-12-04 09:49'
 labels:
   - operator-decides
   - roster
@@ -19,3 +20,9 @@ ordinal: 9000
 
 Migrated from FUTURE.md (deleted 2026-11-24), section "Open, operator decides".
 <!-- SECTION:DESCRIPTION:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Overtaken by decision-44: the Google forecaster slot is retired in the agent-forecaster roster change.
+<!-- SECTION:FINAL_SUMMARY:END -->

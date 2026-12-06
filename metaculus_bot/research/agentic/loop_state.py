@@ -70,8 +70,9 @@ class _LoopState:
     explicit_conclude: bool = False
     stop_loop: bool = False
     # Per-run log prefix (question ref), so internal-tool handlers can emit
-    # markers keyed the same way as the ghost phase (GHOST_PRE at plan-set time).
+    # markers keyed the same way as GHOST_PRE at plan-set time.
     log_prefix: str = ""
+    fallback_config: bool = False
     # Turn-one research plan (W1). None until set_research_plan runs; external
     # tool calls are rejected with _PLAN_REQUIRED_NUDGE until it exists (unless
     # the plan-nudge cap forces a soft-continue). W2 reads research_plan.gaps.
@@ -127,26 +128,56 @@ def _get_field(value: Any, field: str) -> Any:
     return getattr(value, field, None)
 
 
-def _parse_response_message(response: Any) -> dict[str, Any]:
+def cache_token_usage(response: Any) -> tuple[int, int]:
+    usage = _get_field(response, "usage")
+    details = _get_field(usage, "prompt_tokens_details")
+    read = _get_field(details, "cached_tokens") or _get_field(usage, "cache_read_input_tokens") or 0
+    write = (
+        _get_field(details, "cache_write_tokens")
+        or _get_field(details, "cache_creation_tokens")
+        or _get_field(usage, "cache_creation_input_tokens")
+        or _get_field(usage, "cache_write_input_tokens")
+        or 0
+    )
+    return read, write
+
+
+def parse_response_message(response: Any) -> dict[str, Any]:
+    return parse_replay_message(_replay_response_message(response))
+
+
+def parse_replay_message(message: dict[str, Any]) -> dict[str, Any]:
+    content = message.get("content")
+    tool_calls_raw = message.get("tool_calls")
+    tool_calls: list[dict[str, Any]] = []
+    if tool_calls_raw:
+        if not isinstance(tool_calls_raw, list):
+            raise ValueError("assistant tool_calls was not a list")
+        tool_calls = [_normalize_tool_call(entry, index) for index, entry in enumerate(tool_calls_raw)]
+    assistant: dict[str, Any] = {"role": "assistant", "content": content if isinstance(content, str) else ""}
+    if tool_calls:
+        assistant["tool_calls"] = tool_calls
+    return assistant
+
+
+def _replay_response_message(response: Any) -> dict[str, Any]:
     choices = _get_field(response, "choices")
     if not isinstance(choices, list) or not choices:
         raise ValueError("LLM response missing choices[0].message")
     message = _get_field(choices[0], "message")
     if message is None:
         raise ValueError("LLM response missing choices[0].message")
-
-    content = _get_field(message, "content")
-    tool_calls_raw = _get_field(message, "tool_calls")
-    tool_calls: list[dict[str, Any]] = []
-    if tool_calls_raw:
-        if not isinstance(tool_calls_raw, list):
-            raise ValueError("assistant tool_calls was not a list")
-        tool_calls = [_normalize_tool_call(entry, index) for index, entry in enumerate(tool_calls_raw)]
-
-    assistant: dict[str, Any] = {"role": "assistant", "content": content if isinstance(content, str) else ""}
-    if tool_calls:
-        assistant["tool_calls"] = tool_calls
-    return assistant
+    raw = message if isinstance(message, dict) else message.model_dump(exclude_none=True)
+    replay: dict[str, Any] = {"role": "assistant", "content": raw.get("content")}
+    calls = raw.get("tool_calls")
+    if calls:
+        replay["tool_calls"] = calls
+    fields = raw.get("provider_specific_fields") or {}
+    for key in ("reasoning_details", "thinking_blocks"):
+        value = raw.get(key) or fields.get(key)
+        if value:
+            replay[key] = value
+    return replay
 
 
 def _normalize_tool_call(raw: Any, index: int) -> dict[str, Any]:
@@ -156,12 +187,16 @@ def _normalize_tool_call(raw: Any, index: int) -> dict[str, Any]:
     if not isinstance(name, str) or not name:
         raise ValueError(f"assistant tool call {index} missing function.name")
     call_id = _get_field(raw, "id")
+    if not isinstance(call_id, str) or not call_id:
+        raise ValueError(f"assistant tool call {index} missing id")
+    if not isinstance(arguments, str):
+        raise ValueError(f"assistant tool call {index} arguments was not a string")
     normalized: dict[str, Any] = {
-        "id": call_id if isinstance(call_id, str) and call_id else f"tool_{index}",
+        "id": call_id,
         "type": "function",
         "function": {
             "name": name,
-            "arguments": arguments if isinstance(arguments, str) else "{}",
+            "arguments": arguments,
         },
     }
     return normalized
@@ -189,7 +224,7 @@ def _must_conclude(state: _LoopState, config: LoopConfig, now: Callable[[], floa
     """True once any of the three budgets leaves only the concluding turn.
 
     The step cap counts too: the final turn is reserved for ``conclude``, so a driver that
-    researches until told to stop still concludes explicitly (gap accounting, ghost phase)
+    researches until told to stop still concludes explicitly (gap accounting)
     rather than being cut off mid-research (Q14333 smoke, 2026-09-22).
     """
     return (

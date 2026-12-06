@@ -310,7 +310,3 @@ class TestTheKeysAreMatchableByTheFold:
             if grid.style == "timestamp":
                 continue
             assert all(fold_bin_label(key) == key for key in grid.keys), grid.style
-
-    def test_the_reserved_keys_are_the_data_contract_tokens(self) -> None:
-        assert PMF_BELOW_RANGE_KEY == "below_range"
-        assert PMF_ABOVE_RANGE_KEY == "above_range"

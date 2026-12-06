@@ -56,6 +56,7 @@ class RunStatusPayload(TypedDict):
     schema_version: int
     outcome: RunOutcome
     causes: list[RunCause]
+    expected: list[RunCause]
     models: ModelCounts
     publishing: dict[PublishKind, PublishCounts]
 
@@ -104,6 +105,12 @@ STATUS_COMPONENTS: frozenset[str] = frozenset(
 )
 STATUS_ERROR_TYPES: frozenset[str] = frozenset(
     {
+        "out_of_credits",
+        "site_blocked",
+        "robots_disallowed",
+        "no_resolving_content",
+        "stale_data",
+        "not_found",
         "http_error",
         "timeout",
         "connection_error",
@@ -127,6 +134,7 @@ STATUS_DROP_CAUSES: frozenset[str] = frozenset(
         "timeout_soft_deadline",
         "zero_output",
         "parse_extraction",
+        "continuation_fallback",
         "error_other",
     }
 )
@@ -134,6 +142,19 @@ _HTTP_STATUS_MIN = 100
 _HTTP_STATUS_MAX = 599
 _STATUS_PATH_ENV = "FORECAST_RUN_STATUS_PATH"
 _PARTIAL_SOURCE_TOKEN = re.compile(r"partial\((?P<succeeded>\d+)/(?P<attempted>\d+)\)")
+_EXPECTED_SOURCE_TOKENS = frozenset(
+    {
+        "blocked",
+        "js_wall",
+        "robots_disallowed",
+        "no_resolving_content",
+        "not_addressed",
+        "stale_data",
+        "not_found",
+        "out_of_credits",
+    }
+)
+_EXPECTED_HTTP_STATUSES = frozenset({401, 403, 404, 451})
 _HTTP_SOURCE_TOKEN = re.compile(r"http_(?P<status>\d{3})\Z")
 
 
@@ -189,6 +210,12 @@ def _source_token_evidence(source_status: str) -> tuple[bool, str, int | None]:
     return True, _error_type_from_name(reason), None
 
 
+def _expected_source_token(token: str) -> bool:
+    reason = token[6:-1] if token.startswith("error(") and token.endswith(")") else token
+    match = _HTTP_SOURCE_TOKEN.fullmatch(reason)
+    return reason in _EXPECTED_SOURCE_TOKENS or bool(match and int(match.group("status")) in _EXPECTED_HTTP_STATUSES)
+
+
 class RunStatus:
     """Thread-safe accumulator for only allowlisted labels and integer counts."""
 
@@ -199,6 +226,7 @@ class RunStatus:
     def reset(self, *, stage: Literal["setup", "runtime"] = "setup") -> None:
         with self._lock:
             self._attempted_by_component: Counter[tuple[str, CountUnit]] = Counter()
+            self._expected: Counter[tuple[str, CountUnit, str, int | None]] = Counter()
             self._failures: Counter[tuple[str, CountUnit, str, int | None]] = Counter()
             self._models_attempted = 0
             self._models_succeeded = 0
@@ -294,6 +322,7 @@ class RunStatus:
         lost: bool,
         error_type: str,
         http_status: int | None = None,
+        expected: bool = False,
     ) -> None:
         """Record one per-question source token, separate from transport lookup counts."""
         safe_component = _safe_component(component)
@@ -306,7 +335,7 @@ class RunStatus:
                     _safe_error_type(error_type),
                     _safe_http_status(http_status),
                 )
-                self._failures[signature] += 1
+                (self._expected if expected else self._failures)[signature] += 1
 
     def record_provider_result(
         self,
@@ -337,11 +366,20 @@ class RunStatus:
         safe_source = _safe_component(source_name)
         component = safe_source if safe_source != "unknown" else provider
         lost, error_type, http_status = _source_token_evidence(token)
+        if _expected_source_token(token):
+            reason = token[6:-1] if token.startswith("error(") and token.endswith(")") else token
+            if reason in {"blocked", "js_wall"}:
+                error_type = "site_blocked"
+            elif reason in {"no_resolving_content", "not_addressed"}:
+                error_type = "no_resolving_content"
+            elif reason in _EXPECTED_SOURCE_TOKENS:
+                error_type = reason
         self.record_source_check(
             component,
             lost=lost,
             error_type=error_type,
             http_status=http_status,
+            expected=_expected_source_token(token),
         )
 
     def record_model_attempt(self, count: int = 1) -> None:
@@ -378,11 +416,6 @@ class RunStatus:
             snapshot.stacker_primary_failed + snapshot.stacker_fallback_used + snapshot.stacker_fallback_failed,
             component="aggregation",
             error_type="aggregation_failure",
-        )
-        self._record_snapshot_cause(
-            snapshot.gap_fill_v1_errors,
-            component="gap_fill_v1",
-            error_type="provider_failure",
         )
         self._record_snapshot_cause(
             snapshot.gap_fill_v2_errors,
@@ -509,6 +542,20 @@ class RunStatus:
                 )
                 if affected
             ]
+            expected: list[RunCause] = [
+                {
+                    "component": component,
+                    "unit": unit,
+                    "affected": affected,
+                    "attempted": self._attempted_by_component.get((component, unit)),
+                    "error_type": error_type,
+                    "http_status": status,
+                }
+                for (component, unit, error_type, status), affected in sorted(
+                    self._expected.items(), key=lambda item: (item[0][0], item[0][1], item[0][2], item[0][3] or 0)
+                )
+                if affected
+            ]
             timed_out = self._drop_causes["timeout_wall_clock"] + self._drop_causes["timeout_soft_deadline"]
             publishing: dict[PublishKind, PublishCounts] = {
                 "forecasts": {
@@ -526,6 +573,7 @@ class RunStatus:
                 "schema_version": 1,
                 "outcome": self._outcome,
                 "causes": causes,
+                "expected": expected,
                 "models": {
                     "attempted": self._models_attempted,
                     "succeeded": self._models_succeeded,

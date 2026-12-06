@@ -141,10 +141,9 @@ jobs:
           PERSONAL_ANT_KEY: ${{ secrets.PERSONAL_ANT_KEY }}
           DONATED_OPENROUTER_KEY_ENABLED: 'false'
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          ASKNEWS_CLIENT_ID: ${{ secrets.ASKNEWS_CLIENT_ID }}
-          ASKNEWS_SECRET: ${{ secrets.ASKNEWS_SECRET }}
-          ASKNEWS_MAX_CONCURRENCY: '1'
-          ASKNEWS_MAX_RPS: '0.2'
+          # AskNews is off for this workflow to stretch the call budget (operator, 2026-12-03); only
+          # the main tournament workflow keeps it. No credentials here also silences gap-fill's search_news.
+          RESEARCH_PROVIDER: none
           # Disable litellm's aiohttp transport (default since v1.71.x): under
           # concurrent async bursts it raises near-instant connection failures
           # litellm re-wraps as a 1ms Timeout (litellm #14895; see
@@ -171,12 +170,7 @@ jobs:
           # Gemini call goes straight to the personal OPENROUTER_API_KEY. Redundant
           # with the master switch above, kept explicit so the file reads as what it is.
           GEMINI_USE_DONATED_OPENROUTER_KEY: 'false'
-          # Second-pass gap-fill: analyzer identifies gaps in first-pass research,
-          # parallel grounded Gemini searches resolve each. Fails soft.
-          GAP_FILL_ENABLED: 'true'
-          # Agentic gap-fill v2 (bounded research loop; runs concurrently with
-          # v1 when both are on). ON since 2026-07-17 after smoke + blind driver
-          # eval + Exa confirmation; v1 stays on for an overlap window.
+          # Agentic gap-fill research.
           GAP_FILL_V2_ENABLED: 'true'
           # Probabilistic tools post-processor: deterministic probability math
           # injected into per-forecaster rationales and the stacker's view.

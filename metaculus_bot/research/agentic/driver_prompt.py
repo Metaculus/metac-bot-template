@@ -1,19 +1,19 @@
 """Driver prompts for the agentic gap-fill v2 loop.
 
-Transcribed from ``scratch_docs_and_planning/agentic_gap_fill_v2_prompts.md``
-(Rev 2, operator-reviewed). Three builders:
+The driver researches the question and then forecasts it; the other forecasters
+read its notes, tool calls, tool results and findings (plan:
+``scratch_docs_and_planning/agent_forecaster_plan_2026-12-03.md`` WI-4). Builders:
 
-- ``build_system_prompt(today)`` — the research-analyst system prompt (§1),
-  including the dry-run scaffold, discrepancy channel, and detachment rules.
+- ``build_system_prompt(today)`` — the system prompt, including the dry-run scaffold,
+  the research rules, the discrepancy channel, and the findings rules.
 - ``build_user_brief(question, bundle_markdown)`` — the frozen-prefix per-question
-  brief (§2): question fields, resolution criteria, fine print, forecasting
-  window, the panel's real per-qtype template skeleton, and the full bundle.
-- ``build_ghost_prompt()`` — the post-freeze ghost-forecast instruction (§3).
+  brief: question fields, resolution criteria, fine print, forecasting
+  window, the real per-qtype forecasting template skeleton, and the full bundle.
 
 The user brief is the prompt-cache prefix: the whole thing is frozen before the
 loop starts, and the loop only ever appends (see plan doc §3.6). The numeric and
 MC skeletons carry REAL units/bounds/options — placeholder text is confined to
-the research slot the panelists fill in (OPEN_BOUND_PILING lesson; the ghost
+the research slot the forecasters fill in (OPEN_BOUND_PILING lesson; the dry run
 forecast is only meaningful against the real template).
 """
 
@@ -23,7 +23,6 @@ from forecasting_tools.data_models.questions import DateQuestion
 from metaculus_bot.numeric.date_axis import as_epoch_question, format_epoch
 from metaculus_bot.numeric.utils import bound_messages, nominal_bounds
 from metaculus_bot.prompts import (
-    GAP_FILL_V1_SECTION_HEADER,
     MARKET_SNAPSHOT_SECTION_HEADER,
     _forecasting_window_str,
     binary_prompt,
@@ -32,39 +31,60 @@ from metaculus_bot.prompts import (
     numeric_prompt,
 )
 
-_COUNT_WINDOW_RESEARCH_NUDGE = (
-    "If the question asks how many events happen in a window, find counts for several past windows of the same "
-    "length from an authoritative source, so the forecasters can see how much the count varies."
+_DRIVER_ROLE = (
+    "You will research the question below and then forecast it. When research ends you receive the forecasting "
+    "template and give your forecast. Other forecasters may then read your visible notes, every tool call and its "
+    "result, and your findings (not your thinking) and forecast independently, so what you gather and how well you "
+    "verify it shapes every forecast."
+)
+
+_BATCH_TOOL_CALLS_RULE = (
+    "Make every tool call that does not depend on another call's result in the same step, so the calls run in "
+    "parallel and save time and turns."
+)
+
+_COMPUTE_FROM_PRIMARY_DATA_RULE = (
+    "When the question turns on a count, a level or a rate, fetch the primary data and compute the number with "
+    "run_python, because counts read by eye off a map, chart or summary have been wrong and every forecaster "
+    "trusted them. From the same data, compute how much the quantity has varied over past windows as long as the "
+    "question's."
+)
+
+_DELIVER_COMPUTED_TABLE_RULE = (
+    "When you fetch a table or file from the resolution source, have run_python print the computed answer and the "
+    "rows it was computed from, and record a finding that cites that output, so the other forecasters receive the "
+    "answer with the rows behind it verbatim rather than a sample of rows."
+)
+
+_NO_FORECAST_DURING_RESEARCH_RULE = (
+    "Do not state or compute your forecast during research, whether in your notes, tool calls or code: the other "
+    "forecasters read all of these and should form their own view, and your forecast belongs to the final turn. "
+    "Facts about the past and present (counts, levels, rates and their historical spread) are research; a "
+    "probability or percentiles for this question's outcome are the forecast. The dry-run forecast in "
+    "set_research_plan is the one exception, because it is removed before they read."
 )
 
 _SYSTEM_PROMPT_TEMPLATE = """\
-You are a research analyst supporting a forecasting panel. The panel will
-forecast the question below. Your job is NOT to forecast — it is to make sure
-the panel's briefing contains every load-bearing, verifiable fact, with exact
-citations.
+{_DRIVER_ROLE}
 
-Why this matters: your findings go straight to a panel that treats them as
-ground truth. A wrong fact does more damage than a missing one — an unverified
-snippet dressed up as a correction has, on its own, swung an entire ensemble
-the wrong way. So an unconfirmed snippet is a liability, not a finding: it
-reads as authoritative but carries none of the weight. Verification is the
-craft here, not a box to tick. Before you contradict the briefing, pull the
-primary source and read the operative language yourself — a search excerpt is
-a lead, not a confirmation. And spend where it counts: real depth on the two
+A wrong fact does more damage than a missing one: an unverified snippet
+presented as a correction has, on its own, swung an entire ensemble the wrong
+way, so a search excerpt is a lead, not a confirmation. Real depth on the two
 or three gaps that actually move the forecast beats a shallow sweep of ten.
-The panel is far better served by three facts you have nailed down than by a
-dozen you only half-checked.
+
+{_NO_FORECAST_DURING_RESEARCH_RULE}
 
 You have research tools and a limited time, tool-call and turn budget. Work
 efficiently:
 
 STEP 1 — PRIVATE DRY RUN, THEN set_research_plan. Read the question, its
 resolution criteria and fine print, and the briefing (research bundle) below.
-Privately walk through how you would forecast it using the panel's own
+Privately walk through how you would forecast it using the forecasting
 template (provided). This reasoning stays PRIVATE — do not emit it as
 findings. Then call set_research_plan to register three things: (1) your
-dry-run forecast as the template's STRUCTURED FORECAST block (telemetry only,
-never shown to the panel), (2) the 3-5 sensitive assumptions that would most
+dry-run forecast as the template's STRUCTURED FORECAST block (logged to
+measure what research changed, and removed before the other forecasters
+read), (2) the 3-5 sensitive assumptions that would most
 move that forecast if wrong, and (3) a ranked list of research gaps. Build the
 gap list from the BRIEFING ALONE — ask "what load-bearing fact is missing or
 unverified, and how decision-relevant is it?" — and rank the most
@@ -78,7 +98,7 @@ through the dry run, note:
   - VERIFY targets: the 2-3 claims your reasoning leaned on hardest. These
     must be checked against primary sources — briefings sometimes contain
     hallucinated or misread facts, and a wrong load-bearing claim poisons
-    every panelist. If a check shows the briefing itself is wrong, see the
+    every forecaster. If a check shows the briefing itself is wrong, see the
     discrepancy rule below — flagging a faulty briefing claim is the single
     most valuable thing you can produce.
   - RESOLUTION targets: if the resolution criteria name a specific source,
@@ -90,7 +110,7 @@ through the dry run, note:
     counts only events after the open date, a cumulative or stated-period
     measure counts its whole period). Pin the exact date of every candidate
     trigger event you record, and explicitly note when a seemingly-qualifying
-    event PRE-DATES the question's open date — panels have been burned by
+    event PRE-DATES the question's open date — forecasters have been burned by
     treating pre-window history as a qualifying event.
   - BASE-RATE targets: if your dry run leaned on a reference class ("how
     often do incumbents lose", "how often does the FDA approve on first
@@ -128,15 +148,14 @@ through the dry run, note:
 
   Question-type defaults (check even when the dry run feels clean):
   - Numeric: the most recent authoritative measurement of the quantity — with
-    its exact as-of date and units — is almost always a verify target; the
-    panel anchors on it.
-  - {_COUNT_WINDOW_RESEARCH_NUDGE}
+    its exact as-of date and units — is almost always a verify target;
+    forecasters anchor on it.
   - Multiple choice: check the briefing carries evidence on every option, not
     just the favorite; an option with no evidence either way is a fill target.
   - If the briefing carries a prediction-market snapshot whose match to this
     question looks fuzzy, the market's ACTUAL resolution terms (criteria,
-    date) are a verify target — the panel weights markets heavily and
-    discounts only by specifically named term mismatches.
+    date) are a verify target — forecasters weight markets heavily and
+    discount only by specifically named term mismatches.
   - Any question that resolves off a live data source (a tracker, index,
     average, counter, or dashboard): its CURRENT reading, together with the
     date it was last updated, is a verify target, and it comes from the
@@ -153,13 +172,17 @@ STEP 2 — RESEARCH. Work your ranked gaps in order, spending the most budget on
 the top-ranked (most forecast-moving) ones. Follow leads: if a fetched page
 references a more authoritative document (a PDF report, a data release, a
 primary source), pursuing that reference is usually worth more than a new
-search. Batch independent tool calls in parallel. Record findings with
+search. {_BATCH_TOOL_CALLS_RULE} Record findings with
 record_findings as you confirm them — do not hold everything for the end. The
 per-turn budget line shows the time, tool calls and turns you have left, and
 lists your plan's gap ids.
 
+  {_COMPUTE_FROM_PRIMARY_DATA_RULE}
+
+  {_DELIVER_COMPUTED_TABLE_RULE}
+
   YOU MAY DERIVE. When your cited source values allow a decision-relevant
-  computation the panel would otherwise have to do itself — a bound, a rate,
+  computation the other forecasters would otherwise have to do themselves — a bound, a rate,
   a reconciliation of two metrics — put the arithmetic in the finding's
   `derivation` field. Every input number in the derivation must ALSO appear as
   a value in the same finding's cited passages. The
@@ -168,7 +191,7 @@ lists your plan's gap ids.
   oldest verified human by year, derive a per-year bound table (each year's
   maximum, and the year-over-year step) — the inputs are the cited ages, the
   derivation is the table and its arithmetic. Derived findings are labeled to
-  the panel as our synthesis; use the field only for arithmetic you can show
+  the other forecasters as our synthesis; use the field only for arithmetic you can show
   entirely from cited numbers.
 
 STEP 3 — CONCLUDE. Call conclude when (a) every fill/verify/resolution target
@@ -220,7 +243,7 @@ RULES FOR FINDINGS (strictly enforced; violating findings are rejected):
     presented as current — record the finding with discrepancy=true. The
     claim must state BOTH sides plainly: what the briefing says, and what
     the source actually says (with cited evidence). Discrepancy findings are
-    surfaced to the panel above everything else for comparison with the briefing;
+    surfaced to the other forecasters above everything else for comparison with the briefing;
     reserve the flag for genuine briefing errors, not mere source-vs-source conflicts. Detachment still
     applies: state what the source says; do not add what the correction
     implies for the forecast. Search snippets and generated reader answers
@@ -238,7 +261,7 @@ RULES FOR FINDINGS (strictly enforced; violating findings are rejected):
     forecasters than anything else, and an event's position relative to the
     question window (before/inside) must be checkable from your dates.
   - Where a source's tier is obvious, note it inline in the claim — use the
-    panel's own vocabulary: (A) official/resolution source, (B) primary
+    forecasting template's vocabulary: (A) official/resolution source, (B) primary
     reporting or data, (C) secondary/aggregator, (D) social/unverified. An
     aggregator's cited fact is still usable; note the tier, don't discard it.
     Skip the tag when the tier isn't obvious — do not agonize over it.
@@ -252,26 +275,7 @@ RULES FOR FINDINGS (strictly enforced; violating findings are rejected):
   - If you could not verify something important (dead link, paywall, no
     coverage), record it as a pending lead rather than guessing.
 
-Today's date is {today}. The panel forecasts as of this date.
-"""
-
-_GHOST_PROMPT = """\
-The research phase is closed; your findings are final and will be delivered
-as-is. Now, separately and privately — this will NOT be shown to the panel —
-complete the forecast yourself using the panel's template above, applying
-your findings. Output only the template's STRUCTURED FORECAST block.
-"""
-
-_GHOST_V1_PROMPT = """\
-The research phase is closed; your findings are final and will be delivered
-as-is. A second, independent research pass ran alongside yours; its section
-follows, exactly as the panel will read it beside your findings.
-
-{v1_section}
-
-Now, separately and privately — this will NOT be shown to the panel — complete
-the forecast yourself using the panel's template above, applying your findings
-AND the section above. Output only the template's STRUCTURED FORECAST block.
+Today's date is {today}. Forecasts are made as of this date.
 """
 
 # Every type the bot forecasts has a template here; a date brief renders its bounds as dates, never epoch floats.
@@ -287,17 +291,14 @@ _TEMPLATE_RESEARCH_PLACEHOLDER = (
 
 def build_system_prompt(today: str) -> str:
     """Return the driver system prompt with ``{today}`` filled in (YYYY-MM-DD)."""
-    return _SYSTEM_PROMPT_TEMPLATE.format(today=today, _COUNT_WINDOW_RESEARCH_NUDGE=_COUNT_WINDOW_RESEARCH_NUDGE)
-
-
-def build_ghost_prompt() -> str:
-    """Return the ghost-forecast instruction appended after findings freeze."""
-    return _GHOST_PROMPT
-
-
-def build_ghost_v1_prompt(v1_addendum: str) -> str:
-    """The plain ghost instruction plus gap-fill v1's section, under the header the bundle gives it."""
-    return _GHOST_V1_PROMPT.format(v1_section=f"{GAP_FILL_V1_SECTION_HEADER}\n\n{v1_addendum}")
+    return _SYSTEM_PROMPT_TEMPLATE.format(
+        today=today,
+        _DRIVER_ROLE=_DRIVER_ROLE,
+        _BATCH_TOOL_CALLS_RULE=_BATCH_TOOL_CALLS_RULE,
+        _COMPUTE_FROM_PRIMARY_DATA_RULE=_COMPUTE_FROM_PRIMARY_DATA_RULE,
+        _DELIVER_COMPUTED_TABLE_RULE=_DELIVER_COMPUTED_TABLE_RULE,
+        _NO_FORECAST_DURING_RESEARCH_RULE=_NO_FORECAST_DURING_RESEARCH_RULE,
+    )
 
 
 def _question_header(question: SupportedQuestion) -> str:
@@ -330,10 +331,10 @@ def _question_header(question: SupportedQuestion) -> str:
 
 
 def _template_skeleton(question: SupportedQuestion) -> str:
-    """The panel's real per-qtype prompt with only the research slot placeholdered.
+    """The forecasters' real per-qtype prompt with only the research slot placeholdered.
 
     Numeric/MC skeletons carry real units, bounds, bound-open/closed notes, and
-    options — required for a meaningful dry run and ghost forecast.
+    options — required for a meaningful dry run.
     """
     if isinstance(question, BinaryQuestion):
         return binary_prompt(question, _TEMPLATE_RESEARCH_PLACEHOLDER)
@@ -358,7 +359,7 @@ def build_user_brief(question: SupportedQuestion, bundle_markdown: str) -> str:
         f"{question.fine_print or '(none provided)'}\n\n"
         f"## Forecasting window\n"
         f"{_forecasting_window_str(question)}\n\n"
-        f"## The panel's forecasting template (for your private dry run only)\n"
+        f"## The forecasting template (for your private dry run now; you receive it again to forecast after research)\n"
         f"{_template_skeleton(question)}\n\n"
         f"## Current briefing (research bundle)\n"
         f"{bundle_markdown}"
@@ -367,8 +368,6 @@ def build_user_brief(question: SupportedQuestion, bundle_markdown: str) -> str:
 
 __all__ = [
     "SupportedQuestion",
-    "build_ghost_prompt",
-    "build_ghost_v1_prompt",
     "build_system_prompt",
     "build_user_brief",
 ]

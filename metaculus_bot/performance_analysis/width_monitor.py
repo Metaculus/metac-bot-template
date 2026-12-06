@@ -428,6 +428,93 @@ def compute_all_eras(
     return results
 
 
+@dataclass(frozen=True)
+class MemberIntervalCoverage:
+    era: str
+    model: str
+    n: int
+    n_excluded: int
+    coverage: float
+
+
+def _has_member_interval_anchors(percentiles: list) -> bool:
+    return (
+        bool(percentiles)
+        and min(float(pair[0]) for pair in percentiles) <= 5.0
+        and max(float(pair[0]) for pair in percentiles) >= 95.0
+    )
+
+
+def _member_interval_covered(record: dict, percentiles: list) -> bool | None:
+    """Compare the resolution with the member's declared interval."""
+    if not _has_member_interval_anchors(percentiles):
+        return None
+    points = sorted((float(q), float(value)) for q, value in percentiles)
+    quantiles, values = zip(*points, strict=True)
+    low, high = np.interp([5, 95], quantiles, values)
+    resolution = record.get("resolution_parsed")
+    if resolution == "below_lower_bound":
+        return bool(low < record["scaling"]["range_min"])
+    if resolution == "above_upper_bound":
+        return bool(high > record["scaling"]["range_max"])
+    if isinstance(resolution, (int, float)) and not isinstance(resolution, bool):
+        return bool(low <= resolution <= high)
+    return None
+
+
+def compute_member_interval_coverage(
+    data: list[dict], exclude_qids: frozenset[str] | None = None
+) -> list[MemberIntervalCoverage]:
+    """Coverage of each numeric member's declared 5th-to-95th interval, by config era."""
+    by_era_model: dict[tuple[str, str], list[bool]] = {}
+    all_model: dict[str, list[bool]] = {}
+    era_excluded: dict[tuple[str, str], int] = {}
+    all_excluded: dict[str, int] = {}
+    eras = default_eras()
+    excluded = exclude_qids or frozenset()
+    for record in data:
+        if record.get("type") not in NUMERIC_TYPES:
+            continue
+        era = assign_era(record, eras)
+        percentiles_by_model = record.get("per_model_numeric_percentiles") or {}
+        for model, percentiles in percentiles_by_model.items():
+            if str(record.get("question_id")) in excluded:
+                if _has_member_interval_anchors(percentiles):
+                    era_excluded[(era, model)] = era_excluded.get((era, model), 0) + 1
+                    all_excluded[model] = all_excluded.get(model, 0) + 1
+                continue
+            covered = _member_interval_covered(record, percentiles)
+            if covered is None:
+                continue
+            by_era_model.setdefault((era, model), []).append(covered)
+            all_model.setdefault(model, []).append(covered)
+
+    rows = [
+        MemberIntervalCoverage(era, model, len(values), era_excluded.get((era, model), 0), sum(values) / len(values))
+        for (era, model), values in sorted(by_era_model.items())
+    ]
+    rows.extend(
+        MemberIntervalCoverage("all", model, len(values), all_excluded.get(model, 0), sum(values) / len(values))
+        for model, values in sorted(all_model.items())
+    )
+    return rows
+
+
+def render_member_interval_coverage(rows: list[MemberIntervalCoverage]) -> str:
+    """Render the member-level central-90% interval coverage table."""
+    lines = [
+        "## Per-member numeric interval coverage (5th to 95th percentile, by config era)",
+        "",
+        "A set-valued out-of-range resolution counts as covered when its PIT interval intersects [0.05, 0.95].",
+        "",
+    ]
+    lines += markdown_table(
+        ["era", "member", "n", "excl", "coverage"],
+        [[row.era, row.model, str(row.n), str(row.n_excluded), f"{row.coverage:.3f}"] for row in rows],
+    )
+    return "\n".join(lines)
+
+
 def _fmt_ci(ci: tuple[float, float, float]) -> str:
     m, lo, hi = ci
     return f"{m:.3f} [{lo:.3f}, {hi:.3f}]"
@@ -611,6 +698,8 @@ def main(argv: list[str] | None = None) -> None:
             )
     # The report is this CLI's product, so it goes to stdout while logging above stays on stderr.
     print(render_markdown(metrics))  # noqa: T201
+    print()  # noqa: T201
+    print(render_member_interval_coverage(compute_member_interval_coverage(data, exclude_qids)))  # noqa: T201
 
     # A per-QUESTION report, so it renders as its own section rather than a column, and is unconditional.
     scan = scan_outer_tails(data, exclude_qids=exclude_qids)

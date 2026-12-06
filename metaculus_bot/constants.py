@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import os
 from datetime import UTC, date, datetime, timedelta
+from typing import NamedTuple
 
 from metaculus_bot.config import load_environment
 from metaculus_bot.time_utils import _as_utc
@@ -53,6 +54,7 @@ PLATFORM_MANTIC: str = "mantic"
 
 # Model slugs pinned for the offline cross-pollination experiment. Receipt: docs/constants.md "Cross-pollination bench models".
 CROSS_POLLINATION_BENCH_HAIKU_MODEL: str = "anthropic/claude-haiku-5.5"
+CROSS_POLLINATION_BENCH_SONNET_MODEL: str = "anthropic/claude-sonnet-5.5"
 CROSS_POLLINATION_BENCH_DEEPSEEK_MODEL: str = "deepseek/deepseek-v4.1-flash-1017"
 CROSS_POLLINATION_BENCH_GLM_MODEL: str = "z-ai/glm-5.3-flash"
 
@@ -194,7 +196,6 @@ load_environment()  # early, so ASKNEWS_* values are read correctly at import ti
 
 DEFAULT_MAX_CONCURRENT_RESEARCH: int = 6  # conservative for AskNews; adjust after observing rate limits
 
-BENCHMARK_BATCH_SIZE: int = 4  # modest, to balance concurrency against provider rate limits
 
 # Standalone section caps for explicit `trim_section` callers; published comments use COMMENT_CHAR_LIMIT once.
 FORECASTS_SECTION_CHAR_LIMIT: int = 89_999
@@ -282,6 +283,8 @@ ASKNEWS_MAX_RPS: float = max(0.1, _float_env("ASKNEWS_MAX_RPS", 0.8))
 
 ASKNEWS_MAX_TRIES: int = max(1, _int_env("ASKNEWS_MAX_TRIES", 3))
 ASKNEWS_BACKOFF_SECS: float = max(0.0, _float_env("ASKNEWS_BACKOFF_SECS", 2.0))
+# The SDK's APIError.code for an empty monthly wallet. Receipt: docs/constants.md "ASKNEWS_OUT_OF_CREDITS_CODE".
+ASKNEWS_OUT_OF_CREDITS_CODE: int = 402001
 # Above the whole two-phase retry envelope. Receipt: docs/constants.md "ASKNEWS_WALL_TIMEOUT".
 ASKNEWS_WALL_TIMEOUT: int = 300
 
@@ -550,26 +553,6 @@ GEMINI_SEARCH_HTTP_ATTEMPTS: int = 2
 GAP_FILL_V2_READER_THINKING_LEVEL: str = "low"
 GAP_FILL_V2_READER_HTTP_ATTEMPTS: int = 2
 
-# --- Second-pass gap-fill ---
-
-# Analyzer then parallel resolvers, failing soft to first-pass research alone.
-GAP_FILL_ENABLED_ENV: str = "GAP_FILL_ENABLED"
-# Non-grounded decomposition under a tight wall. terra->sol (GPT-6, no Terra successor) 2026-09-22.
-# gpt-6-sol -> gpt-6.1-sol 2026-09-29; request settings unchanged.
-# Receipt: docs/constants.md "GAP_FILL_ANALYZER_MODEL".
-GAP_FILL_ANALYZER_MODEL: str = "openrouter/openai/gpt-6.1-sol"
-# 5 -> 4 on 2026-07-20; do NOT go below 4. Receipt: docs/constants.md "GAP_FILL_MAX_GAPS".
-GAP_FILL_MAX_GAPS: int = 4
-GAP_FILL_ANALYZER_TIMEOUT: int = 120  # tight, so a hung analyzer cannot hold a research slot
-# Headroom over the request timeout. Receipt: docs/constants.md "GAP_FILL_ANALYZER_WALL_TIMEOUT".
-GAP_FILL_ANALYZER_WALL_TIMEOUT: int = 135
-GAP_FILL_MIN_RESEARCH_CHARS: int = 200  # under this every provider likely soft-failed
-# Moved off grounded Gemini 2026-06-25; sol->terra 2026-07-20; terra->sol (GPT-6, no Terra successor)
-# 2026-09-22; gpt-6-sol -> gpt-6.1-sol 2026-09-29; sol -> gpt-6.1-terra 2026-10-26.
-# Receipt: docs/constants.md "GAP_FILL_RESOLVER_MODEL".
-GAP_FILL_RESOLVER_MODEL: str = "openai/gpt-6.1-terra"
-GAP_FILL_RESOLVER_REASONING_EFFORT: str = "low"
-
 # --- Agentic gap-fill v2 (bounded research loop) ---
 
 # A bounded loop, concurrent with v1 and soft-failing to "". Receipt: docs/agentic_gap_fill.md.
@@ -578,24 +561,38 @@ GAP_FILL_IMAGE_MAX_SOURCE_PIXELS: int = 25_000_000
 GAP_FILL_IMAGE_MAX_EDGE: int = 2048
 GAP_FILL_IMAGE_MAX_PIXELS: int = 2_000_000
 GAP_FILL_IMAGE_MAX_BYTES: int = 2 * 1024 * 1024
-GAP_FILL_IMAGE_MAX_VIEWS: int = 4
-GAP_FILL_IMAGE_MAX_LEADS: int = 3
-GAP_FILL_IMAGE_LEADS_MAX_CHARS: int = 1000
+GAP_FILL_IMAGE_MAX_VIEWS: int = 8
+GAP_FILL_IMAGE_MAX_PER_CALL: int = 4
+GAP_FILL_INITIAL_RESOLUTION_IMAGE_MAX: int = 3
+GAP_FILL_IMAGE_MAX_LEADS: int = 8
+GAP_FILL_IMAGE_LEADS_MAX_CHARS: int = 8007
 GAP_FILL_IMAGE_METADATA_MAX_CHARS: int = 160
 GAP_FILL_V2_TOOL_BUDGET_LINE_RESERVE_CHARS: int = 512
 GAP_FILL_V2_EVIDENCE_PASSAGE_MAX_CHARS: int = 1600
 GAP_FILL_V2_EVIDENCE_FINDING_MAX_CHARS: int = 3000
-# terra-low won the blind 5-arm replay eval 2026-07-17; terra->sol (GPT-6, no Terra successor)
-# 2026-09-22; gpt-6-sol -> gpt-6.1-sol 2026-09-29; sol -> gpt-6.1-terra 2026-10-26, effort default unchanged
-# at low. Receipt: docs/constants.md "GAP_FILL_V2_DRIVER_MODEL".
-GAP_FILL_V2_DRIVER_MODEL: str = os.getenv("GAP_FILL_V2_DRIVER_MODEL") or "openai/gpt-6.1-terra"
-GAP_FILL_V2_DRIVER_EFFORT: str = os.getenv("GAP_FILL_V2_DRIVER_EFFORT") or "low"
-# A wrong id, or a robots-gated host, kills the rung silently. Receipt: docs/constants.md "GAP_FILL_V2_READER_MODEL".
+
+
+class GapFillDriverConfig(NamedTuple):
+    model: str
+    effort: str
+    max_tool_calls: int
+    wall_deadline_s: float
+
+
+GAP_FILL_V2_RESEARCH_MARGIN_S = 5.0
+GAP_FILL_V2_FALLBACK_CONFIG = GapFillDriverConfig("openai/gpt-6.1-terra", "low", 30, 540.0)
+GAP_FILL_V2_DEFAULT_CONFIG = GapFillDriverConfig(
+    os.getenv("GAP_FILL_V2_DRIVER_MODEL") or "anthropic/claude-opus-5.5",
+    os.getenv("GAP_FILL_V2_DRIVER_EFFORT") or "high",
+    _int_env("GAP_FILL_V2_MAX_TOOL_CALLS", 50),
+    _float_env("GAP_FILL_V2_WALL_DEADLINE", 540.0),
+)
+GAP_FILL_V2_REVERT_TO_TERRA_ENV = "GAP_FILL_V2_REVERT_TO_TERRA"
+GAP_FILL_V2_DRIVER_MODEL = GAP_FILL_V2_DEFAULT_CONFIG.model
+GAP_FILL_V2_DRIVER_EFFORT = GAP_FILL_V2_DEFAULT_CONFIG.effort
+GAP_FILL_V2_MAX_TOOL_CALLS = GAP_FILL_V2_DEFAULT_CONFIG.max_tool_calls
+GAP_FILL_V2_WALL_DEADLINE = GAP_FILL_V2_DEFAULT_CONFIG.wall_deadline_s
 GAP_FILL_V2_READER_MODEL: str = os.getenv("GAP_FILL_V2_READER_MODEL") or "gemini-4-hydrogen"
-# Raised with the W2 ambition floor 2026-07-21. Receipt: docs/constants.md "GAP_FILL_V2_MAX_TOOL_CALLS".
-GAP_FILL_V2_MAX_TOOL_CALLS: int = _int_env("GAP_FILL_V2_MAX_TOOL_CALLS", 30)
-# Inside v1's worst-case envelope. Receipt: docs/constants.md "GAP_FILL_V2_WALL_DEADLINE".
-GAP_FILL_V2_WALL_DEADLINE: float = _float_env("GAP_FILL_V2_WALL_DEADLINE", 540.0)
 # Under this, only the conclude tool is accepted, forcing a wrap-up inside the wall deadline.
 GAP_FILL_V2_CONCLUDE_THRESHOLD: float = _float_env("GAP_FILL_V2_CONCLUDE_THRESHOLD", 90.0)
 # The JS-wall heuristic that escalates plain HTTP to headless Chromium; tools.py consumes it.
@@ -622,6 +619,11 @@ FINANCIAL_FRED_VINTAGE_PRINTS: int = 4
 # Unbounded before, and the executor is shared. Receipt: docs/constants.md "MAX_FINANCIAL_IDENTIFIERS".
 MAX_FINANCIAL_IDENTIFIERS: int = 12
 
+# Wikimedia asks automated clients to identify themselves and their HTTP library. Receipt: docs/constants.md "WIKIMEDIA_USER_AGENT".
+WIKIMEDIA_USER_AGENT: str = (
+    "nostreambot-metaculus-bot/1.0 (https://github.com/No-Stream/nostreambot-metaculus-bot) aiohttp"
+)
+
 # --- SEC EDGAR client (research/sec_edgar.py; standalone, not yet a ladder rung) ---
 
 # Unset means the client refuses to dial: no anonymous User-Agent. Receipt: docs/constants.md "SEC_EDGAR_CONTACT_EMAIL_ENV".
@@ -637,6 +639,11 @@ SEC_EDGAR_MAX_RESPONSE_BYTES: int = 16 * 1024 * 1024
 
 # Caps one stuck forecaster at a loud drop. Receipt: docs/constants.md "FORECASTER_SOFT_DEADLINE".
 FORECASTER_SOFT_DEADLINE: int = 600
+
+# Sol's single numeric forecast took 72.5 s in the probe in docs/roster_history.md.
+MANTIC_FALLBACK_RESERVE_S: float = 150.0
+PYTHON_TIMEOUT_S: float = 120.0
+PYTHON_OUTPUT_LIMIT: int = 8000
 
 # 1 since 2026-07-20; drops stay CI-visible. Receipt: docs/constants.md "MIN_FORECASTERS_TO_PUBLISH".
 MIN_FORECASTERS_TO_PUBLISH: int = 1
@@ -683,23 +690,6 @@ CRUX_SOFT_DEADLINE: int = 180
 
 # Matches the summarizer's litellm per-request timeout. Receipt: docs/constants.md "SUMMARIZER_WALL_TIMEOUT".
 SUMMARIZER_WALL_TIMEOUT: int = 300
-
-# --- Benchmark driver tuning ---
-HEARTBEAT_INTERVAL: int = 60
-FETCH_RETRY_BACKOFFS: list[int] = [5, 15]
-TYPE_MIX: tuple[float, float, float] = (0.5, 0.25, 0.25)  # (binary, numeric, multiple_choice)
-FETCH_PACING_SECONDS: int = 2
-
-# =============================================================================
-# BACKTEST SETTINGS
-# =============================================================================
-BACKTEST_DEFAULT_RESOLVED_AFTER: str = "2025-12-01"
-BACKTEST_DEFAULT_TOURNAMENT: str = "fall-aib-2025"
-BACKTEST_DEFAULT_MIN_FORECASTERS: int = 40
-BACKTEST_OVERFETCH_RATIO: int = 3
-# Saturated backtest-only screen, cheapest capable tier. luna->GPT-6 luna 2026-09-22.
-# Receipt: docs/constants.md "LEAKAGE_DETECTOR_MODEL".
-LEAKAGE_DETECTOR_MODEL: str = "openrouter/openai/gpt-6-luna"
 
 # --- Per-type stacking gates ---
 
@@ -767,3 +757,69 @@ RAW_RESEARCH_MAX_PAYLOAD_CHARS: int = 200_000
 # and visible output. Explicit limits avoid lower, provider-dependent defaults.
 OPENROUTER_OUTPUT_TOKEN_LIMIT: int = 128_000  # Current OpenAI and Anthropic production slots.
 GEMINI_OUTPUT_TOKEN_LIMIT: int = 65_536  # Argon's lowest route; Carbon's Vertex US/EU routes (2026-11-13).
+
+BACKTEST_REPORT_BOOTSTRAP_RESAMPLES: int = 5_000
+BACKTEST_REPORT_MAX_INLINE_LIST: int = 12
+BACKTEST_REPORT_ENSEMBLE_MISSING_STATUS: str = "missing_or_unscored"
+BACKTEST_REPORT_PROMPT_TRIM_SEED: int = 20261201
+BACKTEST_REPORT_CROSS_POLLINATION_SEED: int = 20261125
+# Sync-mode calls in flight at once; the invocation budget reserves spend for each one before it is sent.
+BACKTEST_SYNC_CONCURRENCY: int = 16
+
+
+# =============================================================================
+# MODEL-ABILITY FIT: when each ensemble member was released, and whether it is a small or fast tier
+# =============================================================================
+# Read by the model-ability fit's trend and tier terms. Receipt: docs/constants.md "MODEL_RELEASES".
+class ModelRelease(NamedTuple):
+    released: date
+    tier: str
+    source: str
+
+
+FLAGSHIP_TIER: str = "flagship"
+SMALL_TIER: str = "small or fast"
+
+
+OPENROUTER_LISTING: str = "OpenRouter catalog created date (keyless read 2026-12-04)"
+MODEL_RELEASES: dict[str, ModelRelease] = {
+    "o3": ModelRelease(date(2025, 4, 16), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "claude-sonnet-4": ModelRelease(date(2025, 5, 22), SMALL_TIER, "Claude 4 launch; secondary (Opper, PromptLayer)"),
+    "qwen3-235b-a22b-thinking-2507": ModelRelease(
+        date(2025, 7, 25), FLAGSHIP_TIER, "secondary (gradually.ai, LLM Gateway)"
+    ),
+    "gpt-5": ModelRelease(date(2025, 8, 7), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "kimi-k2-0905": ModelRelease(
+        date(2025, 9, 5), FLAGSHIP_TIER, "secondary (LLM Stats, DataLearner); Wikipedia says 9 Sep"
+    ),
+    "grok-4-fast": ModelRelease(
+        date(2025, 9, 20), SMALL_TIER, "Engadget 2025-09-20 on xAI's announcement; others 19-22 Sep"
+    ),
+    "claude-sonnet-4.5": ModelRelease(date(2025, 9, 29), SMALL_TIER, OPENROUTER_LISTING),
+    "gpt-5.1": ModelRelease(date(2025, 11, 13), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "gemini-3-pro-preview": ModelRelease(date(2025, 11, 18), FLAGSHIP_TIER, "Wikipedia, Gemini 3; secondary"),
+    "grok-4.1-fast": ModelRelease(
+        date(2025, 11, 19), SMALL_TIER, "xAI announcement per VentureBeat and GIGAZINE; secondary"
+    ),
+    "claude-opus-4.5": ModelRelease(date(2025, 11, 24), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "gpt-5.2": ModelRelease(date(2025, 12, 10), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "gemini-3-flash-preview": ModelRelease(date(2025, 12, 17), SMALL_TIER, OPENROUTER_LISTING),
+    "claude-opus-4.6": ModelRelease(date(2026, 2, 4), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "gemini-3.1-pro-preview": ModelRelease(date(2026, 2, 19), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "gpt-5.4": ModelRelease(date(2026, 3, 5), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "claude-opus-4.7": ModelRelease(date(2026, 4, 16), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "gpt-5.5": ModelRelease(date(2026, 4, 24), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "grok-4.3": ModelRelease(date(2026, 4, 30), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "claude-opus-4.8": ModelRelease(date(2026, 5, 27), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "claude-fable-5": ModelRelease(date(2026, 6, 9), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "grok-4.5": ModelRelease(date(2026, 7, 8), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "gpt-5.6-sol": ModelRelease(date(2026, 7, 9), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "claude-opus-5.5": ModelRelease(date(2026, 9, 22), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "gpt-6-sol": ModelRelease(date(2026, 9, 22), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "gpt-6.1-sol": ModelRelease(date(2026, 9, 29), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "gemini-4-argon": ModelRelease(date(2026, 10, 13), FLAGSHIP_TIER, OPENROUTER_LISTING),
+    "claude-fable-5.2": ModelRelease(date(2026, 11, 9), FLAGSHIP_TIER, OPENROUTER_LISTING),
+}
+
+PYTHON_TIMEOUT_S = 120.0
+PYTHON_OUTPUT_LIMIT = 8000

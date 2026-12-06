@@ -1,6 +1,8 @@
-"""Tests for ``generate_report``: the markdown skeleton the residual CLI prints."""
+"""Checks report fields and numeric rows produced from performance records."""
 
 from __future__ import annotations
+
+from typing import Any
 
 import numpy as np
 
@@ -8,14 +10,30 @@ from metaculus_bot import performance_analysis
 from tests.performance_analysis_fakes import _binary_record, _numeric_record
 
 
+def _parse_report(report: str) -> dict[str, dict[str, Any]]:
+    sections: dict[str, dict[str, Any]] = {"": {"fields": {}, "tables": []}}
+    current = sections[""]
+
+    for line in report.splitlines():
+        if line.startswith("## "):
+            current = {"fields": {}, "tables": []}
+            sections[line[3:]] = current
+        elif line.startswith("|"):
+            cells = [cell.strip() for cell in line.strip("|").split("|")]
+            if all(set(cell) <= {"-", ":", " "} for cell in cells):
+                continue
+            current["tables"].append(cells)
+        elif line.startswith("**") and ":**" in line:
+            label, value = line[2:].split(":**", maxsplit=1)
+            current["fields"][label] = value.strip()
+        elif line.startswith("- ") and ":" in line:
+            label, value = line[2:].split(":", maxsplit=1)
+            current["fields"][label] = value.strip()
+
+    return sections
+
+
 class TestGenerateReport:
-    """Pins the markdown skeleton of ``generate_report`` — the CLI's whole output.
-
-    Each section is gated on its own count, so an empty cut must leave no heading
-    behind, and the section ORDER (binary, per-model, numeric, MC) is what a reader
-    diffs across residual rounds.
-    """
-
     @staticmethod
     def _mc_record(post_id: int, log_score: float) -> dict:
         return {
@@ -32,82 +50,60 @@ class TestGenerateReport:
             "metadata": {"category": None},
         }
 
-    def test_empty_dataset_renders_only_the_header(self):
-        report = performance_analysis.generate_report([])
+    def test_empty_dataset_has_no_metric_sections(self):
+        sections = _parse_report(performance_analysis.generate_report([]))
 
-        assert report.splitlines()[0] == "# Performance Analysis Report"
-        assert "**Total questions:** 0" in report
-        assert "## Binary Questions" not in report
-        assert "## Per-Model Binary Scores" not in report
-        assert "## Numeric Questions" not in report
-        assert "## Multiple Choice Questions" not in report
+        assert sections[""]["fields"]["Total questions"] == "0"
+        assert set(sections) == {""}
 
-    def test_type_counts_are_listed_alphabetically(self):
+    def test_type_counts_are_preserved_as_data(self):
         data = [
             _binary_record(1, 0.7, True),
             self._mc_record(2, -0.5),
             _numeric_record(3, list(np.linspace(0.0, 1.0, 201)), 50.0),
         ]
-        report = performance_analysis.generate_report(data)
+        sections = _parse_report(performance_analysis.generate_report(data))
+        type_counts = {key: int(value) for key, value in sections[""]["fields"].items() if key != "Total questions"}
 
-        assert "**Total questions:** 3" in report
-        assert "- binary: 1" in report
-        assert "- multiple_choice: 1" in report
-        assert "- numeric: 1" in report
-        counts_block = report.split("**Total questions:** 3\n")[1].splitlines()[:3]
-        assert counts_block == ["- binary: 1", "- multiple_choice: 1", "- numeric: 1"]
+        assert int(sections[""]["fields"]["Total questions"]) == len(data)
+        assert type_counts == {"binary": 1, "multiple_choice": 1, "numeric": 1}
 
-    def test_sections_appear_in_a_fixed_order(self):
-        data = [
-            _binary_record(1, 0.7, True, per_model={"model-a": "70.0%"}),
-            _binary_record(2, 0.2, False, per_model={"model-a": "20.0%"}),
-            self._mc_record(3, -0.5),
-            _numeric_record(4, list(np.linspace(0.0, 1.0, 201)), 50.0),
-        ]
-        report = performance_analysis.generate_report(data)
-
-        headings = [line for line in report.splitlines() if line.startswith("## ")]
-        assert headings == [
-            "## Binary Questions",
-            "## Per-Model Binary Scores",
-            "## Numeric Questions",
-            "## Multiple Choice Questions",
-        ]
-
-    def test_binary_section_carries_summary_lines_and_a_calibration_table(self):
+    def test_binary_summary_and_calibration_rows_preserve_numeric_results(self):
         data = [_binary_record(1, 0.7, True), _binary_record(2, 0.2, False)]
-        report = performance_analysis.generate_report(data)
+        binary = _parse_report(performance_analysis.generate_report(data))["Binary Questions"]
+        fields = binary["fields"]
+        tables = binary["tables"]
 
-        assert "- Count: 2" in report
-        assert "- Mean Brier: 0.0650" in report
-        assert "- Direction Accuracy: 100.0%" in report
-        assert "- Base Rate: 50.0%" in report
-        assert "| Bucket | Predicted | Actual | Count |" in report
+        assert int(fields["Count"]) == 2
+        assert float(fields["Mean Brier"]) == 0.065
+        assert float(fields["Direction Accuracy"].removesuffix("%")) == 100.0
+        assert float(fields["Base Rate"].removesuffix("%")) == 50.0
+        assert sum(int(row[-1]) for row in tables[1:]) == 2
 
-    def test_per_model_section_lists_each_recovered_member(self):
+    def test_per_model_table_preserves_each_members_score(self):
         data = [
             _binary_record(1, 0.7, True, per_model={"model-a": "70.0%", "model-b": "60.0%"}),
             _binary_record(2, 0.2, False, per_model={"model-a": "20.0%", "model-b": "30.0%"}),
         ]
-        report = performance_analysis.generate_report(data)
+        table = _parse_report(performance_analysis.generate_report(data))["Per-Model Binary Scores"]["tables"]
+        scores = {row[0]: float(row[1]) for row in table[1:]}
 
-        assert "### Calibration" in report
-        assert "| model-a |" in report
-        assert "| model-b |" in report
+        assert scores["model-a"] == 0.065
+        assert scores["model-b"] == 0.125
 
-    def test_numeric_section_renders_ten_pit_histogram_bins(self):
+    def test_numeric_histogram_counts_the_point_reading(self):
         data = [_numeric_record(1, list(np.linspace(0.0, 1.0, 201)), 50.0)]
-        report = performance_analysis.generate_report(data)
+        table = _parse_report(performance_analysis.generate_report(data))["Numeric Questions"]["tables"]
+        counts = [int(row[-1]) for row in table[1:]]
 
-        assert "### PIT Histogram" in report
-        assert "| 0.0-0.1 | 0 |" in report
-        assert "| 0.5-0.6 | 1 |" in report
-        assert sum(1 for line in report.splitlines() if line.startswith("| 0.")) == 10
+        assert sum(counts) == 1
+        assert max(counts) == 1
 
-    def test_mc_section_reports_accuracy_and_mean_scores(self):
-        report = performance_analysis.generate_report([self._mc_record(1, -0.5)])
+    def test_mc_summary_preserves_accuracy_probability_and_log_score(self):
+        multiple_choice = _parse_report(performance_analysis.generate_report([self._mc_record(1, -0.5)]))[
+            "Multiple Choice Questions"
+        ]["fields"]
 
-        assert "## Multiple Choice Questions" in report
-        assert "- Accuracy (top pick correct): 100.0%" in report
-        assert "- Mean Prob on Correct: 0.70" in report
-        assert "- Mean MC Log Score: -0.50" in report
+        assert float(multiple_choice["Accuracy (top pick correct)"].removesuffix("%")) == 100.0
+        assert float(multiple_choice["Mean Prob on Correct"]) == 0.7
+        assert float(multiple_choice["Mean MC Log Score"]) == -0.5

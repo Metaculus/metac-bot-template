@@ -162,12 +162,8 @@ def _skip_stacking_for_budget(
     if remaining >= floor:
         return False
 
-    # F15: the base-combine re-entry uses MEAN under STACKING and MEDIAN under
-    # CONDITIONAL_STACKING (see ``base_combine_strategy`` in
-    # aggregation_pipeline.py). The marker must match the actual aggregation
-    # method so residual analysis cuts bucket the two paths correctly.
     budget_skip_outcome = (
-        "fallback_median" if pipeline.strategy == AggregationStrategy.CONDITIONAL_STACKING else "fallback_mean"
+        "fallback_base_mean" if pipeline.strategy == AggregationStrategy.CONDITIONAL_STACKING else "fallback_mean"
     )
     logger.warning(
         # The floor ACTUALLY applied, not the static constant: on a close-limited

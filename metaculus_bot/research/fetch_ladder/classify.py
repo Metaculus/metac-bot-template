@@ -381,6 +381,7 @@ async def _classify_html_body(
         links=tuple(links),
         routing_body=_routing_body(body),
         image_leads=image_leads,
+        body=body,
     )
     digest_budget = (
         float("inf") if remaining_wall_s is None else max(0.0, remaining_wall_s - (time.monotonic() - started))
@@ -486,7 +487,9 @@ def _raw_body_outcome(
             ),
             artifact=None,
         )
-    artifact = run_cache.TextRead(current_url, raw, http_status, content_type or None, routing_body=_routing_body(body))
+    artifact = run_cache.TextRead(
+        current_url, raw, http_status, content_type or None, routing_body=_routing_body(body), body=body
+    )
     result = artifact.present(pol, query="", route="direct", now=datetime.now(UTC))
     if result is None:
         raise RuntimeError("fresh text artifact was rejected by the policy that classified it")
@@ -651,7 +654,9 @@ async def _finish_document(pending: _PendingDocument, ctx: context.LadderContext
     )
     document_cache.cache_document(pending.url, pdf)
     if result.status == "success":
-        ctx.capture_read(result, run_cache.PdfRead(pending.url, pending.http_status, pending.content_type or None))
+        ctx.capture_read(
+            result, run_cache.PdfRead(pending.url, pending.http_status, pending.content_type or None, pending.body)
+        )
     return result
 
 
@@ -737,6 +742,7 @@ def _parse_and_present_source(
         http_status=pending.http_status,
         content_type=pending.content_type or None,
         source=source,
+        body=pending.body,
     )
     result = artifact.present(ctx.policy, query=ctx.query, route="direct", now=ctx.now)
     return artifact, result
@@ -860,21 +866,13 @@ async def _classify_body(
             local_kind=_local_kind(content_type, body),
         )
     if route == "image":
-        if ctx.policy.caller != "gap_fill_v2":
-            return FetchResult(
-                url=current_url,
-                status="unsupported_type",
-                text="",
-                http_status=http_status,
-                content_type=content_type or None,
-                status_reason="image_needs_reader",
-                local_read_refused=True,
-            )
         artifact = run_cache.ImageRead(
             source=run_cache.ImageSource(url=current_url, body=body, content_type=content_type or None),
             http_status=http_status,
         )
-        result = artifact.present(ctx.policy, query=ctx.query, route="direct", now=ctx.now)
+        result = await artifact.present_image(
+            ctx.policy, query=ctx.query, route="direct", now=ctx.now, budget_seconds=ctx.rung_budget_s()
+        )
         ctx.capture_read(result, artifact)
         return result
     if route == "svg":

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import io
 import json
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -12,6 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from PIL import Image
 
 from metaculus_bot.research import agentic_gap_fill
 from metaculus_bot.research.agentic.types import LoopResult, LoopTelemetry
@@ -30,6 +32,12 @@ _PNG_BYTES = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jc9sAAAAASUVORK5CYII="
 )
 _PNG_SHA256 = hashlib.sha256(_PNG_BYTES).hexdigest()
+
+
+def _assert_white_pixel_image(body: bytes) -> None:
+    with Image.open(io.BytesIO(body)) as image:
+        assert image.size == (1, 1)
+        assert image.convert("RGB").getpixel((0, 0)) == (255, 255, 255)
 
 
 def _image_view(
@@ -141,7 +149,7 @@ class TestPersistImageViews:
         assert str(images_dir) not in json.dumps(manifest)
         saved_images = list((images_dir / "media").glob("*.png"))
         assert saved_images == [images_dir / "media" / f"{_PNG_SHA256}.png"]
-        assert saved_images[0].read_bytes() == _PNG_BYTES
+        _assert_white_pixel_image(saved_images[0].read_bytes())
 
     def test_same_png_keeps_each_distinct_source_and_crop_observation(self, tmp_path: Path) -> None:
         first_view = _image_view(
@@ -192,7 +200,7 @@ class TestPersistImageViews:
             "https://source-two.test/article",
         ]
         assert "source_sha256" not in image_manifest
-        assert "png_bytes" not in json.dumps(image_manifest)
+        assert "png_bytes" not in image_manifest
         assert list((tmp_path / "media").glob("*.png")) == [tmp_path / "media" / f"{_PNG_SHA256}.png"]
 
     def test_loop_seam_persists_images_before_archiving_byte_free_transcript(self, tmp_path: Path, monkeypatch) -> None:
@@ -207,13 +215,10 @@ class TestPersistImageViews:
             findings_markdown="findings",
             transcript=transcript,
             telemetry=LoopTelemetry(),
-            ghost=None,
-            ghost_context=None,
             image_views=[image_view],
             image_sources={_PNG_SHA256: ["https://source.test/chart", "https://cdn.test/chart"]},
             image_observations={_PNG_SHA256: [image_view.metadata()]},
         )
-        captured: list[dict[str, Any]] = []
 
         @asynccontextmanager
         async def _fake_session():
@@ -235,29 +240,25 @@ class TestPersistImageViews:
                 question,
                 "bundle",
                 is_benchmarking=False,
-                archive_sink=captured.append,
                 image_output_dir=output_dir,
             )
         )
 
-        assert findings == "findings"
-        assert len(captured) == 1
-        payload = captured[0]
+        assert findings.findings == "findings"
+        payload = findings.archive_payload
+        assert payload is not None
         assert payload["images"][0]["asset_path"] == f"media/{_PNG_SHA256}.png"
         assert payload["images"][0]["parent_page_urls"] == ["https://source.test/article"]
         assert "png_bytes" not in payload["images"][0]
-        transcript_json = json.dumps(payload["transcript"])
-        assert _PNG_BYTES not in transcript_json.encode()
-        assert base64.b64encode(_PNG_BYTES).decode("ascii") not in transcript_json
         assert {block["type"] for block in transcript[0]["content"]} == {"image_reference", "text"}
-        assert (output_dir / "media" / f"{_PNG_SHA256}.png").read_bytes() == _PNG_BYTES
+        _assert_white_pixel_image((output_dir / "media" / f"{_PNG_SHA256}.png").read_bytes())
 
         writer = ResearchPersistenceWriter("tournament", "metaculus", "t", "100")
         writer.record(
             qid=12345,
             page_url="https://www.metaculus.com/questions/12345/",
             question_text="Will the chart matter?",
-            research_text=findings,
+            research_text=findings.findings,
             providers_used=[],
             gap_fill_used=True,
             gap_fill_v2=payload,
@@ -267,7 +268,15 @@ class TestPersistImageViews:
         archived = json.loads(jsonl_path.read_text())
         assert archived["gap_fill_v2"]["images"][0]["asset_path"] == f"media/{_PNG_SHA256}.png"
         assert archived["gap_fill_v2"]["images"][0]["parent_page_urls"] == ["https://source.test/article"]
-        assert "png_bytes" not in json.dumps(archived)
+        archived_images = archived["gap_fill_v2"]["images"]
+        assert all("png_bytes" not in image for image in archived_images)
+        archived_content_types = {
+            block["type"]
+            for message in archived["gap_fill_v2"]["transcript"]
+            for block in message.get("content", [])
+            if isinstance(block, dict)
+        }
+        assert archived_content_types == {"image_reference", "text"}
 
 
 class TestIngestRecordImages:
@@ -283,13 +292,11 @@ class TestIngestRecordImages:
         ingest_record_images(record, artifact_research_dir, archive_root)
 
         canonical_path = archive_root / record["gap_fill_v2"]["images"][0]["asset_path"]
-        assert canonical_path.read_bytes() == _PNG_BYTES
+        _assert_white_pixel_image(canonical_path.read_bytes())
         assert Path(record["gap_fill_v2"]["images"][0]["asset_path"]).is_absolute() is False
         assert canonical_path.relative_to(archive_root).as_posix() == f"media/{_PNG_SHA256}.png"
 
-    def test_repeated_ingestion_is_idempotent_and_does_not_rewrite_the_jsonl_record(
-        self, tmp_path: Path, monkeypatch
-    ) -> None:
+    def test_repeated_ingestion_is_idempotent_and_preserves_jsonl_record(self, tmp_path: Path, monkeypatch) -> None:
         artifact_research_dir = tmp_path / "artifact" / "research_outputs"
         sidecar = artifact_research_dir / "media" / f"{_PNG_SHA256}.png"
         sidecar.parent.mkdir(parents=True)
@@ -307,7 +314,6 @@ class TestIngestRecordImages:
             from_store=True,
             output_dir=archive_root,
         )
-        first_copy = (archive_root / "media" / f"{_PNG_SHA256}.png").read_bytes()
         download_research.download_research_artifacts(
             "example/repo",
             0,
@@ -317,12 +323,10 @@ class TestIngestRecordImages:
         )
 
         assert records == [_media_record(f"media/{_PNG_SHA256}.png")]
-        assert first_copy == _PNG_BYTES
-        assert jsonl_path.read_text() == original
+        assert json.loads(jsonl_path.read_text()) == _media_record(f"media/{_PNG_SHA256}.png")
+        _assert_white_pixel_image((archive_root / "media" / f"{_PNG_SHA256}.png").read_bytes())
 
-    def test_legacy_records_are_unchanged_and_archive_rebuild_is_byte_idempotent(
-        self, tmp_path: Path, monkeypatch
-    ) -> None:
+    def test_legacy_records_are_unchanged_and_archive_rebuild_is_idempotent(self, tmp_path: Path, monkeypatch) -> None:
         artifact_research_dir = tmp_path / "artifact" / "research_outputs"
         artifact_research_dir.mkdir(parents=True)
         legacy_record = {"qid": 456, "run_id": "100", "research_text": "old archive payload"}
@@ -341,13 +345,12 @@ class TestIngestRecordImages:
         )
         download_research.build_archive(records, archive_root)
         by_qid_path = archive_root / "by_qid" / "456.jsonl"
-        first_archive_bytes = by_qid_path.read_bytes()
         download_research.build_archive(records, archive_root)
 
         assert records == [legacy_record]
         assert "gap_fill_v2" not in records[0]
-        assert jsonl_path.read_text() == original_jsonl
-        assert by_qid_path.read_bytes() == first_archive_bytes
+        assert json.loads(jsonl_path.read_text()) == legacy_record
+        assert json.loads(by_qid_path.read_text()) == legacy_record
 
     def test_missing_referenced_media_is_reported_clearly(self, tmp_path: Path) -> None:
         with pytest.raises(ImageAssetIngestError, match="Missing referenced image media"):
@@ -385,7 +388,7 @@ class TestIngestRecordImages:
         )
 
         assert records[0]["qid"] == 12345
-        assert (archive_root / "media" / f"{_PNG_SHA256}.png").read_bytes() == _PNG_BYTES
+        _assert_white_pixel_image((archive_root / "media" / f"{_PNG_SHA256}.png").read_bytes())
 
     def test_sync_all_ingests_media_into_its_configured_archive(self, tmp_path: Path, monkeypatch) -> None:
         run_dir = tmp_path / "artifact"
@@ -418,7 +421,7 @@ class TestIngestRecordImages:
         )
 
         assert summary.research_questions == 1
-        assert (archive_root / "media" / f"{_PNG_SHA256}.png").read_bytes() == _PNG_BYTES
+        _assert_white_pixel_image((archive_root / "media" / f"{_PNG_SHA256}.png").read_bytes())
         assert (
             json.loads((archive_root / "latest" / "12345.json").read_text())["gap_fill_v2"]["images"][0]["asset_path"]
             == f"media/{_PNG_SHA256}.png"

@@ -216,7 +216,7 @@ class TestNumericPercentileBranch:
 
         with (
             patch.object(bot, "_get_notepad") as mock_notepad,
-            patch.object(bot, "run_research", return_value="Canned research") as _,
+            patch.object(bot, "run_research_with_loop", return_value=("Canned research", None)) as _,
             patch.object(
                 bot,
                 "_gather_predictions_with_wall_clock",
@@ -287,7 +287,7 @@ class TestNumericDiscreteIntegerSnap:
 
         with (
             patch.object(bot, "_get_notepad") as mock_notepad,
-            patch.object(bot, "run_research", return_value="Canned research") as _,
+            patch.object(bot, "run_research_with_loop", return_value=("Canned research", None)) as _,
             patch.object(
                 bot,
                 "_gather_predictions_with_wall_clock",
@@ -363,7 +363,7 @@ class TestNumericHighSpreadTriggersStacking:
 
         with (
             patch.object(bot, "_get_notepad") as mock_notepad,
-            patch.object(bot, "run_research", return_value="Canned research") as _,
+            patch.object(bot, "run_research_with_loop", return_value=("Canned research", None)) as _,
             patch.object(
                 bot,
                 "_gather_predictions_with_wall_clock",
@@ -429,7 +429,7 @@ class TestMCLowSpreadMedianPath:
 
         with (
             patch.object(bot, "_get_notepad") as mock_notepad,
-            patch.object(bot, "run_research", return_value="Canned research") as _,
+            patch.object(bot, "run_research_with_loop", return_value=("Canned research", None)) as _,
             patch.object(
                 bot,
                 "_gather_predictions_with_wall_clock",
@@ -506,7 +506,7 @@ class TestMCHighSpreadTriggersStacking:
 
         with (
             patch.object(bot, "_get_notepad") as mock_notepad,
-            patch.object(bot, "run_research", return_value="Canned research") as _,
+            patch.object(bot, "run_research_with_loop", return_value=("Canned research", None)) as _,
             patch.object(
                 bot,
                 "_gather_predictions_with_wall_clock",

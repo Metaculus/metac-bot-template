@@ -33,7 +33,7 @@ GitHub runner) cannot silently lengthen or shorten a live budget.
 
 **Gated on publishing, not on benchmarking-ness.** ``build_question_time_budget``
 takes ``close_aware`` and the caller passes ``publish_reports_to_metaculus`` — the
-same gate ``close_margin`` uses. Backtests and ablations forecast *resolved*
+same gate ``close_margin`` uses. Backtests forecast *resolved*
 questions whose close time is in the past; deriving a budget from that would hand
 every one a negative budget and skip the whole run. A non-publishing run keeps
 exactly the old static budget.

@@ -48,6 +48,8 @@ def _tool_metadata_lines(tool_name: str, outcome: ToolOutcome, max_chars: int) -
     lines = [f"tool: {tool_name}", f"status: {outcome.status}"]
     if outcome.method:
         lines.append(f"method: {outcome.method}")
+    if outcome.local_file is not None:
+        lines.append(f"local file: {outcome.local_file}")
     if outcome.links:
         links = [f"- {link}" for link in outcome.links]
         candidate = [*lines, "links:"]
@@ -90,6 +92,7 @@ def _format_tool_content(tool_name: str, outcome: ToolOutcome, max_chars: int) -
 
 def _with_budget_line(content: str, budget_line: str, max_chars: int) -> str:
     """Put the bounded budget status in the header, leaving continuation markers last."""
+    content, _ = _truncate_content(content, max_chars)
     budget_capacity = max(0, max_chars - len(content))
     bounded_budget_line = budget_line[: min(GAP_FILL_V2_TOOL_BUDGET_LINE_RESERVE_CHARS, budget_capacity)]
     header, separator, body = content.partition("\n\n")
@@ -141,7 +144,7 @@ _SOURCE_CONTINUATION_RE = re.compile(
 def _budget_rejected_content(tool_name: str, config: LoopConfig) -> str:
     outcome = ToolOutcome(
         content_markdown=(
-            f"Tool call rejected: the {config.max_tool_calls}-call research budget is exhausted. "
+            "Tool call rejected: the research budget is exhausted or you must conclude now. "
             "No further external tool calls will run — call conclude to finish, "
             "or record_findings to bank what you already have."
         ),
@@ -170,7 +173,9 @@ class _AdmittedCalls:
     plan_rejected_call_ids: set[str]
 
 
-def _admit_tool_calls(tool_calls: list[_ToolCall], state: _LoopState, config: LoopConfig) -> _AdmittedCalls:
+def _admit_tool_calls(
+    tool_calls: list[_ToolCall], state: _LoopState, config: LoopConfig, *, must_conclude: bool = False
+) -> _AdmittedCalls:
     """Apply the plan gate, the call budget, and duplicate detection to one batch.
 
     Mutates ``state`` exactly as the inline version did — the accepted calls'
@@ -199,13 +204,12 @@ def _admit_tool_calls(tool_calls: list[_ToolCall], state: _LoopState, config: Lo
     # telemetry.tool_calls stays consistent with _must_conclude's gate.
     for tool_call in tool_calls:
         is_internal = tool_call.name in _INTERNAL_TOOL_NAMES
+        if not is_internal and (must_conclude or state.telemetry.tool_calls >= config.max_tool_calls):
+            admitted.rejected_call_ids.add(tool_call.id)
+            continue
         if not is_internal and plan_gate_active:
             admitted.plan_rejected_call_ids.add(tool_call.id)
             continue
-        if not is_internal and state.telemetry.tool_calls >= config.max_tool_calls:
-            admitted.rejected_call_ids.add(tool_call.id)
-            continue
-
         state.telemetry.tool_calls += 1
         state.telemetry.per_tool_counts[tool_call.name] = state.telemetry.per_tool_counts.get(tool_call.name, 0) + 1
         call_key = _normalized_call_key(tool_call)

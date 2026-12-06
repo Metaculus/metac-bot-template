@@ -1,9 +1,10 @@
 ---
 id: TASK-23
 title: Revisit pointwise MEAN pooling when the roster grows to four or more members
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-24 18:24'
+updated_date: '2026-12-03 07:27'
 labels:
   - recorded-not-built
   - aggregation
@@ -20,3 +21,9 @@ ordinal: 23000
 
 Migrated from FUTURE.md (deleted 2026-11-24), section "Open, recorded and not built". Related decisions: decision-19, decision-18.
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Closed 2026-12-03: the roster reached four members (2026-11-25) and the operator chose the pointwise mean for numeric and discrete. See the decision "Pointwise mean of CDFs for numeric and discrete" and scratch/aggregation_replay_2026-12-03/.
+<!-- SECTION:NOTES:END -->

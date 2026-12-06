@@ -11,6 +11,7 @@ from metaculus_bot.aggregation_strategies import AggregationStrategy
 from metaculus_bot.comment.markers import (
     STACKED_MARKER_FALSE,
     STACKED_MARKER_TRUE,
+    STACKER_OUTCOME_FALLBACK_BASE_MEAN,
     STACKER_OUTCOME_FALLBACK_LLM,
     STACKER_OUTCOME_FALLBACK_MEAN,
     STACKER_OUTCOME_FALLBACK_MEDIAN,
@@ -74,6 +75,8 @@ def _stacker_outcome_markers(stacker_outcome: str) -> tuple[str, str]:
             return STACKER_OUTCOME_FALLBACK_LLM, STACKED_MARKER_TRUE
         case "fallback_median":
             return STACKER_OUTCOME_FALLBACK_MEDIAN, STACKED_MARKER_FALSE
+        case "fallback_base_mean":
+            return STACKER_OUTCOME_FALLBACK_BASE_MEAN, STACKED_MARKER_FALSE
         case "fallback_mean":
             return STACKER_OUTCOME_FALLBACK_MEAN, STACKED_MARKER_FALSE
         case "skipped":

@@ -61,6 +61,16 @@ stale archive silently drops recent questions and receipts. Non-negotiable first
   the builder. Invoke the maintained API directly; there is no integrated multi-source round
   CLI or round-owned driver script.
 
+- Model ability fitting is an optional, default-off lane. After assembling the round, explicitly
+  call `fit_round_ability(dataset, index_dir=Path("backtests/trace_index"))` from
+  `metaculus_bot.performance_analysis.round_ability` to run it. Build the trace index from this
+  round and the current telemetry archive first; rebuild after re-resolutions. No fit occurs
+  during round construction or output writing, and omitting `index_dir` performs no work.
+  The fit uses rankable Metaculus members on this round's question IDs and writes standard
+  ability tables, diagnostics and coverage to `<round_dir>/model_ability/`. Inspect missing
+  member coverage and shared fit exclusions alongside diagnostics. See `docs/performance_analysis.md`
+  "Optional ability fit for a round" for the input contract and fitting arguments.
+
 - Reuse verified-complete baselines from prior rounds (each round's README records which pulls
   are safe to reuse and why).
 - Era-tag every record on `bot_comment_created_at` (submission time) against the era map.
@@ -89,7 +99,7 @@ stale archive silently drops recent questions and receipts. Non-negotiable first
 The standing set, each reconciling explicitly with the prior round's same-named dim doc
 (agree / disagree / refine + why):
 
-- numeric width + PIT (width_monitor eras, cov80/cov50/cov@10, PIT std, band-miss lo/hi)
+- numeric width + PIT (width_monitor eras, cov80/cov50/cov@10, PIT std, band-miss lo/hi), plus the per-member 5th-to-95th-percentile interval-coverage table by era
 - binary + MC calibration (Beta-Binomial CIs per bucket, slope/intercept by era)
 - per-model (through `per_model_cohort`; **ex-floor means + declared-band miss rates** —
   the −219.97 log-score floor censoring once flipped a worst-member conclusion)

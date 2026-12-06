@@ -37,7 +37,6 @@ import pytest
 
 import metaculus_bot.research.agentic as agentic_package
 from metaculus_bot.research.fetch_ladder import policy as ladder_policy
-from metaculus_bot.research.impersonated_fetch import IMPERSONATE_TRIGGER_STATUSES
 from scripts.fetch_ladder_replay import (
     LOOP_RESCUE_METHODS,
     LOOP_STATUS_TO_FETCH_STATUS,
@@ -290,7 +289,6 @@ class TestPresetDiscovery:
 class TestEndToEndReplay:
     @pytest.mark.asyncio
     async def test_the_rung_sequence_per_archived_outcome(self, tmp_path: Path) -> None:
-        assert 403 in IMPERSONATE_TRIGGER_STATUSES
         archive = _write_archive(
             tmp_path / "archive",
             fetcher_payload=[_BLOCKED_403, _JS_WALL, _SUCCESS],

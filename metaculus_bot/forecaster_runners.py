@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 from forecasting_tools import (
     BinaryQuestion,
@@ -261,19 +262,42 @@ async def run_binary_forecast(
     )
     _log_llm_output(forecaster_llm.model, question.id_of_question, reasoning)
 
+    result = await binary_prediction_from_reply(question, reasoning, parser_llm, model_name=forecaster_llm.model)
+    logger.info(f"Forecasted URL {question.page_url} with prediction: {result.prediction}")
+    return ReasonedPrediction(prediction_value=result.prediction, reasoning=reasoning)
+
+
+@dataclass(frozen=True)
+class ReplyPrediction[T]:
+    prediction: T
+    rung: str
+    block_present: bool
+
+
+@dataclass(frozen=True)
+class NumericReplyPrediction:
+    prediction: NumericDistribution
+    rung: str
+    block_present: bool
+    stated_percentiles: list[Percentile]
+
+
+async def binary_prediction_from_reply(
+    question: BinaryQuestion, reasoning: str, parser_llm: GeneralLlm, *, model_name: str
+) -> ReplyPrediction[float]:
     outcome = await extract_binary(
         reasoning,
         parser_llm,
         prompt_notes=BINARY_PARSE_NOTES,
         question_id=question.id_of_question,
-        model_name=forecaster_llm.model,
+        model_name=model_name,
     )
 
     decimal_pred = max(BINARY_PROB_MIN, min(BINARY_PROB_MAX, outcome.value))
     logger.info(
         format_member_forecast_marker(
             question_id=question.id_of_question,
-            model=forecaster_llm.model,
+            model=model_name,
             role=MEMBER_FORECAST_ROLE_MEMBER,
             qtype="binary",
             raw=outcome.value,
@@ -281,8 +305,7 @@ async def run_binary_forecast(
         )
     )
 
-    logger.info(f"Forecasted URL {question.page_url} with prediction: {decimal_pred}")
-    return ReasonedPrediction(prediction_value=decimal_pred, reasoning=reasoning)
+    return ReplyPrediction(decimal_pred, outcome.rung, outcome.block_present)
 
 
 async def run_mc_forecast(
@@ -301,13 +324,21 @@ async def run_mc_forecast(
     )
     _log_llm_output(forecaster_llm.model, question.id_of_question, reasoning)
 
+    result = await mc_prediction_from_reply(question, reasoning, parser_llm, model_name=forecaster_llm.model)
+    logger.info(f"Forecasted URL {question.page_url} with prediction: {result.prediction}")
+    return ReasonedPrediction(prediction_value=result.prediction, reasoning=reasoning)
+
+
+async def mc_prediction_from_reply(
+    question: MultipleChoiceQuestion, reasoning: str, parser_llm: GeneralLlm, *, model_name: str
+) -> ReplyPrediction[PredictedOptionList]:
     outcome = await extract_mc(
         reasoning,
         list(question.options),
         parser_llm,
         prompt_notes=build_mc_parse_notes(question.options),
         question_id=question.id_of_question,
-        model_name=forecaster_llm.model,
+        model_name=model_name,
     )
     predicted_option_list = outcome.value.option_list
     try:
@@ -317,7 +348,7 @@ async def run_mc_forecast(
     logger.info(
         format_member_forecast_marker(
             question_id=question.id_of_question,
-            model=forecaster_llm.model,
+            model=model_name,
             role=MEMBER_FORECAST_ROLE_MEMBER,
             qtype="multiple_choice",
             raw=outcome.value.declared_probs,  # the list is clamped on construction; see McForecast
@@ -325,8 +356,7 @@ async def run_mc_forecast(
         )
     )
 
-    logger.info(f"Forecasted URL {question.page_url} with prediction: {predicted_option_list}")
-    return ReasonedPrediction(prediction_value=predicted_option_list, reasoning=reasoning)
+    return ReplyPrediction(predicted_option_list, outcome.rung, outcome.block_present)
 
 
 async def run_numeric_forecast(
@@ -362,24 +392,31 @@ async def run_numeric_forecast(
 
     _log_llm_output(forecaster_llm.model, question.id_of_question, reasoning)
 
-    qid = question.id_of_question
-    discrete_vote = await _resolve_discrete_vote(reasoning, parser_llm, forecaster_llm, qid)
+    discrete_vote = await resolve_discrete_vote(
+        reasoning, parser_llm, model_name=forecaster_llm.model, qid=question.id_of_question
+    )
+    result = await numeric_prediction_from_reply(question, reasoning, parser_llm, model_name=forecaster_llm.model)
+    return ReasonedPrediction(prediction_value=result.prediction, reasoning=reasoning), discrete_vote
 
+
+async def numeric_prediction_from_reply(
+    question: NumericQuestion, reasoning: str, parser_llm: GeneralLlm, *, model_name: str
+) -> NumericReplyPrediction:
     parse_notes = build_parse_notes(question)
 
     outcome = await extract_numeric(
         reasoning,
         parser_llm,
         prompt_notes=parse_notes,
-        question_id=qid,
-        model_name=forecaster_llm.model,
+        question_id=question.id_of_question,
+        model_name=model_name,
         open_lower_bound=question.open_lower_bound,
         open_upper_bound=question.open_upper_bound,
     )
     prediction = build_guarded_numeric_distribution(
-        outcome.value, question, model_name=forecaster_llm.model, tail_probabilities=outcome.tail_probabilities
+        outcome.value, question, model_name=model_name, tail_probabilities=outcome.tail_probabilities
     )
-    return ReasonedPrediction(prediction_value=prediction, reasoning=reasoning), discrete_vote
+    return NumericReplyPrediction(prediction, outcome.rung, outcome.block_present, outcome.value)
 
 
 async def run_date_forecast(
@@ -490,8 +527,8 @@ async def _run_pmf_forecast(
     return ReasonedPrediction(prediction_value=prediction, reasoning=reasoning)
 
 
-async def _resolve_discrete_vote(
-    reasoning: str, parser_llm: GeneralLlm, forecaster_llm: GeneralLlm, qid: int | None
+async def resolve_discrete_vote(
+    reasoning: str, parser_llm: GeneralLlm, *, model_name: str, qid: int | None
 ) -> bool | None:
     """This forecaster's DISCRETE-vs-CONTINUOUS vote, or None when it could not be read.
 
@@ -517,7 +554,7 @@ async def _resolve_discrete_vote(
             )
             discrete_vote = outcome_result.is_discrete_integer
         except (ValidationError, ValueError) as e:
-            logger.warning("Failed to parse OUTCOME_TYPE for Q %s | model=%s: %s", qid, forecaster_llm.model, e)
+            logger.warning("Failed to parse OUTCOME_TYPE for Q %s | model=%s: %s", qid, model_name, e)
 
     if qid is not None:
         if discrete_vote is True:
@@ -529,7 +566,7 @@ async def _resolve_discrete_vote(
         logger.info(
             "Discrete vote for Q %s | model=%s | vote=%s",
             qid,
-            forecaster_llm.model,
+            model_name,
             vote_label,
         )
 

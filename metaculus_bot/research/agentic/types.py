@@ -1,7 +1,6 @@
 """The agentic loop's data types: tool contracts, findings, the plan, and the loop's config, telemetry and result.
 
-Field rationale lives in docs/agentic_gap_fill.md ("The findings gates", "The bounds", "Telemetry",
-"The ghost forecast"); each field here carries at most one line of why.
+Field rationale lives in docs/agentic_gap_fill.md.
 """
 
 from __future__ import annotations
@@ -63,6 +62,7 @@ class ToolOutcome(BaseModel):
     image_views: list[ImageView] = Field(default_factory=list)
     evidence_passages: list[EvidencePassage] = Field(default_factory=list)
     evidence_pagination: EvidencePagination | None = None
+    local_file: str | None = None
 
     model_config = {"arbitrary_types_allowed": True}
 
@@ -90,7 +90,7 @@ class Finding(BaseModel):
     derivation: str | None = None
     # Code-stamped from the cited observations for new findings, never driver-claimed.
     verification_tier: Literal["fetched", "snippet"] | None = None
-    evidence_kind: Literal["text", "image"] = "text"
+    evidence_kind: Literal["text", "image", "run_python"] = "text"
     image_id: str | None = None
     visual_observation: str | None = None
     finding_id: str | None = None
@@ -100,7 +100,7 @@ class Finding(BaseModel):
 
     @model_validator(mode="after")
     def validate_evidence(self) -> Finding:
-        if self.evidence_kind == "text" and not self.quote and not self.evidence_refs:
+        if self.evidence_kind != "image" and not self.quote and not self.evidence_refs:
             raise ValueError("text evidence requires quote")
         if self.evidence_kind == "image":
             if not self.image_id:
@@ -108,12 +108,6 @@ class Finding(BaseModel):
             if not self.visual_observation or not self.visual_observation.strip():
                 raise ValueError("image evidence requires visual_observation")
         return self
-
-
-class GhostForecast(BaseModel):
-    qtype: str
-    raw_text: str
-    parsed_summary: str = ""
 
 
 class PlannedGap(BaseModel):
@@ -136,8 +130,7 @@ class ResearchPlan(BaseModel):
     """The driver's turn-one research plan, emitted via set_research_plan (W1).
 
     The private dry run stays in the driver's reasoning; its outputs surface
-    here. ``dry_run_forecast`` is the qtype-shaped structured-block payload (same
-    schema family as the ghost) used only for the GHOST_PRE telemetry delta;
+    here. ``dry_run_forecast`` is the structured-block payload used for GHOST_PRE telemetry;
     ``sensitive_assumptions`` are the 3-5 assumptions that would most move the
     forecast if wrong; ``gaps`` is the ranked work-list (capped at
     ``GAP_FILL_V2_MAX_GAPS``). W2 reads ``gaps`` for conclude-time accounting.
@@ -174,11 +167,12 @@ class LoopConfig:
 
     model: str
     reasoning_effort: str = "medium"
+    route: Literal["openrouter", "anthropic"] = "openrouter"
     max_tool_calls: int = GAP_FILL_V2_MAX_TOOL_CALLS
     wall_deadline_s: float = GAP_FILL_V2_WALL_DEADLINE
     conclude_threshold_s: float = GAP_FILL_V2_CONCLUDE_THRESHOLD
     max_result_chars: int = 8000
-    max_steps: int = 20
+    max_steps: int = 55
     # Ranked gaps set_research_plan keeps (W1); the driver ranks them, so the dropped tail is the least valuable.
     max_gaps: int = 4
     # Plan-gate rejections before the loop soft-continues unplanned, so a driver that never plans cannot wedge it (W1).
@@ -190,16 +184,30 @@ class LoopConfig:
 
 
 @dataclass(slots=True)
+class CallUsage:
+    step: int
+    prompt_tokens: int
+    cache_read_tokens: int
+    cache_write_tokens: int
+    completion_tokens: int
+    tool_calls: int
+
+
+@dataclass(slots=True)
 class LoopTelemetry:
     """The GAP_FILL_V2 completion marker's fields; what each one counts: docs/agentic_gap_fill.md "Telemetry"."""
 
     model: str = ""
     steps: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    per_call_usage: list[CallUsage] = field(default_factory=list)
     tool_calls: int = 0
     per_tool_counts: dict[str, int] = field(default_factory=dict)
     rendered_fetches: int = 0
     dup_tool_calls: int = 0
     deadline_hit: bool = False
+    refusal: bool = False
     concluded_early: bool = False
     wall_s: float = 0.0
     findings_count: int = 0
@@ -215,26 +223,28 @@ class LoopTelemetry:
 
 
 @dataclass(slots=True)
-class GhostContext:
-    """What a second ghost needs to branch off the loop's cached prefix without seeing the first ghost.
-
-    ``messages`` is the transcript up to, not including, the plain ghost's prompt; ``tools_json``
-    is the tool list the last research turn offered; ``llm_call`` is the transport the loop used.
-    """
-
+class ContinuationContext:
     messages: list[dict[str, Any]]
     tools_json: list[dict[str, Any]]
     llm_call: LlmCall
+    driver_model: str
+
+
+@dataclass(slots=True)
+class ResearchLoopResult:
+    driver_model: str
+    exit_cause: str
+    findings: str
+    peer_transcript: str
+    continuation_context: ContinuationContext | None
 
 
 @dataclass(slots=True)
 class LoopResult:
     findings_markdown: str
-    ghost: GhostForecast | None
     telemetry: LoopTelemetry
     transcript: list[dict[str, Any]]
-    # Present only when the plain ghost ran, so every v1 ghost has its pair.
-    ghost_context: GhostContext | None = None
+    continuation_context: ContinuationContext | None = None
     # Unique pixel payloads plus all source/final URL aliases needed by the asset manifest.
     image_views: list[ImageView] = field(default_factory=list)
     image_sources: dict[str, list[str]] = field(default_factory=dict)

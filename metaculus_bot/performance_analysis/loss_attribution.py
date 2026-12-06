@@ -1025,7 +1025,10 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--cached", required=True, help="Path to the cached performance dataset JSON")
     parser.add_argument("--exclude-qids", default="", help="Comma-separated question IDs or exclusion cohort names")
     parser.add_argument("--era-field", default="triple_subera", help="Dataset field used to group configuration eras")
-    parser.add_argument("--telemetry-archive", help="Local telemetry archive directory for ghost comparisons")
+    parser.add_argument(
+        "--telemetry-archive",
+        help="Local telemetry archive for concluding ghosts from before the agent-forecaster merge",
+    )
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="Resolution-day bootstrap random seed")
     parser.add_argument("--draws", type=int, default=DEFAULT_DRAWS, help="Number of cluster bootstrap draws")
     parser.add_argument("--out", required=True, help="Output directory for Markdown and JSON reports")

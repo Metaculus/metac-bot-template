@@ -5,8 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Awaitable, Callable
+from typing import NotRequired, TypedDict
 
-from metaculus_bot.constants import GAP_FILL_IMAGE_MAX_VIEWS
+from metaculus_bot.constants import GAP_FILL_IMAGE_MAX_PER_CALL, GAP_FILL_IMAGE_MAX_VIEWS
 from metaculus_bot.research.agentic.fetch_outcomes import PlainFetchResult
 from metaculus_bot.research.agentic.types import ToolOutcome
 from metaculus_bot.research.fetch_ladder import run_cache
@@ -15,6 +16,30 @@ from metaculus_bot.research.image_assets import ImageReadError, ImageView, norma
 from metaculus_bot.research.image_leads import ImageLead
 
 ImageAcquire = Callable[[str], Awaitable[PlainFetchResult]]
+
+
+class ImageRequest(TypedDict):
+    url: str
+    crop: NotRequired[list[int] | None]
+
+
+async def view_images(images: list[ImageRequest], *, state: ImageViewState, acquire: ImageAcquire) -> ToolOutcome:
+    """Return each requested view and its individual result in one tool outcome."""
+    if not 1 <= len(images) <= GAP_FILL_IMAGE_MAX_PER_CALL:
+        return ToolOutcome(content_markdown=f"Provide 1 to {GAP_FILL_IMAGE_MAX_PER_CALL} images.", status="error")
+    outcomes = await asyncio.gather(
+        *(view_image(image["url"], image.get("crop"), state=state, acquire=acquire) for image in images)
+    )
+    return ToolOutcome(
+        content_markdown="\n\n".join(
+            f"{image['url']} (status={outcome.status}):\n{outcome.content_markdown}"
+            for image, outcome in zip(images, outcomes, strict=True)
+        ),
+        links=list(dict.fromkeys(link for outcome in outcomes for link in outcome.links)),
+        method="image_local",
+        status="ok" if any(outcome.status == "ok" for outcome in outcomes) else "error",
+        image_views=[view for outcome in outcomes for view in outcome.image_views],
+    )
 
 
 class ImageViewState:

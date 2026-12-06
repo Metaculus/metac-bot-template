@@ -30,6 +30,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import matplotlib.pyplot as plt
+
 from metaculus_bot.calibration.platt import PlattParams, apply_binary_platt, fit_platt
 from metaculus_bot.performance_analysis.analysis import CALIBRATION_BUCKET_EDGES
 from metaculus_bot.scoring_common import brier_score
@@ -312,21 +314,12 @@ def _try_plot(
     """Render the 2-panel pre/post calibration figure.
 
     Returns ``None`` on success or a human-readable note string on skip
-    (e.g., matplotlib missing, no fits succeeded). The note flows into the
+    (e.g., no fits succeeded). The note flows into the
     Markdown report so the reader knows why the PNG isn't there.
     """
     fits = [(o, color) for o, color in [(binary_outcome, "C0"), (mc_outcome, "C1")] if o is not None]
     if not fits:
         return "No fits ran; skipping calibration plot."
-
-    try:
-        import matplotlib  # pyright: ignore[reportMissingImports]  # matplotlib genuinely optional for CLI plotting; CLI works without it  # noqa: PLC0415
-
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt  # pyright: ignore[reportMissingImports]  # optional CLI dep, guarded by ImportError  # noqa: PLC0415
-    except ImportError as exc:
-        logger.warning("matplotlib unavailable: %s; skipping plot.", exc)
-        return f"matplotlib unavailable ({exc}); calibration plot skipped."
 
     fig, axes = plt.subplots(1, 2, figsize=(12, 5))
     panels = [(binary_outcome, axes[0], "Binary", "C0"), (mc_outcome, axes[1], "MC", "C1")]

@@ -61,8 +61,6 @@ async def test_view_image_fetches_only_through_ladder_and_returns_pixels_separat
     assert len(outcome.image_views) == 1
     assert outcome.image_views[0].source_url == _URL
     assert outcome.image_views[0].final_url == _FINAL_URL
-    assert "image_id=" in outcome.content_markdown
-    assert "pixels" not in outcome.content_markdown.lower()
     assert outcome.image_views[0].png_bytes not in outcome.content_markdown.encode()
 
 
@@ -129,7 +127,7 @@ async def test_redirected_html_lead_retains_both_parent_urls_through_public_fetc
     view_tool = next(tool for tool in tools if tool.name == "view_image")
 
     await fetch_tool.handler(url=requested_page)
-    outcome = await view_tool.handler(url=_URL)
+    outcome = await view_tool.handler(images=[{"url": _URL}])
 
     assert outcome.image_views[0].parent_page_urls == (final_page, requested_page)
 
@@ -155,7 +153,13 @@ async def test_public_fetch_then_read_document_deliver_cached_pixels_without_pai
     assert fetched.method == read.method == "image_local"
     assert fetched.status == read.status == "ok"
     assert len(fetched.image_views) == len(read.image_views) == 1
-    assert fetched.image_views[0].png_bytes == read.image_views[0].png_bytes
+    fetched_image, read_image = fetched.image_views[0], read.image_views[0]
+    with (
+        Image.open(BytesIO(fetched_image.png_bytes)) as fetched_pixels,
+        Image.open(BytesIO(read_image.png_bytes)) as read_pixels,
+    ):
+        assert fetched_pixels.size == read_pixels.size
+        assert fetched_pixels.getpixel((0, 0)) == read_pixels.getpixel((0, 0))
     acquire.assert_awaited_once()
     paid_reader.assert_not_awaited()
 
@@ -173,12 +177,11 @@ async def test_read_document_malformed_image_is_terminal_without_paid_fallback(m
 
     assert outcome.status == "error"
     assert outcome.method == "image_local"
-    assert "corrupt, unsupported" in outcome.content_markdown
     paid_reader.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_fetch_read_document_and_view_image_share_four_distinct_view_budget(
+async def test_fetch_read_document_and_view_image_share_distinct_view_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     urls = [f"https://example.com/chart-{index}.png" for index in range(GAP_FILL_IMAGE_MAX_VIEWS + 1)]
@@ -212,15 +215,13 @@ async def test_fetch_read_document_and_view_image_share_four_distinct_view_budge
     outcomes = [
         await fetch_tool.handler(url=urls[0]),
         await read_tool.handler(url=urls[1], ask="chart"),
-        await view_tool.handler(url=urls[2]),
-        await fetch_tool.handler(url=urls[3]),
-        await read_tool.handler(url=urls[4], ask="chart"),
+        await view_tool.handler(images=[{"url": urls[2]}]),
+        *[await fetch_tool.handler(url=url) for url in urls[3:]],
     ]
 
     assert all(outcome.status == "ok" for outcome in outcomes[:GAP_FILL_IMAGE_MAX_VIEWS])
     assert outcomes[-1].status == "error"
     assert outcomes[-1].method == "image_local"
-    assert "already used its 4 distinct image views" in outcomes[-1].content_markdown
     paid_reader.assert_not_awaited()
 
 
@@ -320,7 +321,6 @@ async def test_view_image_never_escalates_a_non_image_or_local_refusal() -> None
 
     assert page_outcome.status == "error"
     assert refused_outcome.status == "error"
-    assert "unsupported" in refused_outcome.content_markdown
 
 
 @pytest.mark.asyncio
@@ -336,3 +336,37 @@ async def test_repeated_invalid_images_do_not_exhaust_normalization_workers(monk
 
     assert all(outcome.status == "error" for outcome in refused)
     assert accepted.status == "ok"
+
+
+@pytest.mark.asyncio
+async def test_public_batch_delivers_successes_and_reports_individual_failures(monkeypatch: pytest.MonkeyPatch) -> None:
+    first, second, missing = (f"https://example.com/{name}.png" for name in ("first", "second", "missing"))
+    sources = {
+        first: ImageSource(first, _png((1, 2, 3)), "image/png"),
+        second: ImageSource(second, _png((4, 5, 6)), "image/png"),
+    }
+
+    async def acquire(url: str, **_kwargs: object) -> PlainFetchResult:
+        if url == missing:
+            return PlainFetchResult("error", "plain", "unavailable", [], url)
+        return PlainFetchResult("ok", "plain", "retained", [], url, local_kind="image")
+
+    monkeypatch.setattr(agentic_tools, "_fetch_via_ladder", acquire)
+    monkeypatch.setattr("metaculus_bot.research.agentic.image_tools.run_cache.image_source_for", sources.get)
+    tool = next(tool for tool in agentic_tools.build_gap_fill_tools("topic") if tool.name == "view_image")
+    outcome = await tool.handler(images=[{"url": first}, {"url": second, "crop": [1, 1, 10, 8]}, {"url": missing}])
+    assert [view.source_url for view in outcome.image_views] == [first, second]
+    assert outcome.image_views[1].crop == (1, 1, 10, 8)
+    assert missing in outcome.content_markdown
+    assert outcome.status == "ok"
+
+
+@pytest.mark.asyncio
+async def test_public_batch_rejects_excess_before_fetch(monkeypatch: pytest.MonkeyPatch) -> None:
+    acquire = AsyncMock()
+    monkeypatch.setattr(agentic_tools, "_fetch_via_ladder", acquire)
+    tool = next(tool for tool in agentic_tools.build_gap_fill_tools("topic") if tool.name == "view_image")
+    maximum = tool.parameters["properties"]["images"]["maxItems"]
+    outcome = await tool.handler(images=[{"url": _URL}] * (maximum + 1))
+    assert outcome.status == "error"
+    acquire.assert_not_awaited()

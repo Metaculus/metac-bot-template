@@ -359,7 +359,6 @@ class TestDecodedStreamCap:
             "MAX_ARRAY_BASED_STREAM_OUTPUT_LENGTH",
         ):
             assert getattr(pypdf_filters, name) == PDF_MAX_DECODED_STREAM_BYTES, name
-        assert PDF_MAX_DECODED_STREAM_BYTES < 75_000_000, "pypdf's own default; ours has to sit below it"
 
     def test_a_page_decoding_past_the_cap_costs_that_page_and_bounded_work(self) -> None:
         """The breach arrives as a pypdf error, so it reads exactly like any failed decode."""

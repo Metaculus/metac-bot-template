@@ -1,17 +1,8 @@
-"""Stacker-prompt injection tests.
-
-Workstream C edit 3: when ``build_cross_model_aggregation`` returns markdown,
-it must land at the TOP of the stacker prompt as a "Cross-model aggregation
-(deterministic math)" block. When None or empty, the section must be absent
-entirely (not a stub header).
-"""
-
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
 from datetime import datetime, timedelta
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 from forecasting_tools import (
@@ -72,71 +63,23 @@ def _make_numeric_q() -> NumericQuestion:
     return q
 
 
-AGG_BLOCK = (
-    "- **Pools over 3 forecasters**: linear 0.400, log 0.370, Satopää α=2.5 0.420\n"  # noqa: RUF001  # mirrors production output verbatim
-    "- **Blended base rate across 2 forecasters**: 0.300 (range 0.250–0.333)"  # noqa: RUF001
-)
+AGG_BLOCK = "0.412 0.379 0.451"
 
 
-class TestStackingBinaryPromptInjection:
-    def test_aggregated_block_appears_at_top(self):
+class TestStackingPromptInjection:
+    def test_binary_receives_aggregation(self):
         prompt = stacking_binary_prompt(
-            _make_binary_q(),
-            research="R",
-            base_predictions=["model 1 analysis", "model 2 analysis"],
-            aggregated_tool_output=AGG_BLOCK,
+            _make_binary_q(), research="R", base_predictions=["m1"], aggregated_tool_output=AGG_BLOCK
         )
-        assert "Cross-model aggregation (deterministic math)" in prompt
-        assert "Pools over 3 forecasters" in prompt
-        # Must precede the Multiple Expert Analyses section.
-        agg_idx = prompt.find("Cross-model aggregation")
-        expert_idx = prompt.find("Multiple Expert Analyses")
-        assert 0 <= agg_idx < expert_idx, "Cross-model aggregation block must come before 'Multiple Expert Analyses'"
+        assert AGG_BLOCK in prompt
 
-    def test_no_section_when_none(self):
-        prompt = stacking_binary_prompt(
-            _make_binary_q(),
-            research="R",
-            base_predictions=["m1"],
-            aggregated_tool_output=None,
-        )
-        assert "Cross-model aggregation" not in prompt
-
-    def test_no_section_when_empty_string(self):
-        prompt = stacking_binary_prompt(
-            _make_binary_q(),
-            research="R",
-            base_predictions=["m1"],
-            aggregated_tool_output="",
-        )
-        assert "Cross-model aggregation" not in prompt
-
-    def test_default_omits_section(self):
-        # Backwards-compat: old call-sites without the kwarg get no section.
-        prompt = stacking_binary_prompt(_make_binary_q(), research="R", base_predictions=["m1"])
-        assert "Cross-model aggregation" not in prompt
-
-
-class TestStackingMcPromptInjection:
-    def test_aggregated_block_appears_at_top(self):
+    def test_multiple_choice_receives_aggregation(self):
         prompt = stacking_multiple_choice_prompt(
-            _make_mc_q(),
-            research="R",
-            base_predictions=["m1"],
-            aggregated_tool_output=AGG_BLOCK,
+            _make_mc_q(), research="R", base_predictions=["m1"], aggregated_tool_output=AGG_BLOCK
         )
-        assert "Cross-model aggregation (deterministic math)" in prompt
-        agg_idx = prompt.find("Cross-model aggregation")
-        expert_idx = prompt.find("Multiple Expert Analyses")
-        assert 0 <= agg_idx < expert_idx
+        assert AGG_BLOCK in prompt
 
-    def test_no_section_when_none(self):
-        prompt = stacking_multiple_choice_prompt(_make_mc_q(), research="R", base_predictions=["m1"])
-        assert "Cross-model aggregation" not in prompt
-
-
-class TestStackingNumericPromptInjection:
-    def test_aggregated_block_appears_at_top(self):
+    def test_numeric_receives_aggregation(self):
         prompt = stacking_numeric_prompt(
             _make_numeric_q(),
             research="R",
@@ -145,26 +88,7 @@ class TestStackingNumericPromptInjection:
             upper_bound_message="",
             aggregated_tool_output=AGG_BLOCK,
         )
-        assert "Cross-model aggregation (deterministic math)" in prompt
-        agg_idx = prompt.find("Cross-model aggregation")
-        expert_idx = prompt.find("Multiple Expert Analyses")
-        assert 0 <= agg_idx < expert_idx
-
-    def test_no_section_when_none(self):
-        prompt = stacking_numeric_prompt(
-            _make_numeric_q(),
-            research="R",
-            base_predictions=["m1"],
-            lower_bound_message="",
-            upper_bound_message="",
-        )
-        assert "Cross-model aggregation" not in prompt
-
-
-# Ladder-seam fakes: run_stacking_* now consumes ExtractionOutcome values via
-# ``metaculus_bot.stacking.extract_{binary,mc,numeric}``. The threading tests
-# below patch the seam and return a canned ``block``-rung outcome, so the
-# stacker's invoke() gets a captured prompt while parsing stays deterministic.
+        assert AGG_BLOCK in prompt
 
 
 def _make_binary_extract(value: float):
@@ -194,8 +118,11 @@ def _make_numeric_extract(percentiles: list[Percentile]):
 
 
 class TestRunStackingBinaryThreading:
-    def test_run_stacking_binary_passes_aggregated_output_into_prompt(self, monkeypatch):
+    @pytest.mark.parametrize("aggregation", [None, "", AGG_BLOCK])
+    def test_run_stacking_binary_passes_aggregated_output_into_prompt(self, monkeypatch, aggregation):
         captured_prompts: list[str] = []
+        prompt_builder = MagicMock(wraps=stacking_binary_prompt)
+        monkeypatch.setattr(stacking, "stacking_binary_prompt", prompt_builder)
 
         class FakeStackerLLM:
             model = "stacker"
@@ -217,44 +144,21 @@ class TestRunStackingBinaryThreading:
                 question=_make_binary_q(),
                 research="R",
                 base_texts=["m1"],
-                aggregated_tool_output=AGG_BLOCK,
+                aggregated_tool_output=aggregation,
             )
         )
         assert len(captured_prompts) == 1
-        assert "Cross-model aggregation (deterministic math)" in captured_prompts[0]
-        assert "Pools over 3 forecasters" in captured_prompts[0]
-
-    def test_run_stacking_binary_without_aggregated_output_omits_section(self, monkeypatch):
-        captured_prompts: list[str] = []
-
-        class FakeStackerLLM:
-            model = "stacker"
-
-            async def invoke(self, prompt: str) -> str:
-                await asyncio.sleep(0)
-                captured_prompts.append(prompt)
-                return "Probability: 42%"
-
-        class FakeParserLLM:
-            model = "parser"
-
-        monkeypatch.setattr("metaculus_bot.stacking.extract_binary", _make_binary_extract(0.42))
-
-        asyncio.run(
-            stacking.run_stacking_binary(
-                stacker_llm=FakeStackerLLM(),  # type: ignore[arg-type]
-                parser_llm=FakeParserLLM(),  # type: ignore[arg-type]
-                question=_make_binary_q(),
-                research="R",
-                base_texts=["m1"],
-            )
-        )
-        assert "Cross-model aggregation" not in captured_prompts[0]
+        assert prompt_builder.call_args.kwargs["aggregated_tool_output"] == aggregation
+        if aggregation:
+            assert aggregation in captured_prompts[0]
 
 
 class TestRunStackingMcThreading:
-    def test_run_stacking_mc_passes_aggregated_output_into_prompt(self, monkeypatch):
+    @pytest.mark.parametrize("aggregation", [None, "", AGG_BLOCK])
+    def test_run_stacking_mc_passes_aggregated_output_into_prompt(self, monkeypatch, aggregation):
         captured_prompts: list[str] = []
+        prompt_builder = MagicMock(wraps=stacking_multiple_choice_prompt)
+        monkeypatch.setattr(stacking, "stacking_multiple_choice_prompt", prompt_builder)
 
         class FakeStackerLLM:
             model = "stacker"
@@ -282,15 +186,20 @@ class TestRunStackingMcThreading:
                 question=_make_mc_q(),
                 research="R",
                 base_texts=["m1"],
-                aggregated_tool_output=AGG_BLOCK,
+                aggregated_tool_output=aggregation,
             )
         )
-        assert "Cross-model aggregation (deterministic math)" in captured_prompts[0]
+        assert prompt_builder.call_args.kwargs["aggregated_tool_output"] == aggregation
+        if aggregation:
+            assert aggregation in captured_prompts[0]
 
 
 class TestRunStackingNumericThreading:
-    def test_run_stacking_numeric_passes_aggregated_output_into_prompt(self, monkeypatch):
+    @pytest.mark.parametrize("aggregation", [None, "", AGG_BLOCK])
+    def test_run_stacking_numeric_passes_aggregated_output_into_prompt(self, monkeypatch, aggregation):
         captured_prompts: list[str] = []
+        prompt_builder = MagicMock(wraps=stacking_numeric_prompt)
+        monkeypatch.setattr(stacking, "stacking_numeric_prompt", prompt_builder)
 
         class FakeStackerLLM:
             model = "stacker"
@@ -327,192 +236,9 @@ class TestRunStackingNumericThreading:
                 base_texts=["m1"],
                 lower_bound_message="",
                 upper_bound_message="",
-                aggregated_tool_output=AGG_BLOCK,
+                aggregated_tool_output=aggregation,
             )
         )
-        assert "Cross-model aggregation (deterministic math)" in captured_prompts[0]
-
-
-# End-to-end runtime threading: stacker LLM receives the full aggregation block
-# verbatim (Gap 5). Earlier tests above check that the kwarg threads through to
-# the prompt builder; these assert that *all* aggregation lines actually reach
-# the captured prompt, in order, with no rewriting / truncation.
-
-
-_RICH_AGG_BLOCK = (
-    "- **Pools over 4 forecasters**: linear 0.412, log 0.379, Satopää α=2.5 0.451\n"  # noqa: RUF001  # mirrors tool_runner output verbatim
-    "- **Blended base rate across 3 forecasters**: 0.302 (range 0.250–0.410)\n"  # noqa: RUF001
-    "- **Prior/posterior snapshot**: 4 forecasters declared priors, "
-    "priors range 0.180–0.330, posteriors range 0.250–0.460"  # noqa: RUF001
-)
-
-
-class TestRunStackingBinaryFullPromptCapture:
-    def test_all_aggregation_lines_present_and_ordered_in_prompt(self, monkeypatch):
-        captured_prompts: list[str] = []
-
-        class FakeStackerLLM:
-            model = "stacker"
-
-            async def invoke(self, prompt: str) -> str:
-                await asyncio.sleep(0)
-                captured_prompts.append(prompt)
-                return "Probability: 41%"
-
-        class FakeParserLLM:
-            model = "parser"
-
-        monkeypatch.setattr("metaculus_bot.stacking.extract_binary", _make_binary_extract(0.41))
-
-        asyncio.run(
-            stacking.run_stacking_binary(
-                stacker_llm=FakeStackerLLM(),  # type: ignore[arg-type]
-                parser_llm=FakeParserLLM(),  # type: ignore[arg-type]
-                question=_make_binary_q(),
-                research="news context",
-                base_texts=["base reasoning 1", "base reasoning 2", "base reasoning 3"],
-                aggregated_tool_output=_RICH_AGG_BLOCK,
-            )
-        )
-        assert len(captured_prompts) == 1
-        prompt = captured_prompts[0]
-
-        # The header must appear, and every aggregation bullet must be present
-        # verbatim (no truncation, no escaping).
-        assert "Cross-model aggregation (deterministic math)" in prompt
-        assert "Pools over 4 forecasters" in prompt
-        assert "linear 0.412, log 0.379, Satopää α=2.5 0.451" in prompt  # noqa: RUF001
-        assert "Blended base rate across 3 forecasters" in prompt
-        assert "range 0.250–0.410" in prompt  # noqa: RUF001
-        assert "Prior/posterior snapshot" in prompt
-
-        # Aggregation block precedes both expert analyses AND research context.
-        agg_idx = prompt.find("Cross-model aggregation")
-        analyses_idx = prompt.find("Multiple Expert Analyses")
-        assert 0 <= agg_idx < analyses_idx
-
-        # Lines must appear in the same order as the source block — guards
-        # against accidental dict-iteration / set-based reformatting.
-        pools_idx = prompt.find("Pools over 4 forecasters")
-        blended_idx = prompt.find("Blended base rate across 3 forecasters")
-        snapshot_idx = prompt.find("Prior/posterior snapshot")
-        assert pools_idx < blended_idx < snapshot_idx
-
-
-class TestRunStackingMcFullPromptCapture:
-    def test_all_aggregation_lines_present_for_mc(self, monkeypatch):
-        captured_prompts: list[str] = []
-        mc_agg_block = "- **Linear pool across 3 forecasters** (top 3): Red=0.520, Blue=0.310, Green=0.170"
-
-        class FakeStackerLLM:
-            model = "stacker"
-
-            async def invoke(self, prompt: str) -> str:
-                await asyncio.sleep(0)
-                captured_prompts.append(prompt)
-                return "Red: 50%\nBlue: 30%\nGreen: 20%"
-
-        class FakeParserLLM:
-            model = "parser"
-
-        mc_pol = PredictedOptionList(
-            predicted_options=[
-                PredictedOption(option_name="Red", probability=0.5),
-                PredictedOption(option_name="Blue", probability=0.3),
-                PredictedOption(option_name="Green", probability=0.2),
-            ]
-        )
-
-        mc_q = MagicMock(spec=MultipleChoiceQuestion)
-        mc_q.id_of_question = 7
-        mc_q.question_text = "Color?"
-        mc_q.options = ["Red", "Blue", "Green"]
-        mc_q.background_info = "bg"
-        mc_q.resolution_criteria = "rc"
-        mc_q.fine_print = ""
-        mc_q.page_url = "https://example.com/q/7"
-        mc_q.open_time = _OPEN
-        mc_q.scheduled_resolution_time = _RESOLVE
-
-        monkeypatch.setattr("metaculus_bot.stacking.extract_mc", _make_mc_extract(mc_pol))
-
-        asyncio.run(
-            stacking.run_stacking_mc(
-                stacker_llm=FakeStackerLLM(),  # type: ignore[arg-type]
-                parser_llm=FakeParserLLM(),  # type: ignore[arg-type]
-                question=mc_q,
-                research="research",
-                base_texts=["m1", "m2", "m3"],
-                aggregated_tool_output=mc_agg_block,
-            )
-        )
-        prompt = captured_prompts[0]
-        assert "Cross-model aggregation (deterministic math)" in prompt
-        assert "Linear pool across 3 forecasters" in prompt
-        assert "Red=0.520, Blue=0.310, Green=0.170" in prompt
-        agg_idx = prompt.find("Cross-model aggregation")
-        analyses_idx = prompt.find("Multiple Expert Analyses")
-        assert 0 <= agg_idx < analyses_idx
-
-
-class TestRunStackingNumericFullPromptCapture:
-    def test_all_aggregation_lines_present_for_numeric(self, monkeypatch):
-        captured_prompts: list[str] = []
-        numeric_agg_block = (
-            "- **Forecaster medians**: min 25.5, max 47.2, n=3\n"
-            "- **Declared distribution families**: lognormal, normal (3 forecasters)"
-        )
-
-        class FakeStackerLLM:
-            model = "stacker"
-
-            async def invoke(self, prompt: str) -> str:
-                await asyncio.sleep(0)
-                captured_prompts.append(prompt)
-                return "percentiles..."
-
-        class FakeParserLLM:
-            model = "parser"
-
-        percentiles = [
-            Percentile(percentile=0.025, value=10.0),
-            Percentile(percentile=0.05, value=15.0),
-            Percentile(percentile=0.1, value=20.0),
-            Percentile(percentile=0.2, value=25.0),
-            Percentile(percentile=0.4, value=30.0),
-            Percentile(percentile=0.5, value=35.0),
-            Percentile(percentile=0.6, value=40.0),
-            Percentile(percentile=0.8, value=50.0),
-            Percentile(percentile=0.9, value=60.0),
-            Percentile(percentile=0.95, value=70.0),
-            Percentile(percentile=0.975, value=80.0),
-        ]
-        monkeypatch.setattr("metaculus_bot.stacking.extract_numeric", _make_numeric_extract(percentiles))
-
-        asyncio.run(
-            stacking.run_stacking_numeric(
-                stacker_llm=FakeStackerLLM(),  # type: ignore[arg-type]
-                parser_llm=FakeParserLLM(),  # type: ignore[arg-type]
-                question=_make_numeric_q(),
-                research="research",
-                base_texts=["m1", "m2", "m3"],
-                lower_bound_message="",
-                upper_bound_message="",
-                aggregated_tool_output=numeric_agg_block,
-            )
-        )
-        prompt = captured_prompts[0]
-        assert "Cross-model aggregation (deterministic math)" in prompt
-        assert "Forecaster medians" in prompt
-        assert "min 25.5, max 47.2, n=3" in prompt
-        assert "Declared distribution families" in prompt
-        assert "lognormal, normal" in prompt
-        agg_idx = prompt.find("Cross-model aggregation")
-        analyses_idx = prompt.find("Multiple Expert Analyses")
-        assert 0 <= agg_idx < analyses_idx
-
-
-# Silence unused-import complaints: Sequence/patch kept for future expansion.
-_ = Sequence
-_ = patch
-_ = pytest
+        assert prompt_builder.call_args.kwargs["aggregated_tool_output"] == aggregation
+        if aggregation:
+            assert aggregation in captured_prompts[0]

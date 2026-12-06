@@ -15,3 +15,7 @@ Probabilistic tooling for base forecasters (built, prod-DISABLED, settled dead p
 ## Consequences
 
 Status `rejected`. Do not re-propose without new evidence; the original text above states any revival condition.
+
+## Supersession
+
+Superseded for research computation by decision-45, accepted 2026-12-04: `run_python` computes evidence-backed quantities from fetched data and does not add probabilistic elicitation to base forecasters.

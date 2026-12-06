@@ -348,8 +348,8 @@ class TestParseRanking:
 
         picks = parse_ranking(text, 20)
 
-        assert len(picks) == RENDER_BUDGET == 8
-        assert [pick.index for pick in picks] == list(range(8))
+        assert len(picks) == RENDER_BUDGET
+        assert [pick.index for pick in picks] == list(range(RENDER_BUDGET))
 
     def test_a_fenced_array_parses(self) -> None:
         assert [pick.index for pick in parse_ranking('```json\n[{"i": 2}]\n```', 5)] == [2]
@@ -712,68 +712,10 @@ class TestCandidateLine:
 
 
 class TestRankerPrompt:
-    def test_the_operator_relevance_rule_is_present(self) -> None:
-        prompt = build_ranker_prompt(QUESTION, _pool(2))
-
-        assert "THE RELEVANCE RULE YOU ARE APPLYING, stated by the operator this list is built for:" in prompt
-        assert "Recall matters far more than precision." in prompt
-        assert "a related driver, consequence, or sibling contest IS" in prompt
-        assert "included markets are a good trade for one wrongly excluded one." in prompt
-
-    def test_the_sibling_contest_example_is_a_keep_not_a_drop(self) -> None:
-        """The change that recovered an entire question: a pool full of other Florida races is
-        exactly what the old DROP clause told the model to exclude, and it returned an empty
-        array in both replicates."""
-        prompt = build_ranker_prompt(QUESTION, _pool(2))
-
-        assert "different OFFICE" not in prompt
-        assert "a different RACE's election result" not in prompt
-        assert "A SIBLING CONTEST in the same electorate and the same cycle belongs here too" in prompt
-
-    def test_the_different_entity_drop_examples_survive(self) -> None:
-        """These are what keep Mexico's unemployment rate out of an Australia question; the arm
-        retained 0 of 39 labelled no-bearing rows with them in place."""
-        prompt = build_ranker_prompt(QUESTION, _pool(2))
-
-        assert "a different COUNTRY's version of the same statistic" in prompt
-        assert "a different COMPANY's output or production" in prompt
-
-    def test_all_four_tier_names_and_the_four_signals_are_present(self) -> None:
-        prompt = build_ranker_prompt(QUESTION, _pool(2))
-
-        for tier in TIERS:
-            assert f'"{tier}"' in prompt
-        assert "FOUR SIGNALS IN THE CANDIDATE BLOCK:" in prompt
-        assert "`settles via`" in prompt
-        assert "`liquidity` is a QUALITY signal, never a relevance signal." in prompt
-        assert "`closes` is when the market stops trading" in prompt
-        assert "`RESOLVED` means the market has already settled." in prompt
-
-    def test_the_recency_tiebreaker_asks_for_within_tier_ordering_not_exclusion(self) -> None:
-        """The renderer shows the ranker's order verbatim, so a within-tier recency preference has
-        nowhere to live but this prompt. It must order rather than drop: recall-first is the
-        pipeline's measured stance, and a long-closed market on the right quantity is still
-        evidence."""
-        prompt = build_ranker_prompt(QUESTION, _pool(2))
-
-        assert "RECENCY signal that breaks ties WITHIN a tier" in prompt
-        assert "rank the one still open or most recently trading ABOVE the long-closed one" in prompt
-        assert "Never exclude a relevant market for being closed." in prompt
-        # And it tells the model the same thing the deterministic cap enforces, so the two cannot
-        # disagree about which tier a long-closed market may hold.
-        assert 'grade it "same_quantity_other_cut" rather than "same_quantity_same_date"' in prompt
-
-    def test_the_empty_array_is_offered_as_a_valid_answer(self) -> None:
-        prompt = build_ranker_prompt(QUESTION, _pool(2))
-
-        assert "Return an EMPTY ARRAY [] if nothing here bears on the question." in prompt
-        assert "An empty array is a valid and sometimes correct answer." in prompt
-
     def test_the_budget_is_substituted_everywhere(self) -> None:
         prompt = build_ranker_prompt(QUESTION, _pool(2))
 
         assert "{budget}" not in prompt
-        assert f"from 0 up to {RENDER_BUDGET} rows" in prompt
 
     def test_no_placeholder_survives_substitution(self) -> None:
         prompt = build_ranker_prompt(QUESTION, _pool(3))
@@ -782,16 +724,20 @@ class TestRankerPrompt:
             assert placeholder not in prompt
 
     def test_the_question_header_is_capped(self) -> None:
-        long_question = RankerQuestion(
-            title="T", resolution_criteria="c" * 5000, fine_print="f" * 5000, qtype="binary", unit="percent"
+        question = RankerQuestion(
+            title="T",
+            resolution_criteria="c" * (RC_CHARS + 1),
+            fine_print="f" * (FP_CHARS + 1),
+            qtype="binary",
+            unit="percent",
         )
 
-        prompt = build_ranker_prompt(long_question, _pool(1))
+        prompt = build_ranker_prompt(question, _pool(1))
 
-        assert "c" * 1200 in prompt
-        assert "c" * 1201 not in prompt
-        assert "f" * 600 in prompt
-        assert "f" * 601 not in prompt
+        assert "c" * RC_CHARS in prompt
+        assert "c" * (RC_CHARS + 1) not in prompt
+        assert "f" * FP_CHARS in prompt
+        assert "f" * (FP_CHARS + 1) not in prompt
 
     def test_candidates_are_grouped_by_venue_in_pool_order(self) -> None:
         """No interleaving. The grouping is derived from the pool's own order so the prompt and

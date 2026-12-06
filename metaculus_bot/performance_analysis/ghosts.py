@@ -1,6 +1,6 @@
 """Ghost-forecast markers as data: parsing, per-question selection, the post-id join and the numeric CDF build.
 
-Gap-fill v2 logs an unpublished "ghost" forecast per question. Both ``scripts/score_ghosts.py`` (the paired
+Older gap-fill runs logged an unpublished "ghost" forecast per question. Both ``scripts/score_ghosts.py`` (the paired
 log-score read) and the loss-attribution report price ghosts against the published forecast, so the marker
 reading lives here, inside the package that import-linter lets both of them import. A ghost's ``qid`` is the
 record's POST id, never its question id. Scoring stays with each caller.
@@ -225,7 +225,7 @@ def ghost_cdf_on_published_grid(percentiles: dict[float, float], record: dict) -
 
 
 def load_concluding_ghosts(telemetry_dir: Path) -> dict[int, dict]:
-    """Load concluding JSON and legacy ghosts from a telemetry archive."""
+    """Load concluding ghosts, retired at the agent-forecaster merge, from a telemetry archive."""
     json_ghosts = load_marker_records(telemetry_dir, "ghost_forecast_json")
     legacy_ghosts = load_marker_records(telemetry_dir, "ghost_forecast")
     return select_ghost_per_qid(json_ghosts, legacy_ghosts)

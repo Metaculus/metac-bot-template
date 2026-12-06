@@ -1,7 +1,7 @@
 """Offline numeric-CDF aggregation primitives: Vincentization, tail-floor, log-pool.
 
-Production numeric aggregation (``metaculus_bot/ablation/run_pdf.py``,
-``metaculus_bot/numeric/utils.py``) averages each forecaster's CDF *vertically* — i.e.
+Production numeric aggregation (``metaculus_bot/numeric/utils.py``) averages each
+forecaster's CDF *vertically* — i.e.
 it averages F(x) at every shared grid value. On a disagreeing (bimodal) ensemble that
 smears two sharp distributions into one wide low-information CDF, which over-disperses the
 tails and bleeds natural-log score. These functions are the rigorous alternatives a later

@@ -58,7 +58,7 @@ from metaculus_bot.mantic import ManticClient
 from metaculus_bot.numeric.config import grid_step_constraints
 from tests.mantic_e2e_harness import (
     ALL_POST_IDS,
-    BINARY_MEDIAN,
+    BINARY_MEAN,
     BINARY_PRIOR_FORECAST_VALUES,
     BITCOIN_MEDIAN_RANGE,
     BITCOIN_MEMBER_NORMALS_BELOW_THE_RANGE,
@@ -259,10 +259,10 @@ class TestPublishedPayloads:
             assert len(recorded.body) == 1, "the platform takes a one-element list per forecast POST"
             assert recorded.body[0]["source"] == "api"
 
-    def test_binary_payload_is_the_median_probability(self, mantic_run: ManticRun) -> None:
+    def test_binary_payload_is_the_mean_probability(self, mantic_run: ManticRun) -> None:
         payload = mantic_run.forecast_payload(BINARY_POST_ID)
         probability = payload["probability_yes"]
-        assert probability == pytest.approx(BINARY_MEDIAN)
+        assert probability == pytest.approx(BINARY_MEAN)
         assert BINARY_PROB_MIN <= probability <= BINARY_PROB_MAX
         # The platform's own floor and ceiling on a submitted probability.
         assert 0.001 <= probability <= 0.999
@@ -386,7 +386,7 @@ class TestDateTelemetry:
         for line in lines:
             assert " role=member qtype=date " in line
             # Both bounds closed: no mass outside the range, then the elicitation field closes the line.
-            assert line.endswith(" oor_low=0.000000 oor_high=0.000000 elicitation=pmf")
+            assert line.endswith(" oor_low=0.000000 oor_high=0.000000 elicitation=pmf forecast_method=single_call")
             raw = json.loads(line.split(" raw=", 1)[1].split(" ", 1)[0])
             published = json.loads(line.split(" published=", 1)[1].split(" ", 1)[0])
             assert len(raw) == len(published) == len(DATE_LABELS) + 2
@@ -416,15 +416,15 @@ class TestDateTelemetry:
             "oor_low_raw=0.000000 oor_high_raw=0.000000 tail_floor=0.000000 method=mean"
         ]
 
-    def test_the_percentile_question_keeps_the_median(self, mantic_run: ManticRun) -> None:
-        """450 bins is far above the per-bin threshold, so post 650's percentile members are medianed
-        exactly as before: the pool did not widen to percentile members."""
+    def test_the_percentile_question_is_pooled_by_the_mean(self, mantic_run: ManticRun) -> None:
+        """450 bins is far above the per-bin threshold, so post 650's members are percentile-elicited;
+        production pools every CDF question by the mean of its members' CDFs, on Mantic as on Metaculus."""
         lines = [
             line for line in mantic_run.marker_lines("NUMERIC_AGGREGATE:") if f"question={DISCRETE_POST_ID} " in line
         ]
         assert len(lines) == 1
         assert " qtype=numeric cdf_size=451 " in lines[0]
-        assert lines[0].endswith(" method=median")
+        assert lines[0].endswith(" method=mean")
         member_lines = [
             line for line in mantic_run.marker_lines("MEMBER_FORECAST:") if f"question={DISCRETE_POST_ID} " in line
         ]
@@ -462,7 +462,7 @@ class TestTheOutOfRangeTailFloor:
         ]
         assert lines == [
             f"NUMERIC_AGGREGATE: question={DISCRETE_POST_ID} qtype=numeric cdf_size=451 oor_low=0.050000 "
-            "oor_high=0.050000 oor_low_raw=0.010000 oor_high_raw=0.010000 tail_floor=0.050000 method=median"
+            "oor_high=0.050000 oor_low_raw=0.010000 oor_high_raw=0.010000 tail_floor=0.050000 method=mean"
         ]
 
     def test_the_members_keep_their_own_tails(self, mantic_run: ManticRun) -> None:
@@ -471,7 +471,7 @@ class TestTheOutOfRangeTailFloor:
         ]
         assert len(lines) == FORECASTS_PER_QUESTION
         for line in lines:
-            assert line.endswith(" oor_low=0.010000 oor_high=0.010000")
+            assert line.endswith(" oor_low=0.010000 oor_high=0.010000 forecast_method=single_call")
 
 
 class TestTheTailFloorWhenOneTailIsFat:
@@ -585,7 +585,7 @@ class TestThePerBinPoolOnTheCoarseCountQuestion:
         believed_cells = set()
         for line in lines:
             assert " role=member qtype=numeric " in line
-            assert line.endswith(" elicitation=pmf")
+            assert line.endswith(" elicitation=pmf forecast_method=single_call")
             raw = json.loads(line.split(" raw=", 1)[1].split(" ", 1)[0])
             published = json.loads(line.split(" published=", 1)[1].split(" ", 1)[0])
             assert len(raw) == len(published) == len(COUNT_LABELS) + 2

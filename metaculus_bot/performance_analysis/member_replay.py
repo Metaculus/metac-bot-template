@@ -5,9 +5,8 @@ round's per-model dimension needs on top, neither of which existed in the packag
 
 * a SUBSET aggregate — the median or mean of an arbitrary set of members, recombined the way
   production recombines them and log-scored, which is what a leave-one-out or
-  member-versus-ensemble counterfactual is made of. ``ensemble_analysis.EnsembleSimulator``
-  answers the same question from live ``BenchmarkForBot`` objects; this reads the archived
-  performance records, where the members survive only as declared values.
+  member-versus-ensemble counterfactual is made of. This reads archived performance records,
+  where the members survive only as declared values.
 * CENSORING detection — whether a member's numeric log score is pinned at the grid's own
   constraint floor and so carries no information about how far off the forecast was.
 
@@ -59,7 +58,7 @@ NUMERIC_RECORD_TYPES: tuple[str, ...] = ("numeric", "discrete")
 # Observed censored ratios cluster at 1.10-1.13, not on the bare minimum (docs).
 CENSOR_RATIO_TOL: float = 1.5
 
-AGGREGATION_METHODS: tuple[str, ...] = ("median", "mean")
+AGGREGATION_METHODS: tuple[str, ...] = ("median", "mean", "median_mean_blend")
 
 __all__ = [
     "AGGREGATION_METHODS",
@@ -72,9 +71,12 @@ __all__ = [
     "mc_median_probs",
     "member_cdf",
     "member_scoring_inputs",
+    "outcome_mass",
     "postprocess_replay_cdf",
     "record_cdf_size",
     "replay_solo_score",
+    "replay_subset_cdf",
+    "replay_subset_outcome_probability",
     "replay_subset_score",
     "score_member_cdf",
     "theoretical_floor_score",
@@ -258,12 +260,24 @@ def censoring_ratio(cdf: Sequence[float] | np.ndarray, inputs: MemberScoringInpu
     n_inbound = len(heights) - 1
     bucket = _resolution_bucket(inputs, n_inbound)
     if bucket == 0:
-        mass, floor = float(heights[0]), OPEN_TAIL_MIN_MASS if inputs.open_lower else 0.0
+        floor = OPEN_TAIL_MIN_MASS if inputs.open_lower else 0.0
     elif bucket == n_inbound + 1:
-        mass, floor = float(1.0 - heights[-1]), OPEN_TAIL_MIN_MASS if inputs.open_upper else 0.0
+        floor = OPEN_TAIL_MIN_MASS if inputs.open_upper else 0.0
     else:
-        mass, floor = float(np.diff(heights)[bucket - 1]), grid_step_constraints(len(heights))[0]
-    return None if floor <= 0 else mass / floor
+        floor = grid_step_constraints(len(heights))[0]
+    return None if floor <= 0 else outcome_mass(heights, inputs) / floor
+
+
+def outcome_mass(cdf: Sequence[float] | np.ndarray, inputs: MemberScoringInputs) -> float:
+    """Mass this CDF put on the bin the record resolved in, out-of-range tails included."""
+    heights = np.asarray(cdf, dtype=float)
+    n_inbound = len(heights) - 1
+    bucket = _resolution_bucket(inputs, n_inbound)
+    if bucket == 0:
+        return float(heights[0])
+    if bucket == n_inbound + 1:
+        return float(1.0 - heights[-1])
+    return float(heights[bucket] - heights[bucket - 1])
 
 
 def is_censored(
@@ -293,24 +307,109 @@ def replay_subset_score(
 ) -> float | None:
     """Metaculus log score of the aggregate of ``models`` alone.
 
-    ``method`` is ``"median"`` (what production publishes) or ``"mean"``. ``n_points``
-    overrides the numeric grid. None when the subset is empty or nothing in it could be
-    rebuilt and scored.
+    ``method`` is ``"median"``, ``"mean"`` or, for numeric and discrete records only,
+    ``"median_mean_blend"`` (the average of the pointwise median and mean CDFs). Production
+    publishes the median for binary and multiple choice and the mean for numeric, discrete and
+    date. ``n_points`` overrides the numeric grid. None when the subset is empty or nothing in it
+    could be rebuilt and scored.
     """
-    if method not in AGGREGATION_METHODS:
-        raise ValueError(f"unrecognized aggregation {method=}; expected one of {AGGREGATION_METHODS}")
+    _check_method(record, method)
     if not models:
         return None
     q_type = record["type"]
     if q_type == "binary":
-        values = [float(members[model]) for model in models]
-        aggregate = aggregate_binary_median(values) if method == "median" else aggregate_binary_mean(values)
-        return binary_log_score(aggregate, record["resolution_parsed"])
+        return binary_log_score(_binary_aggregate(members, models, method), record["resolution_parsed"])
     if q_type == "multiple_choice":
         options: list[str] = record["options"]
         probs = _mc_aggregate_probs(record, members, models, method=method)
         return None if probs is None else mc_log_score(probs, options.index(record["resolution_parsed"]))
-    return _replay_numeric(record, members, models, method=method, n_points=n_points)
+    inputs = member_scoring_inputs(record, n_points=n_points)
+    cdf = replay_subset_cdf(record, members, models, method=method, n_points=n_points)
+    if inputs is None or cdf is None:
+        return None
+    try:
+        return score_member_cdf(cdf, inputs)
+    except (ValueError, ZeroDivisionError):
+        return None
+
+
+def replay_subset_outcome_probability(
+    record: dict,
+    members: Mapping[str, Any],
+    models: Sequence[str],
+    *,
+    method: str,
+    n_points: int | None = None,
+) -> float | None:
+    """Probability the aggregate of ``models`` put on the outcome that happened.
+
+    The same aggregate ``replay_subset_score`` scores, in the form ``spot_peer_delta`` prices:
+    the YES or NO probability for binary, the resolved option's probability for multiple choice,
+    and the resolved bin's mass for numeric and discrete.
+    """
+    _check_method(record, method)
+    if not models:
+        return None
+    q_type = record["type"]
+    if q_type == "binary":
+        probability = _binary_aggregate(members, models, method)
+        return probability if record["resolution_parsed"] else 1.0 - probability
+    if q_type == "multiple_choice":
+        probs = _mc_aggregate_probs(record, members, models, method=method)
+        return None if probs is None else probs[record["options"].index(record["resolution_parsed"])]
+    inputs = member_scoring_inputs(record, n_points=n_points)
+    cdf = replay_subset_cdf(record, members, models, method=method, n_points=n_points)
+    return None if inputs is None or cdf is None else outcome_mass(cdf, inputs)
+
+
+def replay_subset_cdf(
+    record: dict,
+    members: Mapping[str, Any],
+    models: Sequence[str],
+    *,
+    method: str,
+    n_points: int | None = None,
+) -> np.ndarray | None:
+    """The legalized pointwise aggregate CDF of ``models`` on a numeric or discrete record.
+
+    Each member is rebuilt with its stated open-bound tails (``member_cdf``); a member that
+    cannot be rebuilt is dropped. None when nothing could be rebuilt or legalized.
+    """
+    _check_method(record, method)
+    inputs = member_scoring_inputs(record, n_points=n_points)
+    if inputs is None:
+        return None
+    cdfs: list[list[float]] = []
+    for model in models:
+        try:
+            cdfs.append(member_cdf(members[model], inputs, reasoning=member_reasoning(record, model)))
+        except (ValueError, RuntimeError):
+            continue
+    if not cdfs:
+        return None
+    stacked = np.vstack(cdfs)
+    if method == "median":
+        aggregate = np.median(stacked, axis=0)
+    elif method == "mean":
+        aggregate = stacked.mean(axis=0)
+    else:
+        aggregate = (np.median(stacked, axis=0) + stacked.mean(axis=0)) / 2
+    try:
+        return postprocess_replay_cdf(aggregate, inputs)
+    except (ValueError, ZeroDivisionError):
+        return None
+
+
+def _check_method(record: dict, method: str) -> None:
+    if method not in AGGREGATION_METHODS:
+        raise ValueError(f"unrecognized aggregation {method=}; expected one of {AGGREGATION_METHODS}")
+    if method == "median_mean_blend" and record["type"] not in NUMERIC_RECORD_TYPES:
+        raise ValueError("median_mean_blend is supported for numeric and discrete records only")
+
+
+def _binary_aggregate(members: Mapping[str, Any], models: Sequence[str], method: str) -> float:
+    values = [float(members[model]) for model in models]
+    return aggregate_binary_median(values) if method == "median" else aggregate_binary_mean(values)
 
 
 def replay_solo_score(
@@ -382,30 +481,3 @@ def _mc_aggregate_probs(
     )
     by_option = {option.option_name: option.probability for option in aggregate.predicted_options}
     return [by_option[option] for option in options]
-
-
-def _replay_numeric(
-    record: dict,
-    members: Mapping[str, Any],
-    models: Sequence[str],
-    *,
-    method: str,
-    n_points: int | None,
-) -> float | None:
-    inputs = member_scoring_inputs(record, n_points=n_points)
-    if inputs is None:
-        return None
-    cdfs: list[list[float]] = []
-    for model in models:
-        try:
-            cdfs.append(member_cdf(members[model], inputs, reasoning=member_reasoning(record, model)))
-        except (ValueError, RuntimeError):
-            continue
-    if not cdfs:
-        return None
-    stacked = np.vstack(cdfs)
-    aggregate = np.median(stacked, axis=0) if method == "median" else stacked.mean(axis=0)
-    try:
-        return score_member_cdf(postprocess_replay_cdf(aggregate, inputs), inputs)
-    except (ValueError, ZeroDivisionError):
-        return None

@@ -10,7 +10,7 @@ The bot's run-log telemetry markers are keyed INCONSISTENTLY across marker types
 
 * ``EXTRACTION_RUNG`` / ``OPEN_BOUND_PILING`` / ``CLOSE_MARGIN`` log
   ``question.id_of_question`` — the QUESTION id (38195 in the example above).
-* ``GAP_FILL_V2`` / ``GHOST_FORECAST`` / ``GHOST_FORECAST_JSON`` log
+* ``GAP_FILL_V2`` / ``GHOST_PRE`` / ``GHOST_PRE_JSON`` log
   ``question.page_url`` — a POST id (38880).
 
 A residual grep that filters on ONE id therefore silently drops the records keyed

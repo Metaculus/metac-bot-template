@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Pre-commit hook for the private artifacts repo; scripts/artifacts_link.sh points its core.hooksPath here.
+exec python3 "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../no_secrets.py"

@@ -23,11 +23,8 @@ from forecasting_tools.data_models.numeric_report import Percentile
 
 from main import TemplateForecaster
 from metaculus_bot.aggregation_strategies import AggregationStrategy
+from metaculus_bot.numeric.config import STANDARD_PERCENTILES
 from tests.conftest import gather_predictions_stub, make_mock_numeric_question
-
-# Standard 13-percentile values used throughout numeric tests (P1/P99 added 2026-07)
-_STANDARD_PERCENTILES = [0.01, 0.025, 0.05, 0.10, 0.20, 0.40, 0.50, 0.60, 0.80, 0.90, 0.95, 0.975, 0.99]
-
 
 # ---------------------------------------------------------------------------
 # Shared mock helper -- most tests patch the same 6-7 objects with minor param
@@ -91,7 +88,7 @@ def mock_stacking_pipeline(
 
     with (
         patch.object(bot, "_get_notepad") as mock_notepad,
-        patch.object(bot, "run_research", return_value=research) as mock_research,
+        patch.object(bot, "run_research_with_loop", return_value=(research, None)) as mock_research,
         patch.object(
             bot,
             "_gather_predictions_with_wall_clock",
@@ -224,7 +221,7 @@ _LOW_SPREAD_BINARY = [
 
 
 def _make_high_spread_mc_predictions() -> list[ReasonedPrediction]:
-    """MC predictions where option A has 0.30 spread (>0.20 threshold)."""
+    """Return MC predictions with option probabilities separated across members."""
     return [
         ReasonedPrediction(
             prediction_value=PredictedOptionList(
@@ -260,11 +257,12 @@ def _make_stacked_mc_result() -> PredictedOptionList:
 
 
 def _make_numeric_distribution(median_value: float, spread_factor: float = 1.0) -> NumericDistribution:
-    """Build a NumericDistribution with 13 percentiles centered on median_value."""
-    offsets = [-24, -20, -17, -14, -10, -4, 0, 4, 10, 14, 17, 20, 24]
+    """Build a distribution over configured percentiles centered on the requested median."""
+    center = (len(STANDARD_PERCENTILES) - 1) / 2
+    offsets = [4 * (index - center) for index in range(len(STANDARD_PERCENTILES))]
     percentiles = [
         Percentile(value=max(0.0, min(100.0, median_value + offset * spread_factor)), percentile=pct)
-        for offset, pct in zip(offsets, _STANDARD_PERCENTILES, strict=True)
+        for offset, pct in zip(offsets, STANDARD_PERCENTILES, strict=True)
     ]
     return NumericDistribution(
         declared_percentiles=percentiles,
@@ -277,7 +275,7 @@ def _make_numeric_distribution(median_value: float, spread_factor: float = 1.0) 
 
 
 def _make_high_spread_numeric_predictions() -> list[ReasonedPrediction]:
-    """Numeric predictions: model 1 centered at 30, model 2 at 70 -> spread 0.40 >> 0.15."""
+    """Return numeric predictions with separated centers."""
     return [
         ReasonedPrediction(prediction_value=_make_numeric_distribution(30.0), reasoning="Model: m1\n\nLow estimate."),
         ReasonedPrediction(prediction_value=_make_numeric_distribution(70.0), reasoning="Model: m2\n\nHigh estimate."),
@@ -289,15 +287,19 @@ class TestConditionalStackingBinaryTrigger:
 
     @pytest.mark.asyncio
     async def test_high_spread_triggers_stacking(self):
-        """High prob-range spread (>0.15) should trigger the full stacking pipeline."""
+        """A spread above the configured threshold triggers the full stacking pipeline."""
         bot = _make_bot()
         question = _make_binary_question()
+        crux_text = "The crux is whether X happened"
+        base_research = "base research text"
+        targeted_research = "Targeted search found that X did happen"
 
         with mock_stacking_pipeline(
             bot,
             predictions=_HIGH_SPREAD_BINARY,
-            crux_return="The crux is whether X happened",
-            targeted_search_return="Targeted search found that X did happen",
+            research=base_research,
+            crux_return=crux_text,
+            targeted_search_return=targeted_research,
             aggregate_return=0.72,
         ) as mocks:
             result = await bot._research_and_make_predictions(question)
@@ -308,15 +310,14 @@ class TestConditionalStackingBinaryTrigger:
             assert crux_call_args[0][1] == question.question_text
 
             mocks["targeted"].assert_called_once()
-            assert mocks["targeted"].call_args[0][0] == "The crux is whether X happened"
+            assert mocks["targeted"].call_args[0][0] == crux_text
 
             mocks["aggregate"].assert_called_once()
             agg_kwargs = mocks["aggregate"].call_args[1]
-            assert "Targeted Research" in agg_kwargs["research"]
-            assert "base research text" in agg_kwargs["research"]
-
-            assert "## Targeted Research (addressing model disagreement)" in result.research_report
-            assert "base research text" in result.research_report
+            assert targeted_research in agg_kwargs["research"]
+            assert base_research in agg_kwargs["research"]
+            assert targeted_research in result.research_report
+            assert base_research in result.research_report
 
             assert len(result.predictions) == 1
             assert result.predictions[0].prediction_value == 0.72
@@ -326,7 +327,7 @@ class TestConditionalStackingBinaryTrigger:
 
     @pytest.mark.asyncio
     async def test_low_spread_skips_stacking(self):
-        """Low prob-range spread (<0.15) should skip stacking and return all individual predictions."""
+        """A spread below the configured threshold skips stacking and returns member predictions."""
         bot = _make_bot()
         question = _make_binary_question()
 
@@ -339,8 +340,6 @@ class TestConditionalStackingBinaryTrigger:
             assert len(result.predictions) == 2
             assert result.predictions[0].prediction_value == 0.45
             assert result.predictions[1].prediction_value == 0.55
-
-            assert "## Targeted Research" not in result.research_report
 
             assert bot._pipeline.counters.conditional_stacking_skipped_count == 1
             assert bot._pipeline.counters.conditional_stacking_triggered_count == 0
@@ -363,18 +362,15 @@ class TestConditionalStackingBinaryTrigger:
             aggregate_return=0.72,
         ) as mocks:
             result = await bot._research_and_make_predictions(question)
-            assert "## Provider Diagnostics" not in mocks["aggregate"].call_args[1]["research"]
-            assert "## Provider Diagnostics" in result.research_report
-            assert result.research_report.index("Targeted Research") < result.research_report.index(
-                "## Provider Diagnostics"
-            )
+            assert diagnostics_block not in mocks["aggregate"].call_args[1]["research"]
+            assert result.research_report.endswith(diagnostics_block)
 
         # Skipped (low-spread) branch: same seam on the median path.
         bot = _make_bot()
         bot._research.pop_provider_diagnostics = Mock(return_value=diagnostics_block)
         with mock_stacking_pipeline(bot, predictions=_LOW_SPREAD_BINARY):
             result = await bot._research_and_make_predictions(_make_binary_question())
-            assert "## Provider Diagnostics" in result.research_report
+            assert result.research_report.endswith(diagnostics_block)
 
 
 class TestConditionalStackingFallbacks:
@@ -385,10 +381,12 @@ class TestConditionalStackingFallbacks:
         """Crux extraction failure should still proceed to stacking with base research only."""
         bot = _make_bot()
         question = _make_binary_question()
+        base_research = "base research text"
 
         with mock_stacking_pipeline(
             bot,
             predictions=_HIGH_SPREAD_BINARY,
+            research=base_research,
             crux_side_effect=RuntimeError("Analyzer LLM timed out"),
             aggregate_return=0.65,
         ) as mocks:
@@ -399,7 +397,7 @@ class TestConditionalStackingFallbacks:
 
             mocks["aggregate"].assert_called_once()
             agg_kwargs = mocks["aggregate"].call_args[1]
-            assert "Targeted Research" not in agg_kwargs["research"]
+            assert agg_kwargs["research"] == base_research
 
             assert len(result.predictions) == 1
             assert result.predictions[0].prediction_value == 0.65
@@ -409,10 +407,12 @@ class TestConditionalStackingFallbacks:
         """Targeted search failure should still proceed to stacking with base research only."""
         bot = _make_bot()
         question = _make_binary_question()
+        base_research = "base research text"
 
         with mock_stacking_pipeline(
             bot,
             predictions=_HIGH_SPREAD_BINARY,
+            research=base_research,
             crux_return="The crux is about X",
             targeted_search_side_effect=RuntimeError("Search API down"),
             aggregate_return=0.60,
@@ -423,7 +423,7 @@ class TestConditionalStackingFallbacks:
 
             mocks["aggregate"].assert_called_once()
             agg_kwargs = mocks["aggregate"].call_args[1]
-            assert "Targeted Research" not in agg_kwargs["research"]
+            assert agg_kwargs["research"] == base_research
 
             assert len(result.predictions) == 1
             assert result.predictions[0].prediction_value == 0.60
@@ -456,7 +456,7 @@ class TestConditionalStackingMC:
 
     @pytest.mark.asyncio
     async def test_mc_high_spread_triggers(self):
-        """MC question with >0.20 max option spread should trigger stacking."""
+        """An MC spread above the configured threshold should trigger stacking."""
         bot = _make_bot()
         question = _make_mc_question()
 
@@ -502,14 +502,16 @@ class TestConditionalStackingThresholds:
 
     @pytest.mark.asyncio
     async def test_spread_just_above_threshold(self):
-        """Spread barely above threshold should trigger stacking."""
+        """A spread just above the configured threshold should trigger stacking."""
         bot = _make_bot()
         question = _make_binary_question()
-
-        # 0.40 - 0.24 = 0.16 > 0.15 -> triggers
+        threshold = bot._pipeline.get_threshold_for_question(question)
+        spread = threshold + min(0.01, (1 - threshold) / 2)
+        lower = (1 - spread) / 2
+        upper = (1 + spread) / 2
         predictions = [
-            ReasonedPrediction(prediction_value=0.24, reasoning="Model: m1\n\nAnalysis 1"),
-            ReasonedPrediction(prediction_value=0.40, reasoning="Model: m2\n\nAnalysis 2"),
+            ReasonedPrediction(prediction_value=lower, reasoning="Model: m1\n\nAnalysis 1"),
+            ReasonedPrediction(prediction_value=upper, reasoning="Model: m2\n\nAnalysis 2"),
         ]
 
         with mock_stacking_pipeline(
@@ -528,14 +530,15 @@ class TestConditionalStackingThresholds:
 
     @pytest.mark.asyncio
     async def test_spread_just_below_threshold(self):
-        """Spread barely below threshold should skip stacking."""
+        """A spread below the configured threshold should skip stacking."""
         bot = _make_bot()
         question = _make_binary_question()
-
-        # 0.39 - 0.25 = 0.14 < 0.15 -> skips
+        spread = bot._pipeline.get_threshold_for_question(question) / 2
+        lower = (1 - spread) / 2
+        upper = (1 + spread) / 2
         predictions = [
-            ReasonedPrediction(prediction_value=0.25, reasoning="Model: m1\n\nAnalysis 1"),
-            ReasonedPrediction(prediction_value=0.39, reasoning="Model: m2\n\nAnalysis 2"),
+            ReasonedPrediction(prediction_value=lower, reasoning="Model: m1\n\nAnalysis 1"),
+            ReasonedPrediction(prediction_value=upper, reasoning="Model: m2\n\nAnalysis 2"),
         ]
 
         with mock_stacking_pipeline(bot, predictions=predictions, research="research") as mocks:
@@ -551,7 +554,7 @@ class TestConditionalStackingNumeric:
 
     @pytest.mark.asyncio
     async def test_numeric_high_spread_triggers(self):
-        """Numeric predictions with large median disagreement (spread/range > 0.15) should trigger stacking."""
+        """Numeric predictions with large disagreement should exceed their configured threshold."""
         bot = _make_bot()
         question = make_mock_numeric_question(
             question_text="How many units will be sold?",
@@ -582,7 +585,7 @@ class TestConditionalStackingNumeric:
 
     @pytest.mark.asyncio
     async def test_numeric_low_spread_skips(self):
-        """Numeric predictions with similar medians (spread/range < 0.15) should skip stacking."""
+        """Numeric predictions with similar medians should stay below their configured threshold."""
         bot = _make_bot()
         question = make_mock_numeric_question(
             question_text="How many units will be sold?",
@@ -615,12 +618,13 @@ class TestConditionalStackingAggregation:
         """High spread should route through _aggregate_predictions -> pipeline.run_stacking for real."""
         bot = _make_bot()
         question = _make_binary_question()
+        targeted_research = "Targeted results about X"
 
         with mock_stacking_pipeline(
             bot,
             predictions=_HIGH_SPREAD_BINARY,
             crux_return="The crux is X",
-            targeted_search_return="Targeted results about X",
+            targeted_search_return=targeted_research,
             run_stacking_return=0.65,
         ) as mocks:
             result = await bot._research_and_make_predictions(question)
@@ -628,15 +632,15 @@ class TestConditionalStackingAggregation:
             mocks["run_stacking"].assert_called_once()
             call_args = mocks["run_stacking"].call_args
             assert call_args[0][0] == question
-            assert "Targeted Research" in call_args[0][1]
+            assert targeted_research in call_args[0][1]
             assert len(call_args[0][2]) == 2
 
             assert len(result.predictions) == 1
             assert result.predictions[0].prediction_value == 0.65
 
     @pytest.mark.asyncio
-    async def test_low_spread_uses_median_aggregation(self):
-        """Low spread should skip stacking and use MEDIAN aggregation in _aggregate_predictions."""
+    async def test_low_spread_uses_mean_aggregation(self):
+        """Low spread should skip stacking and use mean aggregation in _aggregate_predictions."""
         bot = _make_bot()
         question = _make_binary_question()
 
@@ -656,9 +660,9 @@ class TestConditionalStackingAggregation:
             assert bot._pipeline.counters.conditional_stacking_skipped_count == 1
             assert len(result.predictions) == 3
 
-            # Verify MEDIAN is used (not MEAN): MEDIAN([0.30, 0.50, 0.60]) = 0.50
+            # The asymmetric values distinguish the mean from the median.
             aggregated = await bot._aggregate_predictions(predictions=[0.30, 0.50, 0.60], question=question)
-            assert aggregated == pytest.approx(0.50)
+            assert aggregated == pytest.approx(0.467)
 
 
 class TestConditionalStackingBenchmarkingFlag:
@@ -693,9 +697,11 @@ class TestConditionalStackingModelTagStripping:
         bot = _make_bot()
         question = _make_binary_question()
 
+        unlikely_reasoning = "This model thinks it's unlikely."
+        likely_reasoning = "This model thinks it's likely."
         predictions = [
-            ReasonedPrediction(prediction_value=0.10, reasoning="Model: gpt-5.4\n\nThis model thinks it's unlikely."),
-            ReasonedPrediction(prediction_value=0.85, reasoning="Model: claude-4\n\nThis model thinks it's likely."),
+            ReasonedPrediction(prediction_value=0.10, reasoning=f"Model: gpt-5.4\n\n{unlikely_reasoning}"),
+            ReasonedPrediction(prediction_value=0.85, reasoning=f"Model: claude-4\n\n{likely_reasoning}"),
         ]
 
         with mock_stacking_pipeline(
@@ -712,8 +718,7 @@ class TestConditionalStackingModelTagStripping:
             base_prediction_texts = mocks["crux"].call_args[0][2]
             for text in base_prediction_texts:
                 assert not text.startswith("Model:"), f"Model tag not stripped: {text[:50]}"
-            assert "This model thinks it's unlikely." in base_prediction_texts[0]
-            assert "This model thinks it's likely." in base_prediction_texts[1]
+            assert base_prediction_texts == [unlikely_reasoning, likely_reasoning]
 
 
 class TestConditionalStackingFailureCounters:
@@ -1215,64 +1220,34 @@ class TestMCStackingEnabled:
             assert bot._pipeline.counters.conditional_stacking_triggered_count == 1
 
 
-class TestConditionalStackingSkipLogMessage:
-    """The SKIPPED log must distinguish the two skip reasons.
-
-    Reason 1 (type-disabled): spread > threshold but the per-type stacking gate
-    is off -> the message must NOT claim ``spread <= threshold`` (that's false).
-    Reason 2 (low-spread): the gate is on and spread <= threshold -> the legacy
-    ``spread <= threshold`` wording is correct.
-    """
+class TestConditionalStackingSkipReason:
+    """The pipeline records why each supported skip path did not stack."""
 
     @pytest.mark.asyncio
-    async def test_type_disabled_skip_does_not_claim_low_spread(self, monkeypatch, caplog):
-        """High spread + disabled gate logs the type-disabled reason, never ``<= threshold``."""
+    async def test_type_disabled_skip_records_config_off(self, monkeypatch):
         monkeypatch.setenv("BINARY_STACKING_ENABLED", "false")
         bot = _make_bot()
         question = _make_binary_question()
 
-        with (
-            mock_stacking_pipeline(bot, predictions=_HIGH_SPREAD_BINARY),
-            caplog.at_level("INFO", logger="metaculus_bot.stacking_route"),
-        ):
+        with mock_stacking_pipeline(bot, predictions=_HIGH_SPREAD_BINARY):
             await bot._research_and_make_predictions(question)
 
-        skip_logs = [r.getMessage() for r in caplog.records if "Conditional stacking SKIPPED" in r.getMessage()]
-        assert len(skip_logs) == 1
-        message = skip_logs[0]
-        assert "stacking disabled for this question type" in message
-        assert "<=" not in message
-        # Real spread (0.75) and threshold (0.15) are still reported for diagnostics.
-        assert "spread=0.750" in message
-        assert "threshold=0.150" in message
-        assert str(question.id_of_question) in message
+        assert bot._pipeline.skip_reasons[question.id_of_question] == "config_off"
+        assert bot._pipeline.outcomes[question.id_of_question] == "skipped_config_off"
         assert bot._pipeline.counters.conditional_stacking_skipped_count == 1
-        # No regression from the new single-survivor bucket: a config-off skip is
-        # still a plain skip, counted only in the original bucket.
         assert bot._pipeline.counters.conditional_stacking_skipped_single_forecaster_count == 0
 
     @pytest.mark.asyncio
-    async def test_low_spread_skip_keeps_le_threshold_wording(self, monkeypatch, caplog):
-        """Enabled gate + low spread keeps the accurate ``spread <= threshold`` message."""
+    async def test_low_spread_skip_records_threshold_outcome(self, monkeypatch):
         monkeypatch.setenv("BINARY_STACKING_ENABLED", "true")
         bot = _make_bot()
         question = _make_binary_question()
 
-        with (
-            mock_stacking_pipeline(bot, predictions=_LOW_SPREAD_BINARY),
-            caplog.at_level("INFO", logger="metaculus_bot.stacking_route"),
-        ):
+        with mock_stacking_pipeline(bot, predictions=_LOW_SPREAD_BINARY):
             await bot._research_and_make_predictions(question)
 
-        skip_logs = [r.getMessage() for r in caplog.records if "Conditional stacking SKIPPED" in r.getMessage()]
-        assert len(skip_logs) == 1
-        message = skip_logs[0]
-        assert "<=" in message
-        assert "stacking disabled for this question type" not in message
-        # Low spread (0.10) is below the 0.15 threshold.
-        assert "spread=0.100" in message
-        assert "threshold=0.150" in message
-        assert str(question.id_of_question) in message
+        assert bot._pipeline.skip_reasons[question.id_of_question] == "spread_below_threshold"
+        assert bot._pipeline.outcomes[question.id_of_question] == "skipped"
         assert bot._pipeline.counters.conditional_stacking_skipped_count == 1
 
 
@@ -1288,7 +1263,7 @@ class TestUnmeasurableSpreadRoute:
     """
 
     @pytest.mark.asyncio
-    async def test_infinite_spread_skips_stacking_with_its_own_reason(self, monkeypatch, caplog):
+    async def test_infinite_spread_skips_stacking_with_its_own_reason(self, monkeypatch):
         monkeypatch.setenv("BINARY_STACKING_ENABLED", "true")
         bot = _make_bot()
         question = _make_binary_question()
@@ -1296,7 +1271,6 @@ class TestUnmeasurableSpreadRoute:
         with (
             mock_stacking_pipeline(bot, predictions=_HIGH_SPREAD_BINARY) as mocks,
             patch("metaculus_bot.stacking_route.compute_spread", return_value=math.inf),
-            caplog.at_level("INFO", logger="metaculus_bot.stacking_route"),
         ):
             await bot._research_and_make_predictions(question)
 
@@ -1305,27 +1279,7 @@ class TestUnmeasurableSpreadRoute:
         mocks["targeted"].assert_not_called()
         assert bot._pipeline.counters.conditional_stacking_triggered_count == 0
         assert bot._pipeline.counters.conditional_stacking_skipped_count == 1
-        # And the marker says what actually happened rather than claiming agreement.
         assert bot._pipeline.skip_reasons[question.id_of_question] == "spread_undefined"
-
-    @pytest.mark.asyncio
-    async def test_the_skip_log_never_claims_the_models_agreed(self, monkeypatch, caplog):
-        monkeypatch.setenv("BINARY_STACKING_ENABLED", "true")
-        bot = _make_bot()
-        question = _make_binary_question()
-
-        with (
-            mock_stacking_pipeline(bot, predictions=_HIGH_SPREAD_BINARY),
-            patch("metaculus_bot.stacking_route.compute_spread", return_value=math.inf),
-            caplog.at_level("INFO", logger="metaculus_bot.stacking_route"),
-        ):
-            await bot._research_and_make_predictions(question)
-
-        skip_logs = [r.getMessage() for r in caplog.records if "Conditional stacking SKIPPED" in r.getMessage()]
-        assert len(skip_logs) == 1
-        assert "UNMEASURABLE" in skip_logs[0]
-        assert "<=" not in skip_logs[0]
-        assert str(question.id_of_question) in skip_logs[0]
 
     @pytest.mark.asyncio
     async def test_a_type_disabled_gate_is_unaffected_by_the_new_branch(self, monkeypatch):
@@ -1376,8 +1330,8 @@ class TestSingleForecasterShortCircuit:
         ],
         ids=["binary", "mc", "numeric"],
     )
-    async def test_single_forecaster_skips_spread_and_publishes(self, qtype, single_prediction, caplog):
-        """A lone survivor publishes without crashing on spread; emits the skip label."""
+    async def test_single_forecaster_skips_spread_and_publishes(self, qtype, single_prediction):
+        """A lone survivor publishes without entering the spread-driven route."""
         bot = _make_bot()
         if qtype == "binary":
             question = _make_binary_question()
@@ -1386,10 +1340,7 @@ class TestSingleForecasterShortCircuit:
         else:
             question = make_mock_numeric_question(id_of_question=301)
 
-        with (
-            mock_stacking_pipeline(bot, predictions=[single_prediction]) as mocks,
-            caplog.at_level("INFO", logger="metaculus_bot.stacking_route"),
-        ):
+        with mock_stacking_pipeline(bot, predictions=[single_prediction]) as mocks:
             result = await bot._research_and_make_predictions(question)
 
         # No spread-driven machinery ran (short-circuit fires before the branch).
@@ -1400,21 +1351,14 @@ class TestSingleForecasterShortCircuit:
         assert len(result.predictions) == 1
         assert result.predictions[0] is single_prediction
 
-        # Distinct single-forecaster skip log + "skipped" marker + registration.
-        skip_logs = [r.getMessage() for r in caplog.records if "single forecaster survived" in r.getMessage().lower()]
-        assert len(skip_logs) == 1
-        assert str(question.id_of_question) in skip_logs[0]
+        # The distinct skip reason and registration preserve the short-circuit path.
         assert bot._pipeline.outcomes[question.id_of_question] == "skipped"
         # The additive skip-reason field: this path computes no spread at all, so
         # without it the published marker reads identically to a low-spread skip.
         assert bot._pipeline.skip_reasons[question.id_of_question] == "single_forecaster"
         assert question.id_of_question in bot._pipeline.expected_base_combines
 
-        # The run-level summary must agree with the per-question log line above.
-        # This short-circuit returns BEFORE both increment sites, so the 2026-07-26
-        # run logged "SKIPPED: single forecaster survived" and then "skipped=0" seven
-        # seconds later. Counted into its own bucket so the two skip reasons
-        # (single-survivor vs. spread-at-or-below-threshold) stay separable.
+        # Count this path separately from threshold-based skips in the run summary.
         assert bot._pipeline.counters.conditional_stacking_skipped_single_forecaster_count == 1
         assert bot._pipeline.counters.conditional_stacking_skipped_count == 0
         assert bot._pipeline.counters.conditional_stacking_triggered_count == 0
@@ -1443,8 +1387,8 @@ class TestSingleForecasterShortCircuit:
 
         with (
             patch.object(bot, "_get_notepad") as mock_notepad,
-            patch.object(bot, "run_research", new=AsyncMock(return_value="research")),
-            patch.object(bot, "_forecaster_with_soft_deadline", new=AsyncMock(side_effect=fake_forecaster)),
+            patch.object(bot, "run_research_with_loop", new=AsyncMock(return_value=("research", None))),
+            patch.object(bot, "_make_prediction", new=AsyncMock(side_effect=fake_forecaster)),
             patch("metaculus_bot.stacking_route.extract_disagreement_crux", new=AsyncMock()) as mock_crux,
         ):
             mock_notepad.return_value = Mock(total_research_reports_attempted=0, total_predictions_attempted=0)

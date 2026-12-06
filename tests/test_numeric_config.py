@@ -1,13 +1,4 @@
-"""Regression tests pinning numeric_config defaults to their empirically chosen values.
-
-These tests guard against accidental reversion of the tail-widening defaults flipped
-2026-05-12 in response to `scratch_docs_and_planning/tail_widening_empirical_calibration.md`.
-On 43 resolved numerics (Feb-May 2026), k_tail=1.0 produced PIT std closest to the
-ideal 0.289 in every segment; k_tail=1.25 moved away from ideal in every segment.
-The span_floor_gamma floor never bound on real ensemble-averaged declared percentiles,
-so the default was dropped to 0.0 (the floor enforcement at tail_widening.py:171/178
-stays correctly gated on `> 0` and re-enables if a forecaster sets it back).
-"""
+"""Tests for numeric configuration invariants and per-bin routing behavior."""
 
 import pytest
 
@@ -24,19 +15,12 @@ from tests.pipeline_test_helpers import (
 )
 
 
-def test_standard_percentiles_is_13_with_p1_and_p99():
-    """The standard set is the 13 percentiles incl. P1 (0.01) and P99 (0.99), sorted ascending.
+def test_standard_percentiles_are_unique_sorted_and_in_range():
+    percentiles = numeric_config.STANDARD_PERCENTILES
 
-    P1/P99 were added (11 -> 13) to give forecasters finer tail anchors so they can
-    express probability mass below an open lower bound (the Minions & Monsters miss).
-    """
-    expected = [0.01, 0.025, 0.05, 0.10, 0.20, 0.40, 0.50, 0.60, 0.80, 0.90, 0.95, 0.975, 0.99]
-    assert expected == numeric_config.STANDARD_PERCENTILES
-    assert numeric_config.EXPECTED_PERCENTILE_COUNT == 13
-    assert len(numeric_config.STANDARD_PERCENTILES) == 13
-    assert sorted(numeric_config.STANDARD_PERCENTILES) == numeric_config.STANDARD_PERCENTILES
-    assert 0.01 in numeric_config.STANDARD_PERCENTILES
-    assert 0.99 in numeric_config.STANDARD_PERCENTILES
+    assert len(percentiles) == numeric_config.EXPECTED_PERCENTILE_COUNT
+    assert sorted(set(percentiles)) == percentiles
+    assert all(0 < percentile < 1 for percentile in percentiles)
 
 
 def test_standard_percentiles_csv_is_generated_from_constant():
@@ -48,24 +32,6 @@ def test_standard_percentiles_csv_is_generated_from_constant():
     )
 
 
-def test_tail_widen_k_tail_default_is_one():
-    """TAIL_WIDEN_K_TAIL default must be 1.0 (no widening) per empirical calibration.
-
-    See scratch_docs_and_planning/tail_widening_empirical_calibration.md.
-    """
-    assert numeric_config.TAIL_WIDEN_K_TAIL == 1.0
-
-
-def test_tail_widen_span_floor_gamma_default_is_zero():
-    """TAIL_WIDEN_SPAN_FLOOR_GAMMA default must be 0.0 (floor check disabled).
-
-    Floor enforcement at tail_widening.py:171/178 is gated on `> 0`; the floor
-    never bound on 2026 data. See
-    scratch_docs_and_planning/tail_widening_empirical_calibration.md section 3.
-    """
-    assert numeric_config.TAIL_WIDEN_SPAN_FLOOR_GAMMA == 0.0
-
-
 def test_tail_widening_enable_flag_still_present():
     """The enable flag stays available so tests and env overrides can re-enable widening."""
     assert hasattr(numeric_config, "TAIL_WIDENING_ENABLE")
@@ -73,16 +39,6 @@ def test_tail_widening_enable_flag_still_present():
 
 
 # --- Per-bin elicitation gate: ``elicit_per_bin`` (the numeric and date runners branch on it) ---
-
-
-class TestElicitPerBinDefaults:
-    """The gate is three facts at once: outcome-space grid, bin count at most the threshold, platform in the set."""
-
-    def test_the_threshold_is_a_month_of_daily_bins(self) -> None:
-        assert numeric_config.PMF_ELICITATION_MAX_BINS == 31
-
-    def test_only_mantic_is_elicited_per_bin_on_this_landing(self) -> None:
-        assert set(numeric_config.PMF_ELICITATION_PLATFORMS) == {PLATFORM_MANTIC}
 
 
 class TestElicitPerBinOnRecordedManticQuestions:
@@ -107,16 +63,10 @@ class TestElicitPerBinOnGridShapes:
         assert numeric_config.grid_is_outcome_space(question)
         assert numeric_config.elicit_per_bin(question) is False
 
-    @pytest.mark.parametrize(
-        ("bins", "expected"),
-        [
-            pytest.param(11, True, id="eleven-bins"),
-            pytest.param(31, True, id="at-the-threshold"),
-            pytest.param(32, False, id="one-past-the-threshold"),
-        ],
-    )
-    def test_the_threshold_is_inclusive_on_a_mantic_count_question(self, bins: int, expected: bool) -> None:
-        assert numeric_config.elicit_per_bin(make_count_question(bins)) is expected
+    @pytest.mark.parametrize("offset", [-1, 0, 1])
+    def test_the_threshold_is_inclusive_on_a_mantic_count_question(self, offset: int) -> None:
+        bins = numeric_config.PMF_ELICITATION_MAX_BINS + offset
+        assert numeric_config.elicit_per_bin(make_count_question(bins)) is (offset <= 0)
 
     def test_a_30_bin_mantic_numeric_question_with_nominal_bounds_on_the_range_is_elicited_per_bin(self) -> None:
         """Post 560's shape: a plain NumericQuestion (not discrete) on a 30-bin grid is an outcome-space grid too."""

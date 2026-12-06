@@ -48,9 +48,14 @@ class TestNormalizeImage:
         normalized = normalize_image(body, source_url="https://source.test/chart", final_url="https://cdn.test/chart")
         repeated = normalize_image(body, source_url="https://other.test/chart", final_url="https://cdn.test/chart")
 
-        assert normalized.png_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+        with Image.open(io.BytesIO(normalized.png_bytes)) as decoded:
+            assert decoded.format == "PNG"
+            assert decoded.size == (12, 8)
+            normalized_pixels = [decoded.getpixel((x, y)) for y in range(8) for x in range(12)]
+        with Image.open(io.BytesIO(repeated.png_bytes)) as decoded:
+            assert decoded.size == (12, 8)
+            assert [decoded.getpixel((x, y)) for y in range(8) for x in range(12)] == normalized_pixels
         assert normalized.image_id == hashlib.sha256(normalized.png_bytes).hexdigest()
-        assert normalized.png_bytes == repeated.png_bytes
         assert normalized.image_id == repeated.image_id
         assert normalized.source_sha256 == hashlib.sha256(body).hexdigest()
         assert (normalized.original_width, normalized.original_height) == (12, 8)

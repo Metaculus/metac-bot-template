@@ -48,6 +48,8 @@ from metaculus_bot.member_forecast import (
     ELICITATION_PMF,
     MEMBER_FORECAST_ROLE_MEMBER,
     MEMBER_FORECAST_ROLE_STACKER,
+    continuation_cache_usage,
+    forecast_method,
     format_member_forecast_marker,
     format_numeric_aggregate_marker,
     option_vector,
@@ -144,8 +146,29 @@ class TestFormatter:
             question_id=QID, model=MODEL, role=MEMBER_FORECAST_ROLE_MEMBER, qtype="binary", raw=0.005, published=0.02
         )
         assert (
-            line == f"MEMBER_FORECAST: question={QID} model={MODEL} role=member qtype=binary raw=0.005 published=0.02"
+            line
+            == f"MEMBER_FORECAST: question={QID} model={MODEL} role=member qtype=binary raw=0.005 published=0.02 forecast_method=single_call"
         )
+
+    def test_continuation_line_carries_cache_token_counts(self):
+        usage_token = continuation_cache_usage.set({"cache_read_tokens": 31, "cache_write_tokens": 47})
+        method_token = forecast_method.set("continuation")
+        try:
+            line = format_member_forecast_marker(
+                question_id=QID,
+                model=MODEL,
+                role=MEMBER_FORECAST_ROLE_MEMBER,
+                qtype="binary",
+                raw=0.42,
+                published=0.42,
+            )
+        finally:
+            forecast_method.reset(method_token)
+            continuation_cache_usage.reset(usage_token)
+        assert line.endswith("forecast_method=continuation cache_read_tokens=31 cache_write_tokens=47")
+        record = _harvest(line)
+        assert record["cache_read_tokens"] == 31
+        assert record["cache_write_tokens"] == 47
 
     def test_mc_vectors_are_compact_json_with_no_whitespace(self):
         line = format_member_forecast_marker(
@@ -156,7 +179,9 @@ class TestFormatter:
             raw=[0.9, 0.005, 0.095],
             published=[0.891, 0.01, 0.099],
         )
-        assert line.endswith("qtype=multiple_choice raw=[0.9,0.005,0.095] published=[0.891,0.01,0.099]")
+        assert line.endswith(
+            "qtype=multiple_choice raw=[0.9,0.005,0.095] published=[0.891,0.01,0.099] forecast_method=single_call"
+        )
 
     def test_numeric_pairs_keep_the_declared_decimal_percentile(self):
         line = format_member_forecast_marker(
@@ -225,7 +250,7 @@ class TestFormatter:
             published=percentile_pairs(_SANITIZED[:2]),
             out_of_range=(0.002, 0.0375),
         )
-        assert with_tails.endswith(" oor_low=0.002000 oor_high=0.037500")
+        assert with_tails.endswith(" oor_low=0.002000 oor_high=0.037500 forecast_method=single_call")
         without = format_member_forecast_marker(
             question_id=QID, model=MODEL, role=MEMBER_FORECAST_ROLE_MEMBER, qtype="binary", raw=0.005, published=0.02
         )
@@ -233,7 +258,7 @@ class TestFormatter:
 
     def test_a_pmf_line_ends_with_the_elicitation_field_after_the_tails(self):
         """On a per-bin line ``raw`` and ``published`` are the platform's N + 2 vector, and the
-        field that says so comes LAST, after the tails, so every older consumer reads the same
+        field that says so comes after the tails, so every older consumer reads the same
         positions it always did and a new one reads ``elicitation`` before interpreting ``raw``."""
         line = format_member_forecast_marker(
             question_id=651,
@@ -246,7 +271,7 @@ class TestFormatter:
             elicitation=ELICITATION_PMF,
         )
         assert line.startswith(f"MEMBER_FORECAST: question=651 model={MODEL} role=member qtype=date raw=[0.0,")
-        assert line.endswith(" oor_low=0.000000 oor_high=0.000000 elicitation=pmf")
+        assert line.endswith(" oor_low=0.000000 oor_high=0.000000 elicitation=pmf forecast_method=single_call")
         assert json.loads(line.split(" raw=", 1)[1].split(" ", 1)[0]) == _PMF_RAW
         assert len(json.loads(line.split(" published=", 1)[1].split(" ", 1)[0])) == _PMF_BINS + 2
 
@@ -262,7 +287,6 @@ class TestFormatter:
             out_of_range=(0.002, 0.0375),
         )
         assert "elicitation" not in line
-        assert ELICITATION_PMF == "pmf"
 
     def test_numeric_aggregate_marker_names_grid_tails_and_method(self):
         line = format_numeric_aggregate_marker(
@@ -320,9 +344,26 @@ class TestRoundTripThroughMarkerSpec:
         assert rec["qid_kind"] == "question_id"
         assert rec["model"] == MODEL
         assert rec["role"] == "member"
+        assert rec["forecast_method"] == "single_call"
         assert rec["qtype"] == qtype
         assert json.loads(rec["raw"]) == raw
         assert json.loads(rec["published"]) == published
+
+    @pytest.mark.parametrize("method", ["continuation", "single_call", "fallback"])
+    def test_forecast_method_survives_harvesting(self, method):
+        token = forecast_method.set(method)
+        try:
+            line = format_member_forecast_marker(
+                question_id=QID,
+                model=MODEL,
+                role=MEMBER_FORECAST_ROLE_MEMBER,
+                qtype="binary",
+                raw=0.3,
+                published=0.3,
+            )
+        finally:
+            forecast_method.reset(token)
+        assert _harvest(line)["forecast_method"] == method
 
     def test_a_pmf_line_round_trips_with_its_elicitation_and_tails(self):
         rec = _harvest(

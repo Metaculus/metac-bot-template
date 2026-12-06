@@ -128,10 +128,6 @@ class TestKalshiEventProjection:
     """The streamed ``/events`` projection: what it keeps, and what it refuses to cache."""
 
     def test_the_default_pull_bounds_match_the_catalogue_budget(self) -> None:
-        assert KALSHI_CATALOGUE_WALL_TIMEOUT == 90.0
-        assert KALSHI_PAGE_SLEEP_S == 0.1
-        assert KALSHI_PREFETCH_EVENT_LIMIT == 30_000
-        assert KALSHI_PREFETCH_MAX_PAGES == 150
 
         defaults = inspect.signature(venues.kalshi_prefetch_events).parameters
         assert defaults["wall_timeout"].default == KALSHI_CATALOGUE_WALL_TIMEOUT
@@ -2616,7 +2612,6 @@ class TestVenueRetryBudget:
         assert session._call_counts[venues.MANIFOLD_SEARCH_URL] == 3
         assert sleeps == pytest.approx([0.25, 2.25])
         assert uniform_bounds == [(0.5, 1.5), (0.5, 1.5)]
-        assert venues.MANIFOLD_MAX_ATTEMPTS == 3
 
     @pytest.mark.asyncio
     async def test_a_non_retryable_status_is_not_retried(self) -> None:

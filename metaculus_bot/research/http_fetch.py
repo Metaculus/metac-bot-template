@@ -33,6 +33,8 @@ import aiohttp.abc
 import aiohttp.resolver
 import certifi
 
+from metaculus_bot.constants import WIKIMEDIA_USER_AGENT
+
 logger = logging.getLogger(__name__)
 
 # Sentinel used only as default for AddressFamily; referenced in FilteringResolver.resolve.
@@ -137,6 +139,34 @@ BROWSER_HEADERS: dict[str, str] = {
     # tests/test_http_fetch.py::TestUnadvertisedContentEncoding.
     "Accept-Encoding": "gzip, deflate",
 }
+
+_WIKIMEDIA_DOMAINS: tuple[str, ...] = (
+    "wikipedia.org",
+    "wikimedia.org",
+    "wikidata.org",
+    "wiktionary.org",
+    "wikiquote.org",
+    "wikisource.org",
+    "wikibooks.org",
+    "wikinews.org",
+    "wikiversity.org",
+    "wikivoyage.org",
+    "mediawiki.org",
+)
+
+
+def is_wikimedia_host(host: str) -> bool:
+    """Whether ``host`` is a Wikimedia domain or one of its subdomains."""
+    normalized_host = host.lower().rstrip(".")
+    return any(normalized_host == domain or normalized_host.endswith(f".{domain}") for domain in _WIKIMEDIA_DOMAINS)
+
+
+def headers_for_host(host: str) -> dict[str, str]:
+    """Return the measured browser headers, with Wikimedia's compliant identity where required."""
+    headers = dict(BROWSER_HEADERS)
+    if is_wikimedia_host(host):
+        headers["User-Agent"] = f"{WIKIMEDIA_USER_AGENT}/{aiohttp.__version__}"
+    return headers
 
 
 def build_session(

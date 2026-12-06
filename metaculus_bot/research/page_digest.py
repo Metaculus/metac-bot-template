@@ -23,6 +23,7 @@ marker of its own. Detail: docs/research.md "Page digest".
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import re
 import time
@@ -32,6 +33,7 @@ from typing import Literal
 
 import openai
 from forecasting_tools import GeneralLlm
+from forecasting_tools.ai_models.ai_utils.openai_utils import VisionMessageData
 from pydantic import BaseModel, ValidationError
 
 from metaculus_bot.constants import (
@@ -224,6 +226,37 @@ def _build_extractor() -> GeneralLlm:
         response_format=PageDigestPassages,
         extra_body={"provider": {"require_parameters": True}},  # OpenRouter rejects, rather than drops, the schema
     )
+
+
+def _build_image_extractor() -> GeneralLlm:
+    return build_llm_with_openrouter_fallback(
+        model=PAGE_DIGEST_EXTRACTOR_MODEL,
+        role=PAGE_DIGEST_ROLE,
+        reasoning={"effort": PAGE_DIGEST_EXTRACTOR_EFFORT},
+        timeout=PAGE_DIGEST_EXTRACTOR_TIMEOUT_S,
+        allowed_tries=1,
+    )
+
+
+async def digest_image(png_bytes: bytes, query: str, *, budget_seconds: float) -> str:
+    """Read normalized image pixels for the question within the caller's wall."""
+    call_budget = min(PAGE_DIGEST_EXTRACTOR_TIMEOUT_S, budget_seconds - PAGE_DIGEST_WALL_MARGIN_S)
+    if call_budget < PAGE_DIGEST_MIN_CALL_BUDGET_S:
+        return ""
+    prompt = VisionMessageData(
+        prompt=f"Describe what this image shows that bears on this question's resolution. Include labels, dates, units and values.\n\n{query}",
+        b64_image=base64.b64encode(png_bytes).decode("ascii"),
+        image_resolution="high",
+    )
+    try:
+        return (await asyncio.wait_for(_build_image_extractor().invoke(prompt), timeout=call_budget)).strip()
+    except (TimeoutError, openai.APIError):
+        logger.warning("PAGE_DIGEST image reader failed", exc_info=True)
+        return ""
+    except RuntimeError as exc:
+        if not is_zero_output_failure(exc):
+            raise
+        return ""
 
 
 def _rank_and_normalize(text: str, query: str) -> tuple[list[Passage], str]:

@@ -16,7 +16,7 @@ from metaculus_bot.llm_configs import FORECASTER_LLMS, mantic_forecasters
 def test_direct_request_carries_the_slot_effort(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PERSONAL_ANT_KEY", "test-key")
     direct = [llm for llm in mantic_forecasters() if isinstance(llm, DirectAnthropicFallbackLlm)]
-    assert len(direct) == 2
+    assert len(direct) == 1
     config = AnthropicConfig()
     for llm in direct:
         slot_effort = llm._openrouter_llm.litellm_kwargs["reasoning"]["effort"]
@@ -29,7 +29,7 @@ def test_direct_request_carries_the_slot_effort(monkeypatch: pytest.MonkeyPatch)
 
 def test_missing_key_keeps_openrouter(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("PERSONAL_ANT_KEY", raising=False)
-    assert mantic_forecasters() == FORECASTER_LLMS
+    assert mantic_forecasters() == [FORECASTER_LLMS[1]]
 
 
 @pytest.mark.parametrize("status", [400, 401, 402, 403, 429, 500, 529])

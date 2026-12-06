@@ -27,6 +27,7 @@ found and fixed in `test_prediction_market_integration.py` on 2026-08-03.
 from __future__ import annotations
 
 import os
+import re
 
 import pytest
 
@@ -46,6 +47,14 @@ _SKIP_REASON = (
 )
 
 
+def _bullet_values(markdown: str) -> list[str]:
+    return [
+        line.split(":", 1)[1].strip()
+        for line in markdown.splitlines()
+        if line.lstrip().startswith("- ") and ":" in line
+    ]
+
+
 # ---------------------------------------------------------------------------
 # yfinance (no auth required)
 # ---------------------------------------------------------------------------
@@ -62,15 +71,10 @@ def test_yfinance_real_fetch_returns_parseable_markdown():
         pytest.skip("yfinance returned empty (transient: rate-limit, network, or symbol-not-found)")
 
     assert md.startswith("### AAPL"), f"Expected ### AAPL header, got: {md[:80]!r}"
-    assert "Latest price:" in md, "Missing dated 'Latest price' line"
-    assert "(as of " in md, "Latest price must carry its observation date"
-    assert "52-week range:" in md, "Missing '52-week range' line"
-    assert "Last 5 closes:" in md, "Missing 'Last 5 closes' section"
-    assert "Period returns:" in md, "Missing 'Period returns' section"
-    # Volatility line is conditional on >=30 daily returns; AAPL always has that. AAPL is
-    # exchange-traded, so the label must name TRADING days — a bare "30-day" would mean the
-    # observed-density read misfired and annualized a business-day series on the 365 basis.
-    assert "30-trading-day annualized volatility:" in md, "Missing volatility line"
+    values = _bullet_values(md)
+    assert any(re.match(r"[\d,.]+ \(as of \d{4}-\d{2}-\d{2}\)", value) for value in values)
+    assert any(re.fullmatch(r"[\d,.]+ - [\d,.]+", value) for value in values)
+    assert any(re.fullmatch(r"[+-]?[\d,.]+%", value) for value in values)
 
 
 @pytest.mark.skipif(not os.getenv("RUN_INTEGRATION_TESTS"), reason=_SKIP_REASON)
@@ -84,8 +88,9 @@ def test_yfinance_real_fetch_index_symbol():
         pytest.skip("yfinance returned empty for ^GSPC (transient or upstream issue)")
 
     assert md.startswith("### ^GSPC"), f"Expected ### ^GSPC header, got: {md[:80]!r}"
-    assert "Latest price:" in md
-    assert "52-week range:" in md
+    values = _bullet_values(md)
+    assert any(re.match(r"[\d,.]+ \(as of \d{4}-\d{2}-\d{2}\)", value) for value in values)
+    assert any(re.fullmatch(r"[\d,.]+ - [\d,.]+", value) for value in values)
 
 
 @pytest.mark.skipif(not os.getenv("RUN_INTEGRATION_TESTS"), reason=_SKIP_REASON)

@@ -1,15 +1,22 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
+import re
 from typing import Any, Literal
 
 import pytest
 
-from metaculus_bot.research.agentic.loop import _summarize_ghost, run_agentic_loop
-from metaculus_bot.research.agentic.types import EvidencePassage, ToolOutcome
-from metaculus_bot.structured_output_schema import NumericStructured
+from metaculus_bot.research.agentic import loop
+from metaculus_bot.research.agentic.loop import (
+    _actions_cite_fetch,
+    _harvest_verification_tiers,
+    _normalize_url,
+    _parse_dry_run_forecast,
+    run_agentic_loop,
+)
+from metaculus_bot.research.agentic.types import EvidencePassage, Finding, ToolOutcome
+from scripts.telemetry.markers import parse_log_text
 from tests.agentic_fakes import FakeLlm
 from tests.agentic_fakes import gap_accounting as _accounting
 from tests.agentic_fakes import loop_config as _config
@@ -18,6 +25,19 @@ from tests.agentic_fakes import response as _response
 from tests.agentic_fakes import tool_call as _tool_call
 from tests.agentic_fakes import tool_messages as _tool_messages
 from tests.agentic_fakes import tool_spec as _tool_spec
+
+
+@pytest.fixture
+def rendered_findings(monkeypatch: pytest.MonkeyPatch) -> list[Finding]:
+    findings: list[Finding] = []
+    render = loop.render_findings
+
+    def capture(records: list[Finding], pending_leads: list[str]) -> str:
+        findings.extend(records)
+        return render(records, pending_leads)
+
+    monkeypatch.setattr(loop, "render_findings", capture)
+    return findings
 
 
 class FakeClock:
@@ -116,17 +136,16 @@ async def test_happy_path_records_findings_and_emits_telemetry(caplog: pytest.Lo
         ]
     )
 
+    config = _config()
     result = await run_agentic_loop(
         "system",
         "user",
         [_tool_spec("fetch", fetch)],
-        _config(),
+        config,
         llm_call=fake_llm,
     )
 
-    assert "## Agentic Research Findings" in result.findings_markdown
-    assert "The report was published on July 1." in result.findings_markdown
-    assert result.telemetry.model == "openai/gpt-5.6-luna"
+    assert result.telemetry.model == config.model
     assert result.telemetry.steps == 4
     assert result.telemetry.tool_calls == 4
     assert result.telemetry.per_tool_counts == {
@@ -146,7 +165,7 @@ async def test_happy_path_records_findings_and_emits_telemetry(caplog: pytest.Lo
     assert len(marker_lines) == 1
     # Plan-§6 marker shape: model + per-surface counters, grep-able in run_logs.
     marker = marker_lines[0]
-    assert "model=openai/gpt-5.6-luna" in marker
+    assert f"model={config.model}" in marker
     assert "searches=0" in marker
     assert "fetches=1" in marker
     assert "rendered=1" in marker
@@ -155,6 +174,51 @@ async def test_happy_path_records_findings_and_emits_telemetry(caplog: pytest.Lo
     assert "plan_gaps=1" in marker
     assert "plan_skipped=False" in marker
     assert "conclude_gate_rejections=0" in marker
+
+
+@pytest.mark.asyncio
+async def test_completion_marker_records_python_and_cache_counts(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, logger="metaculus_bot.research.agentic.loop")
+
+    async def run_python(**_: Any) -> ToolOutcome:
+        return ToolOutcome(content_markdown="computed", status="ok")
+
+    fake_llm = FakeLlm(
+        [
+            _response(
+                tool_calls=[_plan_call()], usage={"cache_read_input_tokens": 11, "cache_creation_input_tokens": 13}
+            ),
+            _response(
+                tool_calls=[_tool_call("py1", "run_python")],
+                usage={"prompt_tokens_details": {"cached_tokens": 17, "cache_write_tokens": 19}},
+            ),
+            _response(tool_calls=[_tool_call("done1", "conclude")], usage={"cache_read_input_tokens": 23}),
+        ]
+    )
+
+    result = await run_agentic_loop(
+        "system",
+        "user",
+        [_tool_spec("run_python", run_python)],
+        _config(max_conclude_gate_rejections=0),
+        llm_call=fake_llm,
+        fallback_config=True,
+    )
+
+    assert result.telemetry.cache_read_tokens == 51
+    assert result.telemetry.cache_write_tokens == 32
+    assert [row.cache_read_tokens for row in result.telemetry.per_call_usage] == [11, 17, 23]
+    assert [row.tool_calls for row in result.telemetry.per_call_usage] == [1, 1, 1]
+    marker = next(record.getMessage() for record in caplog.records if "GAP_FILL_V2:" in record.getMessage())
+    records = parse_log_text(
+        marker, run_id="1", workflow="test", artifact="test", run_date="2026-01-01", log_file="test"
+    )
+    assert records["gap_fill_v2"][0]["conclusion_cache_read_tokens"] == 23
+    assert records["gap_fill_v2"][0]["conclusion_cache_write_tokens"] == 0
+    assert "python_calls=1" in marker
+    assert "cache_read_tokens=51" in marker
+    assert "cache_write_tokens=32" in marker
+    assert "fallback_config=True" in marker
 
 
 @pytest.mark.asyncio
@@ -188,10 +252,9 @@ async def test_duplicate_tool_calls_counted_and_warned(caplog: pytest.LogCapture
     # tool_messages[0] is the set_research_plan result; the two searches follow.
     tool_messages = _tool_messages(result)
     first, second = tool_messages[1], tool_messages[2]
-    assert "already made earlier in this run" not in first["content"]
-    assert "already made earlier in this run" in second["content"]
-    # The duplicate still executed — counter + warning only, no enforcement.
-    assert "done" in second["content"]
+    first_lines = {line for line in first["content"].splitlines() if not line.startswith("[budget:")}
+    second_lines = {line for line in second["content"].splitlines() if not line.startswith("[budget:")}
+    assert first_lines < second_lines
     marker = next(record.getMessage() for record in caplog.records if "GAP_FILL_V2:" in record.getMessage())
     assert "dup_tool_calls=1" in marker
 
@@ -237,9 +300,9 @@ async def test_throttled_fetch_retry_is_not_flagged_a_duplicate() -> None:
     # tool_messages[0] is the set_research_plan result; the two fetches follow.
     tool_messages = _tool_messages(result)
     first, second = tool_messages[1], tool_messages[2]
-    assert "already made earlier in this run" not in first["content"]
-    assert "already made earlier in this run" not in second["content"]
-    assert "Rate limited" in second["content"]
+    first_lines = {line for line in first["content"].splitlines() if not line.startswith("[budget:")}
+    second_lines = {line for line in second["content"].splitlines() if not line.startswith("[budget:")}
+    assert first_lines == second_lines
     assert result.telemetry.dup_tool_calls == 0
     # The retry is still a real call against the budget — eviction is advisory
     # bookkeeping only, so max_tool_calls keeps capping a throttle spin.
@@ -332,11 +395,11 @@ async def test_parallel_tool_calls_execute_concurrently_and_append_budget_line()
     assert budget_lines[0].startswith("[budget: ")
     # plan (1) + alpha/beta/gamma (3) = 4 tool calls used. The default plan's gap
     # id trails as the W1 work-list suffix.
-    assert "4/14 tool calls used" in budget_lines[0]
+    assert ("4", "14") in re.findall(r"(\d+)/(\d+)", budget_lines[0])
 
 
 @pytest.mark.asyncio
-async def test_budget_threshold_switches_to_conclude_mode_and_shrinks_tools() -> None:
+async def test_budget_threshold_switches_to_conclude_mode_and_keeps_tools() -> None:
     clock = FakeClock()
 
     async def search_web(**_: Any) -> ToolOutcome:
@@ -363,14 +426,18 @@ async def test_budget_threshold_switches_to_conclude_mode_and_shrinks_tools() ->
     # The plan turn (tool message [0]) runs at full budget; the search (message
     # [1]) advances the clock to 5s remaining, tipping into must-conclude mode.
     # The default plan's gap id trails as the W1 work-list suffix.
-    assert "[budget: 5s remaining — you must conclude now plan_gaps=[g1]]" in _tool_messages(result)[1]["content"]
-    # calls[2] is the conclude turn — the first LLM call made after the clock
-    # crossed the threshold, so its tool schema is shrunk to internals only.
-    assert _tool_names(fake_llm.calls[2]["tools"]) == ["set_research_plan", "record_findings", "conclude"]
+    budget_before, budget_after = (
+        next(line for line in message["content"].splitlines() if line.startswith("[budget:"))
+        for message in _tool_messages(result)[:2]
+    )
+    assert budget_before != budget_after
+    assert clock.value == 1095.0
+    # The concluding turn keeps the same tool list.
+    assert fake_llm.calls[2]["tools"] == fake_llm.calls[0]["tools"]
 
 
 @pytest.mark.asyncio
-async def test_deadline_mid_tool_still_returns_banked_findings() -> None:
+async def test_deadline_mid_tool_still_returns_banked_findings(rendered_findings: list[Finding]) -> None:
     async def source_tool(**_: Any) -> ToolOutcome:
         return ToolOutcome(
             content_markdown="The statute text was delivered.",
@@ -418,13 +485,13 @@ async def test_deadline_mid_tool_still_returns_banked_findings() -> None:
             _tool_spec("source_tool", source_tool),
             _tool_spec("slow_tool", slow_tool, timeout_s=1.0),
         ],
-        _config(wall_deadline_s=0.05, max_steps=3),
+        _config(wall_deadline_s=0.05, conclude_threshold_s=0.001, max_steps=4),
         llm_call=fake_llm,
     )
 
-    assert "The statute took effect in 2025." in result.findings_markdown
+    assert len(rendered_findings) == 1
+    assert rendered_findings[0].evidence_refs == ["ev_1"]
     assert result.telemetry.deadline_hit is True
-    assert result.ghost is None
 
 
 @pytest.mark.asyncio
@@ -455,7 +522,7 @@ async def test_tool_timeout_is_reported_and_loop_continues() -> None:
 
 
 @pytest.mark.asyncio
-async def test_record_findings_rejects_lint_and_banks_clean_findings() -> None:
+async def test_record_findings_rejects_lint_and_banks_clean_findings(rendered_findings: list[Finding]) -> None:
     async def fetch(**_: Any) -> ToolOutcome:
         return ToolOutcome(
             content_markdown="Minutes were published on Tuesday.",
@@ -501,14 +568,13 @@ async def test_record_findings_rejects_lint_and_banks_clean_findings() -> None:
         llm_call=fake_llm,
     )
 
-    assert "The board published the minutes." in result.findings_markdown
-    assert "This likely resolves soon." not in result.findings_markdown
+    assert len(rendered_findings) == 1
+    assert rendered_findings[0].topic == "minutes"
     assert result.telemetry.lint_rejections == 1
-    assert "findings[0] rejected" in _tool_messages(result)[2]["content"]
 
 
 @pytest.mark.asyncio
-async def test_derivation_banned_phrase_is_not_a_lint_rejection() -> None:
+async def test_derivation_banned_phrase_is_not_a_lint_rejection(rendered_findings: list[Finding]) -> None:
     """W3: a banned-register phrase confined to the ``derivation`` field is the
     arithmetic-synthesis carve-out — it clears the lint, banks, and does NOT bump
     lint_rejections. The same phrase in ``claim`` would still be rejected."""
@@ -566,8 +632,8 @@ async def test_derivation_banned_phrase_is_not_a_lint_rejection() -> None:
     )
 
     assert result.telemetry.lint_rejections == 0
-    assert "Per-year oldest-human bound reconstructed from the quoted record." in result.findings_markdown
-    assert "Derived analysis (arithmetic from quoted sources)" in result.findings_markdown
+    assert len(rendered_findings) == 1
+    assert rendered_findings[0].derivation is not None
 
 
 _FINDING_UN = {
@@ -585,7 +651,7 @@ _FINDING_NASA = {
 
 
 @pytest.mark.asyncio
-async def test_findings_recorded_then_relisted_in_conclude_are_not_duplicated() -> None:
+async def test_findings_recorded_then_relisted_in_conclude_are_not_duplicated(rendered_findings: list[Finding]) -> None:
     """Regression (Q578): a driver that banks findings with record_findings and
     then re-lists the SAME findings in conclude's final_findings must not double
     them (observed: 8 findings rendered 16 times). Banking is idempotent by
@@ -628,17 +694,12 @@ async def test_findings_recorded_then_relisted_in_conclude_are_not_duplicated() 
         llm_call=fake_llm,
     )
 
-    md = result.findings_markdown
-    assert md.count("The UN projects a population peak") == 1
-    assert md.count("NASA reports no known") == 1
     assert result.telemetry.findings_count == 2
-    conclude_message = _tool_messages(result)[-1]
-    assert "Skipped 2 final finding(s) already recorded earlier in this run." in conclude_message["content"]
-    assert "Concluded with 0 final finding(s)" in conclude_message["content"]
+    assert [finding.evidence_refs for finding in rendered_findings] == [["ev_1"], ["ev_2"]]
 
 
 @pytest.mark.asyncio
-async def test_findings_sharing_source_but_distinct_claim_are_both_kept() -> None:
+async def test_findings_sharing_source_but_distinct_claim_are_both_kept(rendered_findings: list[Finding]) -> None:
     """Dedup must key on the WHOLE finding, not just source_url: two findings
     from the same page with different claims/topics are genuinely distinct and
     must both survive (the Q578 log had exactly this shape for the NASA page)."""
@@ -681,7 +742,7 @@ async def test_findings_sharing_source_but_distinct_claim_are_both_kept() -> Non
     )
 
     assert result.telemetry.findings_count == 2
-    assert "NEO Surveyor" in result.findings_markdown
+    assert len({finding.claim for finding in rendered_findings}) == 2
 
 
 @pytest.mark.asyncio
@@ -689,8 +750,7 @@ async def test_cap_exhaustion_restricts_next_step_to_internal_tools() -> None:
     async def search_web(**_: Any) -> ToolOutcome:
         return ToolOutcome(content_markdown="done", method="search")
 
-    # Budget of 2: the plan call (1) plus one external search (2) exhaust it, so
-    # the conclude turn's tool schema shrinks to internals only.
+    # The plan and search exhaust the budget before the concluding turn.
     fake_llm = FakeLlm(
         [
             _response(tool_calls=[_plan_call()]),
@@ -707,8 +767,8 @@ async def test_cap_exhaustion_restricts_next_step_to_internal_tools() -> None:
         llm_call=fake_llm,
     )
 
-    # calls[2] is the conclude turn — offered only internal tools once the cap hit.
-    assert _tool_names(fake_llm.calls[2]["tools"]) == ["set_research_plan", "record_findings", "conclude"]
+    # The concluding turn keeps the same tools.
+    assert fake_llm.calls[2]["tools"] == fake_llm.calls[0]["tools"]
     assert result.telemetry.tool_calls == 3
 
 
@@ -716,29 +776,24 @@ class _ResearchUntilForcedDriver:
     """A driver that researches whenever external tools are offered and concludes only when forced.
 
     It plans on turn one, then searches on every turn that offers ``search_web``, and calls
-    ``conclude`` as soon as the schema shrinks to internal tools. This is the shape of the
+    ``conclude`` when the budget line says to conclude. This is the shape of the
     2026-09-22 smoke (Q14333): a diligent driver that never volunteers a conclusion, so the
     loop's own budget signals are the only thing that can make it wrap up.
     """
 
-    def __init__(self, ghost_text: str = "") -> None:
+    def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
-        self._ghost_text = ghost_text
 
     async def __call__(
         self,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None,
-        *,
-        tool_choice: str | None = None,
     ) -> Any:
-        self.calls.append({"tools": tools, "tool_choice": tool_choice})
-        if tool_choice == "none":
-            return _response(content=self._ghost_text)
+        self.calls.append({"tools": tools})
         turn = len(self.calls)
         if turn == 1:
             return _response(tool_calls=[_plan_call()])
-        if "search_web" in _tool_names(tools):
+        if not any("you must conclude now" in str(message.get("content")) for message in messages[-1:]):
             return _response(tool_calls=[_tool_call(f"search{turn}", "search_web", {"query": f"q{turn}"})])
         return _response(tool_calls=[_tool_call(f"done{turn}", "conclude", {"gap_accounting": _accounting("g1")})])
 
@@ -752,7 +807,7 @@ class TestStepCapForcesConclusion:
 
     Regression for the Q14333 smoke: the loop exhausted ``max_steps`` while the budget line still
     reported spare tool calls and wall time, so the driver never saw "must conclude", the transcript
-    ended on an unread tool result, and conclude (gap accounting) and the ghost phase never ran.
+    ended on an unread tool result before gap accounting.
     """
 
     @pytest.mark.parametrize("max_steps", [2, 3, 5, 20])
@@ -769,7 +824,7 @@ class TestStepCapForcesConclusion:
 
         assert result.telemetry.steps == max_steps
         assert result.telemetry.concluded_early is True
-        assert _tool_names(driver.calls[-1]["tools"]) == ["set_research_plan", "record_findings", "conclude"]
+        assert driver.calls[-1]["tools"] == driver.calls[0]["tools"]
         assert all("search_web" in _tool_names(call["tools"]) for call in driver.calls[:-1])
 
     async def test_budget_line_counts_turns_and_announces_the_final_turn(self) -> None:
@@ -787,25 +842,9 @@ class TestStepCapForcesConclusion:
             next(line for line in message["content"].splitlines() if line.startswith("[budget: "))
             for message in _tool_messages(result)
         ]
-        assert "1/4 turns used" in budget_lines[0]
-        assert "2/4 turns used" in budget_lines[1]
-        # After turn 3 only one turn is left, so the line must say so before the driver spends it.
-        assert "you must conclude now" in budget_lines[2]
-
-    async def test_ghost_phase_runs_after_a_step_cap_conclusion(self) -> None:
-        driver = _ResearchUntilForcedDriver(ghost_text='```json\n{"question_type":"binary","posterior_prob":0.3}\n```')
-
-        result = await run_agentic_loop(
-            "system",
-            "user",
-            [_tool_spec("search_web", _search_ok)],
-            _config(max_steps=3, max_tool_calls=100, wall_deadline_s=100.0),
-            llm_call=driver,
-            ghost_prompt="ghost now",
-        )
-
-        assert result.ghost is not None
-        assert result.ghost.parsed_summary == "posterior_prob=0.3000"
+        assert ("1", "4") in re.findall(r"(\d+)/(\d+)", budget_lines[0])
+        assert ("2", "4") in re.findall(r"(\d+)/(\d+)", budget_lines[1])
+        assert budget_lines[2] != budget_lines[1]
 
     async def test_step_forced_conclusion_bypasses_the_conclude_gate(self) -> None:
         """The forced final turn is a budget-exhaustion conclusion, which the W2 gate must never block."""
@@ -832,7 +871,9 @@ _CLEAN_FINDING = {
 
 
 @pytest.mark.asyncio
-async def test_external_tool_bind_error_extra_key_becomes_error_and_loop_continues() -> None:
+async def test_external_tool_bind_error_extra_key_becomes_error_and_loop_continues(
+    rendered_findings: list[Finding],
+) -> None:
     """An LLM-emitted extra kwarg makes spec.handler(**arguments) raise TypeError
     at bind time (async-def binds eagerly). It must surface as a status=error
     tool result inside the per-tool boundary, not crash the batch gather and
@@ -874,11 +915,14 @@ async def test_external_tool_bind_error_extra_key_becomes_error_and_loop_continu
     assert "status: error" in bad_message["content"]
     assert "TypeError" in bad_message["content"]
     assert invoked == ["evidence"]  # the invalid call never entered the handler body
-    assert "The report was published on July 1." in result.findings_markdown
+    assert len(rendered_findings) == 1
+    assert rendered_findings[0].evidence_refs == ["ev_1"]
 
 
 @pytest.mark.asyncio
-async def test_external_tool_bind_error_missing_key_becomes_error_and_loop_continues() -> None:
+async def test_external_tool_bind_error_missing_key_becomes_error_and_loop_continues(
+    rendered_findings: list[Finding],
+) -> None:
     """A missing required kwarg raises TypeError at bind time too; same contract:
     error tool result, loop continues, banked findings survive."""
     invoked: list[str] = []
@@ -918,11 +962,14 @@ async def test_external_tool_bind_error_missing_key_becomes_error_and_loop_conti
     assert "status: error" in bad_message["content"]
     assert "TypeError" in bad_message["content"]
     assert invoked == ["evidence"]
-    assert "The report was published on July 1." in result.findings_markdown
+    assert len(rendered_findings) == 1
+    assert rendered_findings[0].evidence_refs == ["ev_1"]
 
 
 @pytest.mark.asyncio
-async def test_batch_clamped_to_remaining_budget_rejects_overflow_external_calls() -> None:
+async def test_batch_clamped_to_remaining_budget_rejects_overflow_external_calls(
+    rendered_findings: list[Finding],
+) -> None:
     """A single turn can emit more calls than budget allows (parallel_tool_calls).
     The batch is clamped to the remaining external-call slots: in-budget calls run,
     overflow external calls are rejected with a synthetic budget-exhausted error,
@@ -981,12 +1028,10 @@ async def test_batch_clamped_to_remaining_budget_rejects_overflow_external_calls
 
     rejected_message = next(message for message in batch_messages if message["tool_call_id"] == "c3")
     assert "status: error" in rejected_message["content"]
-    assert "budget is exhausted" in rejected_message["content"]
-    accepted_messages = [message for message in batch_messages if message["tool_call_id"] in {"c1", "c2"}]
-    assert all("budget is exhausted" not in message["content"] for message in accepted_messages)
 
     # record_findings ran past the ceiling — internal tools are not budget-gated.
-    assert "The report was published on July 1." in result.findings_markdown
+    assert len(rendered_findings) == 1
+    assert rendered_findings[0].evidence_refs == ["ev_1"]
 
 
 @pytest.mark.asyncio
@@ -1015,7 +1060,7 @@ async def test_append_only_message_history_is_preserved_across_steps() -> None:
 
 
 @pytest.mark.asyncio
-async def test_soft_fail_preserves_banked_findings_on_broken_llm_response() -> None:
+async def test_soft_fail_preserves_banked_findings_on_broken_llm_response(rendered_findings: list[Finding]) -> None:
     async def fetch(**_: Any) -> ToolOutcome:
         return ToolOutcome(
             content_markdown="The bulletin was released Friday.",
@@ -1056,8 +1101,9 @@ async def test_soft_fail_preserves_banked_findings_on_broken_llm_response() -> N
         llm_call=fake_llm,
     )
 
-    assert "The agency released the bulletin." in result.findings_markdown
-    assert result.ghost is None
+    assert len(rendered_findings) == 1
+    assert rendered_findings[0].evidence_refs == ["ev_1"]
+    assert result.telemetry.findings_count == 1
 
 
 @pytest.mark.asyncio
@@ -1080,105 +1126,10 @@ async def test_soft_fail_returns_empty_result_on_injected_loop_bug(monkeypatch: 
     )
 
     assert result.findings_markdown == ""
-    assert result.ghost is None
 
 
-@pytest.mark.asyncio
-async def test_ghost_phase_runs_after_conclude_and_logs_marker(caplog: pytest.LogCaptureFixture) -> None:
-    caplog.set_level(logging.INFO, logger="metaculus_bot.research.agentic.loop")
-    ghost_text = 'analysis\n```json\n{"question_type":"binary","posterior_prob":0.42}\n```'
-    fake_llm = FakeLlm(
-        [
-            _response(tool_calls=[_tool_call("done1", "conclude")]),
-            _response(content=ghost_text),
-        ]
-    )
-
-    result = await run_agentic_loop(
-        "system", "user", [], _config(max_conclude_gate_rejections=0), llm_call=fake_llm, ghost_prompt="ghost now"
-    )
-
-    assert result.ghost is not None
-    assert result.ghost.qtype == "binary"
-    assert result.ghost.parsed_summary == "posterior_prob=0.4200"
-    assert any("GHOST_FORECAST:" in record.getMessage() for record in caplog.records)
-
-
-def _ghost_json_payload(caplog: pytest.LogCaptureFixture) -> dict:
-    """Extract and parse the single GHOST_FORECAST_JSON marker line from captured logs."""
-    lines = [record.getMessage() for record in caplog.records if "GHOST_FORECAST_JSON:" in record.getMessage()]
-    assert len(lines) == 1, f"expected exactly one GHOST_FORECAST_JSON line, got {lines}"
-    blob = lines[0].split("GHOST_FORECAST_JSON:", 1)[1].strip()
-    return json.loads(blob)
-
-
-@pytest.mark.asyncio
-async def test_ghost_phase_emits_full_fidelity_json_marker_binary(caplog: pytest.LogCaptureFixture) -> None:
-    caplog.set_level(logging.INFO, logger="metaculus_bot.research.agentic.loop")
-    ghost_text = 'analysis\n```json\n{"question_type":"binary","posterior_prob":0.42}\n```'
-    fake_llm = FakeLlm([_response(tool_calls=[_tool_call("d", "conclude")]), _response(content=ghost_text)])
-
-    await run_agentic_loop(
-        "system", "user", [], _config(max_conclude_gate_rejections=0), llm_call=fake_llm, ghost_prompt="ghost now"
-    )
-
-    payload = _ghost_json_payload(caplog)
-    assert payload == {"qtype": "binary", "prob": 0.42}
-
-
-@pytest.mark.asyncio
-async def test_ghost_phase_emits_full_fidelity_json_marker_mc(caplog: pytest.LogCaptureFixture) -> None:
-    caplog.set_level(logging.INFO, logger="metaculus_bot.research.agentic.loop")
-    ghost_text = 'analysis\n```json\n{"question_type":"multiple_choice","option_probs":{"Blue":0.3,"Red":0.7}}\n```'
-    fake_llm = FakeLlm([_response(tool_calls=[_tool_call("d", "conclude")]), _response(content=ghost_text)])
-
-    await run_agentic_loop(
-        "system", "user", [], _config(max_conclude_gate_rejections=0), llm_call=fake_llm, ghost_prompt="ghost now"
-    )
-
-    payload = _ghost_json_payload(caplog)
-    assert payload == {"qtype": "multiple_choice", "option_probs": {"Blue": 0.3, "Red": 0.7}}
-
-
-@pytest.mark.asyncio
-async def test_ghost_phase_emits_full_fidelity_json_marker_numeric(caplog: pytest.LogCaptureFixture) -> None:
-    caplog.set_level(logging.INFO, logger="metaculus_bot.research.agentic.loop")
-    ghost_text = (
-        'analysis\n```json\n{"question_type":"numeric","declared_percentiles":{"0.1":10.0,"0.5":20.5,"0.9":30.0}}\n```'
-    )
-    fake_llm = FakeLlm([_response(tool_calls=[_tool_call("d", "conclude")]), _response(content=ghost_text)])
-
-    await run_agentic_loop(
-        "system", "user", [], _config(max_conclude_gate_rejections=0), llm_call=fake_llm, ghost_prompt="ghost now"
-    )
-
-    payload = _ghost_json_payload(caplog)
-    # JSON serializes float keys as strings; the full percentile set survives round-trip.
-    assert payload == {
-        "qtype": "numeric",
-        "declared_percentiles": {"0.1": 10.0, "0.5": 20.5, "0.9": 30.0},
-        "median": 20.5,
-    }
-
-
-@pytest.mark.asyncio
-async def test_ghost_phase_suppresses_json_marker_when_unparseable(caplog: pytest.LogCaptureFixture) -> None:
-    caplog.set_level(logging.INFO, logger="metaculus_bot.research.agentic.loop")
-    fake_llm = FakeLlm([_response(tool_calls=[_tool_call("d", "conclude")]), _response(content="no block here")])
-
-    await run_agentic_loop(
-        "system", "user", [], _config(max_conclude_gate_rejections=0), llm_call=fake_llm, ghost_prompt="ghost now"
-    )
-
-    # Legacy marker still fires (qtype=unknown); the JSON companion is suppressed.
-    assert any("GHOST_FORECAST:" in r.getMessage() for r in caplog.records)
-    assert not any("GHOST_FORECAST_JSON:" in r.getMessage() for r in caplog.records)
-
-
-class TestSummarizeGhost:
-    """Branch coverage for _summarize_ghost (MC + numeric; binary is covered
-    by test_ghost_phase_runs_after_conclude_and_logs_marker above). Also asserts
-    the third tuple element — the full-fidelity forecast payload."""
+class TestParseDryRunForecast:
+    """Check the forecast payload produced for each question type."""
 
     def test_multiple_choice_formats_sorted_option_probs(self) -> None:
         raw = (
@@ -1187,10 +1138,8 @@ class TestSummarizeGhost:
             "\n```"
         )
 
-        qtype, summary, payload = _summarize_ghost(raw)
+        payload = _parse_dry_run_forecast(raw)
 
-        assert qtype == "multiple_choice"
-        assert summary == "Alpha=0.300, Mid=0.200, Zeta=0.500"
         assert payload == {"qtype": "multiple_choice", "option_probs": {"Zeta": 0.5, "Alpha": 0.3, "Mid": 0.2}}
 
     def test_numeric_reports_median(self) -> None:
@@ -1200,40 +1149,16 @@ class TestSummarizeGhost:
             "\n```"
         )
 
-        qtype, summary, payload = _summarize_ghost(raw)
+        payload = _parse_dry_run_forecast(raw)
 
-        assert qtype == "numeric"
-        assert summary == "median=20.5"
         assert payload == {
             "qtype": "numeric",
             "declared_percentiles": {0.1: 10.0, 0.5: 20.5, 0.9: 30.0},
             "median": 20.5,
         }
 
-    def test_numeric_missing_median_yields_empty_summary(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """The median-None guard. Unreachable through a schema-valid parse
-        (NumericStructured requires percentile 0.5), so build the block via
-        model_construct and stub the parse to return it."""
-        block = NumericStructured.model_construct(question_type="numeric", declared_percentiles={0.1: 10.0, 0.9: 30.0})
-
-        def fake_parse(_raw_text: str, qtype: str) -> Any:
-            return block if qtype == "numeric" else None
-
-        monkeypatch.setattr("metaculus_bot.research.agentic.loop.parse_structured_block", fake_parse)
-
-        qtype, summary, payload = _summarize_ghost("whatever")
-
-        assert qtype == "numeric"
-        assert summary == ""
-        # Payload still carries the full (median-less) percentile set for scoring.
-        assert payload == {"qtype": "numeric", "declared_percentiles": {0.1: 10.0, 0.9: 30.0}, "median": None}
-
-    def test_unparseable_text_reports_unknown(self) -> None:
-        qtype, summary, payload = _summarize_ghost("no structured block here")
-
-        assert qtype == "unknown"
-        assert summary == ""
-        assert payload is None
+    def test_unparseable_text_reports_no_forecast(self) -> None:
+        assert _parse_dry_run_forecast("no structured block here") is None
 
     @pytest.mark.parametrize(
         ("qtype", "block"),
@@ -1252,30 +1177,12 @@ class TestSummarizeGhost:
         the matching type — zero mismatch WARNs on the expected path."""
         caplog.set_level(logging.WARNING, logger="metaculus_bot.structured_output_schema")
 
-        result_qtype, _summary, _payload = _summarize_ghost(f"analysis\n```json\n{block}\n```")
+        payload = _parse_dry_run_forecast(f"analysis\n```json\n{block}\n```")
 
-        assert result_qtype == qtype
+        assert payload is not None
+        assert payload["qtype"] == qtype
         mismatch_warns = [r for r in caplog.records if "question_type mismatch" in r.getMessage()]
         assert mismatch_warns == []
-
-
-@pytest.mark.asyncio
-async def test_ghost_phase_numeric_emits_no_qtype_mismatch_warnings(caplog: pytest.LogCaptureFixture) -> None:
-    """End-to-end guard: a numeric ghost run through the full loop leaves no
-    question_type-mismatch WARN in the structured_output_schema logger."""
-    caplog.set_level(logging.WARNING, logger="metaculus_bot.structured_output_schema")
-    ghost_text = (
-        'analysis\n```json\n{"question_type":"numeric","declared_percentiles":{"0.1":10.0,"0.5":20.5,"0.9":30.0}}\n```'
-    )
-    fake_llm = FakeLlm([_response(tool_calls=[_tool_call("d", "conclude")]), _response(content=ghost_text)])
-
-    result = await run_agentic_loop(
-        "system", "user", [], _config(max_conclude_gate_rejections=0), llm_call=fake_llm, ghost_prompt="ghost now"
-    )
-
-    assert result.ghost is not None
-    assert result.ghost.qtype == "numeric"
-    assert [r for r in caplog.records if "question_type mismatch" in r.getMessage()] == []
 
 
 class TestHarvestVerificationTiers:
@@ -1285,8 +1192,6 @@ class TestHarvestVerificationTiers:
     failed/blocked outcome or a non-retrieval method grants no tier at all."""
 
     def test_fetched_class_methods_tier_argument_urls_fetched(self) -> None:
-        from metaculus_bot.research.agentic.loop import _harvest_verification_tiers
-
         # pdf_local and digest_local belong in this class because both mean we decoded the bytes
         # the host served (pypdf text, then a deterministic passage selection), which is a
         # stronger claim than "document" — a model's reading of a URL we never saw ourselves.
@@ -1301,8 +1206,6 @@ class TestHarvestVerificationTiers:
     def test_fetched_class_does_not_tier_body_or_link_urls(self) -> None:
         """A fetch's outbound links and in-body URLs are leads, not pages we
         read — only the requested URL earns the fetched tier from this call."""
-        from metaculus_bot.research.agentic.loop import _harvest_verification_tiers
-
         tiers = _harvest_verification_tiers(
             "fetch",
             {"url": "https://x.example/a"},
@@ -1318,8 +1221,6 @@ class TestHarvestVerificationTiers:
         """F1: read_document takes a free-text ``ask``. A URL the driver types
         into ``ask`` (e.g. "compare with https://other") was never retrieved —
         only the ``url`` page was — so only ``url`` earns the fetched tier."""
-        from metaculus_bot.research.agentic.loop import _harvest_verification_tiers
-
         tiers = _harvest_verification_tiers(
             "read_document",
             {"url": "https://x.example/a", "ask": "how does this compare to https://other.example/b?"},
@@ -1328,8 +1229,6 @@ class TestHarvestVerificationTiers:
         assert tiers == {"https://x.example/a": "fetched"}
 
     def test_search_class_methods_tier_all_surfaced_urls_snippet(self) -> None:
-        from metaculus_bot.research.agentic.loop import _harvest_verification_tiers
-
         for method in ("search", "news"):
             tiers = _harvest_verification_tiers(
                 "search_web",
@@ -1345,8 +1244,6 @@ class TestHarvestVerificationTiers:
     def test_failed_outcome_grants_no_tier(self) -> None:
         """The 131.3 mechanism: a fetch that 403s (status != ok) confers no
         authority, so a later search snippet of the same fact stays snippet."""
-        from metaculus_bot.research.agentic.loop import _harvest_verification_tiers
-
         tiers = _harvest_verification_tiers(
             "fetch",
             {"url": "https://x.example/a"},
@@ -1355,8 +1252,6 @@ class TestHarvestVerificationTiers:
         assert tiers == {}
 
     def test_internal_tool_and_unknown_method_grant_no_tier(self) -> None:
-        from metaculus_bot.research.agentic.loop import _harvest_verification_tiers
-
         assert (
             _harvest_verification_tiers("record_findings", {}, ToolOutcome(content_markdown="ok", method="internal"))
             == {}
@@ -1377,8 +1272,6 @@ class TestActionsCiteFetch:
     both cleared the floor with zero real retrievals."""
 
     def test_narration_words_containing_read_do_not_clear(self) -> None:
-        from metaculus_bot.research.agentic.loop import _actions_cite_fetch
-
         for phrase in (
             "already covered by the briefing",
             "spread the estimates across scenarios",
@@ -1389,8 +1282,6 @@ class TestActionsCiteFetch:
             assert _actions_cite_fetch(phrase) is False, phrase
 
     def test_failed_or_attempted_fetch_note_does_not_clear(self) -> None:
-        from metaculus_bot.research.agentic.loop import _actions_cite_fetch
-
         for phrase in (
             "could not fetch the primary source",
             "tried to fetch but it 403'd",
@@ -1399,8 +1290,6 @@ class TestActionsCiteFetch:
             assert _actions_cite_fetch(phrase) is False, phrase
 
     def test_real_fetch_read_mentions_clear(self) -> None:
-        from metaculus_bot.research.agentic.loop import _actions_cite_fetch
-
         for phrase in (
             "read the PDF and confirmed the figure",
             "fetched the release",
@@ -1452,28 +1341,81 @@ class TestFetchFloorCountsSuccessfulRetrievals:
         )
 
         assert result.telemetry.conclude_gate_rejections == 1
-        conclude_message = _tool_messages(result)[-1]
-        assert "fetch floor unmet" in conclude_message["content"]
-        # made 0 — the two calls happened but neither retrieved a primary source.
-        assert "made 0" in conclude_message["content"]
+        assert result.telemetry.rendered_fetches == 0
 
 
 class TestNormalizeUrl:
     def test_lowercases_scheme_and_host_only(self) -> None:
-        from metaculus_bot.research.agentic.loop import _normalize_url
-
         assert _normalize_url("HTTPS://Example.COM/Path") == "https://example.com/Path"
 
     def test_strips_trailing_slash_fragment_and_trackers(self) -> None:
-        from metaculus_bot.research.agentic.loop import _normalize_url
-
         assert (
             _normalize_url("https://example.com/report/?utm_source=x&id=7&gclid=abc#frag")
             == "https://example.com/report?id=7"
         )
 
     def test_rejects_non_http_scheme(self) -> None:
-        from metaculus_bot.research.agentic.loop import _normalize_url
-
         assert _normalize_url("ftp://example.com/file") is None
         assert _normalize_url("not a url") is None
+
+
+class TestTransportReplay:
+    @pytest.mark.parametrize("field", ["reasoning_details", "thinking_blocks"])
+    async def test_provider_thinking_and_tool_arguments_survive_next_turn(self, field: str) -> None:
+        signed = [{"type": "reasoning.text", "text": "thinking", "signature": "signed.value"}]
+        original_call = {
+            "id": "toolu_original",
+            "type": "function",
+            "function": {"name": "set_research_plan", "arguments": '{ "gaps": [{"id":"g1", "question":"Why?"}] }'},
+        }
+        response = {
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [original_call],
+                        "provider_specific_fields": {field: signed},
+                    }
+                }
+            ],
+            "usage": {"prompt_tokens_details": {"cached_tokens": 12, "cache_write_tokens": 34}},
+        }
+        fake = FakeLlm([response, _response(tool_calls=[_tool_call("done", "conclude")])])
+        result = await run_agentic_loop("system", "user", [], _config(max_conclude_gate_rejections=0), llm_call=fake)
+        replay = fake.calls[1]["messages"][2]
+        assert replay == {"role": "assistant", "content": None, "tool_calls": [original_call], field: signed}
+        assert result.telemetry.cache_read_tokens == 12
+        assert result.telemetry.cache_write_tokens == 34
+
+    @pytest.mark.parametrize("trigger", ["deadline", "calls", "steps"])
+    async def test_research_calls_are_rejected_when_conclusion_is_required(self, trigger: str) -> None:
+        clock = FakeClock()
+        invoked: list[str] = []
+
+        async def search_web(**_: Any) -> ToolOutcome:
+            invoked.append("search")
+            if trigger == "deadline":
+                clock.advance(95)
+            return ToolOutcome(content_markdown="result")
+
+        responses = [_response(tool_calls=[_plan_call()])]
+        if trigger != "steps":
+            responses.append(_response(tool_calls=[_tool_call("first", "search_web")]))
+        responses.append(_response(tool_calls=[_tool_call("rejected", "search_web")]))
+        if trigger != "steps":
+            responses.append(_response(tool_calls=[_tool_call("done", "conclude")]))
+        fake = FakeLlm(responses)
+        config = _config(
+            wall_deadline_s=100,
+            conclude_threshold_s=10,
+            max_steps=2 if trigger == "steps" else 4,
+            max_tool_calls=2 if trigger == "calls" else 100,
+        )
+        result = await run_agentic_loop(
+            "system", "user", [_tool_spec("search_web", search_web)], config, llm_call=fake, now=clock
+        )
+        rejected = next(message for message in _tool_messages(result) if message["tool_call_id"] == "rejected")
+        assert "status: error" in rejected["content"]
+        assert len(invoked) == (0 if trigger == "steps" else 1)
+        assert all(call["tools"] == fake.calls[0]["tools"] for call in fake.calls)

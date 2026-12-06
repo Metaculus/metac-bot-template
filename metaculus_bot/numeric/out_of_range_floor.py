@@ -20,8 +20,8 @@ Where it applies: ``forecaster._aggregate_predictions``, the one seam every aggr
 mean, base-combine, stacker, single survivor) returns through, so it is the last touch before the
 publish gate, the comment and the ``NUMERIC_AGGREGATE`` marker read the distribution. Nowhere else:
 per-member forecasts are never touched
-(their ``MEMBER_FORECAST`` tails keep measuring what the models declared), and the backtest and
-ablation harnesses replay Metaculus questions and receive the same 2% floor.
+(their ``MEMBER_FORECAST`` tails keep measuring what the models declared), and offline
+backtests replay Metaculus questions and receive the same 2% floor.
 
 What it does, per side: an open tail under the floor is raised toward it, an open tail already at or
 above it is left alone (a tail is never reduced), and a closed bound stays at its exact 0.0 or 1.0

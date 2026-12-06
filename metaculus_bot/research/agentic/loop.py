@@ -1,4 +1,4 @@
-"""The gap-fill v2 driver loop: the turn loop, its internal tool handlers, and the ghost phase.
+"""The gap-fill v2 driver loop: the turn loop, its internal tool handlers, and its completion marker.
 
 ``run_agentic_loop`` is the entry point and ``_run_loop_body`` the turn loop;
 between them they own message management, the soft-fail/timeout wrapper, and the
@@ -17,8 +17,7 @@ What stays here rather than moving out is load-bearing, not leftover:
   ``...agentic.loop`` logger, so relocating them would silently re-key them.
 * The per-CALL handler dispatch, which reaches those handlers (moving it to
   ``dispatch`` would close an import cycle).
-* The ghost phase and ``_summarize_ghost``, whose ``parse_structured_block``
-  binding is a monkeypatch surface read through this module's globals.
+* The pre-research forecast parser used by the ``GHOST_PRE`` marker.
 """
 
 from __future__ import annotations
@@ -27,15 +26,18 @@ import asyncio
 import copy
 import json
 import logging
+import tempfile
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, Literal, get_args
 
 from pydantic import ValidationError
 
 from metaculus_bot.constants import GAP_FILL_V2_EVIDENCE_FINDING_MAX_CHARS
-from metaculus_bot.numeric.date_axis import format_epoch, to_epoch
+from metaculus_bot.numeric.date_axis import to_epoch
 from metaculus_bot.question_types import QuestionType
+from metaculus_bot.research.agentic import python_tool
 from metaculus_bot.research.agentic.artifact import detachment_lint, render_findings
 from metaculus_bot.research.agentic.dispatch import (
     _absorb_tool_results,
@@ -57,16 +59,23 @@ from metaculus_bot.research.agentic.gates import (
     _finding_content_key,
     _FindingsValidation,
 )
-from metaculus_bot.research.agentic.image_messages import bind_image_materialization
-from metaculus_bot.research.agentic.llm import LlmCall, build_default_llm_call
+from metaculus_bot.research.agentic.image_messages import (
+    bind_image_materialization,
+    image_reference_message,
+    image_source_urls,
+)
+from metaculus_bot.research.agentic.llm import DefaultLlmCall, LlmCall, build_default_llm_call
 from metaculus_bot.research.agentic.loop_state import (
     _budget_line,
     _extract_tool_calls,
+    _get_field,
     _LoopState,
     _must_conclude,
-    _parse_response_message,
+    _replay_response_message,
     _ToolCall,
     _ToolExecutionResult,
+    cache_token_usage,
+    parse_replay_message,
 )
 from metaculus_bot.research.agentic.provenance import (
     _SPAN_JOINER_MAX_CHARS,  # noqa: F401  # re-export: tests/test_agentic_gates.py imports it from this module
@@ -75,7 +84,7 @@ from metaculus_bot.research.agentic.provenance import (
     _iter_normalized_urls,
     _method_to_tier,  # noqa: F401  # re-export: tests/test_agentic_tools.py imports it from this module
     _normalize_quote_text,  # noqa: F401  # re-export: tests/test_agentic_gates.py imports it from this module
-    _normalize_url,  # noqa: F401  # re-export: tests/test_agentic_loop.py imports it from this module
+    _normalize_url,
 )
 from metaculus_bot.research.agentic.tool_schemas import (
     _INTERNAL_TOOL_NAMES,
@@ -83,16 +92,18 @@ from metaculus_bot.research.agentic.tool_schemas import (
     _tool_schemas,
 )
 from metaculus_bot.research.agentic.types import (
+    CallUsage,
+    ContinuationContext,
     Finding,
     FindingSupport,
-    GhostContext,
-    GhostForecast,
     LoopConfig,
     LoopResult,
+    LoopTelemetry,
     ResearchPlan,
     ToolOutcome,
     ToolSpec,
 )
+from metaculus_bot.research.image_assets import ImageView
 from metaculus_bot.structured_output_schema import (
     BinaryStructured,
     DateStructured,
@@ -105,11 +116,6 @@ from metaculus_bot.structured_output_schema import (
 logger = logging.getLogger(__name__)
 
 _NUDGE = "call conclude or use tools"
-
-# The two ghost markers; the v1 ghost's pair mirrors the plain ghost's shapes so one scorer reads both.
-_GHOST_MARKER = "GHOST_FORECAST"
-_GHOST_V1_MARKER = "GHOST_FORECAST_V1"
-_GHOST_TIMEOUT_S = 60.0
 
 
 def _materialize_text_proposal(raw: dict[str, Any], state: _LoopState) -> tuple[dict[str, Any] | None, str | None]:
@@ -126,6 +132,8 @@ def _materialize_text_proposal(raw: dict[str, Any], state: _LoopState) -> tuple[
         return None, (
             f"cited evidence exceeds {GAP_FILL_V2_EVIDENCE_FINDING_MAX_CHARS} characters; choose a smaller adequate set"
         )
+    if raw.get("evidence_kind") == "run_python" and any(item.retrieval_method != "run_python" for item in evidence):
+        return None, "run_python findings require computed evidence"
     source_url = raw.get("source_url")
     if source_url is not None and source_url != evidence[0].source_url:
         return None, "source_url disagrees with cited evidence_ref source"
@@ -196,7 +204,7 @@ def _validate_findings_payload(
         if not isinstance(raw_finding, dict):
             rejected.append(f"{label}[{index}] invalid: expected an object")
             continue
-        if raw_finding.get("evidence_kind", "text") == "text":
+        if raw_finding.get("evidence_kind", "text") in ("text", "run_python"):
             proposal, reason = _materialize_text_proposal(raw_finding, state)
             if reason is not None:
                 provenance_rejections += 1
@@ -244,25 +252,19 @@ async def _record_findings_tool(state: _LoopState, arguments: dict[str, Any]) ->
 
 
 def _summarize_dry_run(dry_run_forecast: dict[str, Any] | None) -> dict[str, Any] | None:
-    """Normalize the plan's dry-run forecast dict into the GHOST_FORECAST_JSON payload
-    shape, reusing the ghost parser so GHOST_PRE_JSON and GHOST_FORECAST_JSON are
-    directly comparable. Returns ``None`` when absent or unparseable (the JSON
-    marker line is then suppressed, same as the ghost path)."""
+    """Normalize a dry-run forecast for the GHOST_PRE_JSON marker."""
     if not isinstance(dry_run_forecast, dict):
         return None
-    # Fenced so the tested _summarize_ghost path parses it identically to a real ghost.
     raw_text = f"```json\n{json.dumps(dry_run_forecast, separators=(',', ':'))}\n```"
-    _qtype, _summary, forecast = _summarize_ghost(raw_text)
-    return forecast
+    return _parse_dry_run_forecast(raw_text)
 
 
 async def _set_research_plan_tool(state: _LoopState, arguments: dict[str, Any], config: LoopConfig) -> ToolOutcome:
     """Register the driver's turn-one research plan (W1).
 
     Stores ``state.research_plan`` (W2 reads its gaps for conclude-time
-    accounting) and emits the GHOST_PRE / GHOST_PRE_JSON telemetry — the pre-
-    research counterpart to the concluding ghost, so the pre/post delta measures
-    whether v2's research moved its own view.
+    accounting) and emits GHOST_PRE / GHOST_PRE_JSON before research, for comparison
+    with the continuation forecast.
     """
     gaps, gap_issues = _coerce_planned_gaps(arguments.get("gaps"), max_gaps=config.max_gaps)
     # Rejected, never stored, so the W1 and W2 gates stay armed: docs/agentic_gap_fill.md "The findings gates".
@@ -296,7 +298,7 @@ async def _set_research_plan_tool(state: _LoopState, arguments: dict[str, Any], 
     if forecast is not None:
         logger.info("%sGHOST_PRE_JSON: %s", state.log_prefix, json.dumps(forecast, separators=(",", ":")))
     elif raw_dry_run_forecast is not None:
-        # Non-random loss, not just a suppressed line: see docs/agentic_gap_fill.md on the ghost forecast.
+        # Non-random loss, not just a suppressed line: see docs/agentic_gap_fill.md on pre-research forecasts.
         logger.warning(
             "%sGHOST_PRE_JSON suppressed: dry_run_forecast did not parse into a structured forecast; "
             "this question's ghost pair will have no pre-research half",
@@ -432,8 +434,9 @@ async def _execute_tool_batch(
     state: _LoopState,
     config: LoopConfig,
     now: Callable[[], float],
+    must_conclude: bool,
 ) -> None:
-    admitted = _admit_tool_calls(tool_calls, state, config)
+    admitted = _admit_tool_calls(tool_calls, state, config, must_conclude=must_conclude)
     results = await asyncio.gather(
         *[_execute_one_tool_call(tool_call, tools_by_name, state, config, now=now) for tool_call in admitted.accepted]
     )
@@ -451,8 +454,6 @@ async def _execute_tool_batch(
 def _freeze_result(
     state: _LoopState,
     findings_markdown: str,
-    ghost: GhostForecast | None,
-    ghost_context: GhostContext | None = None,
 ) -> LoopResult:
     state.telemetry.findings_count = len(state.findings)
     state.telemetry.pending_leads_count = len(state.pending_leads)
@@ -460,10 +461,8 @@ def _freeze_result(
     state.telemetry.wall_s = max(0.0, state.telemetry.wall_s)
     return LoopResult(
         findings_markdown=findings_markdown,
-        ghost=ghost,
         telemetry=state.telemetry,
         transcript=copy.deepcopy(state.messages),
-        ghost_context=ghost_context,
         image_views=list(state.image_views_by_id.values()),
         image_sources={image_id: sorted(sources) for image_id, sources in state.image_sources_by_id.items()},
         image_observations=copy.deepcopy(state.image_observations_by_id),
@@ -475,11 +474,15 @@ def _log_completion(state: _LoopState, log_prefix: str) -> None:
     """Emit this run's single GAP_FILL_V2 marker line (fields: docs/agentic_gap_fill.md "Telemetry")."""
     per_tool = state.telemetry.per_tool_counts
     searches = per_tool.get("search_news", 0) + per_tool.get("search_web", 0)
+    conclusion_usage = (
+        state.telemetry.per_call_usage[-1] if state.explicit_conclude and state.telemetry.per_call_usage else None
+    )
     logger.info(
         "%sGAP_FILL_V2: model=%s steps=%s tool_calls=%s searches=%s fetches=%s rendered=%s reads=%s "
         "dup_tool_calls=%s deadline_hit=%s concluded_early=%s wall_s=%.2f findings=%s "
         "pending_leads=%s lint_rejections=%s provenance_rejections=%s quote_mismatch_warnings=%s "
-        "plan_gaps=%s plan_skipped=%s conclude_gate_rejections=%s error=%s",
+        "plan_gaps=%s plan_skipped=%s conclude_gate_rejections=%s python_calls=%s cache_read_tokens=%s "
+        "cache_write_tokens=%s fallback_config=%s conclusion_cache_read_tokens=%s conclusion_cache_write_tokens=%s error=%s",
         log_prefix,
         state.telemetry.model,
         state.telemetry.steps,
@@ -500,26 +503,22 @@ def _log_completion(state: _LoopState, log_prefix: str) -> None:
         state.telemetry.plan_gaps,
         state.telemetry.plan_skipped,
         state.telemetry.conclude_gate_rejections,
+        per_tool.get("run_python", 0),
+        state.telemetry.cache_read_tokens,
+        state.telemetry.cache_write_tokens,
+        state.fallback_config,
+        conclusion_usage.cache_read_tokens if conclusion_usage else 0,
+        conclusion_usage.cache_write_tokens if conclusion_usage else 0,
         state.telemetry.error,
     )
 
 
-# Derived, not restated: a question type added to the shared Literal reaches the ghost parser too.
+# Derive supported types from the shared question-type definition.
 _GHOST_QTYPES: tuple[QuestionType, ...] = get_args(QuestionType)
 
 
 def _declared_qtype(raw_text: str) -> QuestionType | None:
-    """Peek the ghost block's self-declared ``question_type`` without parsing it.
-
-    The ghost emits exactly one structured block that names its own
-    ``question_type`` (the schema discriminator). Reading it lets
-    ``_summarize_ghost`` parse only the matching type instead of trying all
-    three — the two non-matching attempts would otherwise trip
-    ``parse_structured_payload``'s ``question_type`` mismatch guard, which WARNs
-    by construction (a numeric ghost logged 2 such WARNs, an MC ghost 1). Returns
-    ``None`` when no block is present, the JSON is malformed, or the declared
-    type is missing/unsupported, so the caller can fall back to trying every type.
-    """
+    """Read the structured block's declared type before calling the matching parser."""
     raw = extract_json_block(raw_text)
     if raw is None:
         return None
@@ -533,125 +532,43 @@ def _declared_qtype(raw_text: str) -> QuestionType | None:
     return declared if declared in _GHOST_QTYPES else None
 
 
-def _summarize_ghost(raw_text: str) -> tuple[str, str, dict[str, Any] | None]:
-    """Parse the ghost's structured block once into ``(qtype, legacy_summary, forecast)``.
-
-    ``legacy_summary`` is the lossy human-readable string kept for the
-    back-compat ``GHOST_FORECAST`` marker. ``forecast`` is the full,
-    deterministically-parsable payload for the ``GHOST_FORECAST_JSON`` marker:
-    the posterior probability (binary), the complete option->prob dict (MC), or
-    the complete percentile->value dict plus the median (numeric). ``None`` when
-    no block parses — the JSON marker line is then suppressed and only the
-    legacy ``unknown``/``""`` marker is emitted.
-
-    Only the block's self-declared ``question_type`` is parsed (see
-    ``_declared_qtype``); the all-types fallback runs only when no type could be
-    read, keeping the mismatch-WARN path off the normal ghost flow.
-    """
-    declared = _declared_qtype(raw_text)
-    candidate_qtypes = (declared,) if declared is not None else _GHOST_QTYPES
+def _parse_dry_run_forecast(raw_text: str) -> dict[str, Any] | None:
+    """Parse a structured dry-run forecast into its telemetry representation."""
+    declared_type = _declared_qtype(raw_text)
+    candidate_qtypes = (declared_type,) if declared_type is not None else _GHOST_QTYPES
     for qtype in candidate_qtypes:
         block = parse_structured_block(raw_text, qtype)
         if isinstance(block, BinaryStructured):
-            prob = float(block.posterior_prob)
-            return "binary", f"posterior_prob={prob:.4f}", {"qtype": "binary", "prob": prob}
+            return {"qtype": "binary", "prob": float(block.posterior_prob)}
         if isinstance(block, MultipleChoiceStructured):
-            option_probs = {name: float(prob) for name, prob in block.option_probs.items()}
-            summary = ", ".join(f"{name}={prob:.3f}" for name, prob in sorted(option_probs.items()))
-            return "multiple_choice", summary, {"qtype": "multiple_choice", "option_probs": option_probs}
+            return {
+                "qtype": "multiple_choice",
+                "option_probs": {name: float(prob) for name, prob in block.option_probs.items()},
+            }
         if isinstance(block, NumericStructured) and block.declared_percentiles:
             declared = {float(pct): float(value) for pct, value in block.declared_percentiles.items()}
-            median = declared.get(0.5)
-            summary = "" if median is None else f"median={median}"
-            return "numeric", summary, {"qtype": "numeric", "declared_percentiles": declared, "median": median}
+            return {"qtype": "numeric", "declared_percentiles": declared, "median": declared.get(0.5)}
         if isinstance(block, DateStructured):
-            # Epoch seconds, the axis the date pipeline forecasts on, so the ghost scores like a published CDF.
             declared = {float(pct): to_epoch(moment) for pct, moment in block.declared_percentiles.items()}
-            median = declared.get(0.5)
-            summary = "" if median is None else f"median={format_epoch(median, '')}"
-            return "date", summary, {"qtype": "date", "declared_percentiles": declared, "median": median}
-    return "unknown", "", None
+            return {"qtype": "date", "declared_percentiles": declared, "median": declared.get(0.5)}
+    return None
 
 
-async def _run_ghost_phase(
-    *,
-    state: _LoopState,
-    ghost_prompt: str,
-    tools_json: list[dict[str, Any]],
-    llm_call: LlmCall,
-    log_prefix: str,
-) -> GhostForecast | None:
-    """Log the driver's post-research dry-run forecast (telemetry only, never published).
-
-    Interpretation guardrail (the retired design log (git history), "Score the archived gap-fill v2 ghost
-    forecasts"): the ghost is a SAME-MODEL (terra-low driver) counterfactual, NOT a
-    panel proxy. It measures whether the v2 findings alone, forecast by one cheap
-    model, land near truth — scored OFFLINE against resolution by
-    ``scripts/score_ghosts.py``. It genuinely diverges from the published ensemble
-    median (measured 2026-08-24 on 39 triple-era binaries: |ghost - panel| median
-    8 pp, non-zero on 37 of 39) but with NO systematic confidence direction — the
-    ghost-minus-panel confidence delta was -3.13 pp mean, CI95 [-6.37, +0.25], so the
-    old "a single low-effort model is over-decisive by construction" prediction is
-    unsupported and a negative ghost delta must not be explained away as expected
-    over-decisiveness. Either way, ghost-vs-published divergence is NOT an alarm
-    signal and must not gate a run — score it against resolution, not the panel.
-    """
-    state.messages.append({"role": "user", "content": ghost_prompt})
-    assistant_message = await _complete_ghost(state.messages, tools_json, llm_call, log_prefix, phase="Ghost phase")
-    if assistant_message is None:
-        return None
-    state.messages.append(assistant_message)
-    return _log_ghost(assistant_message, log_prefix, _GHOST_MARKER)
-
-
-async def _complete_ghost(
-    messages: list[dict[str, Any]],
-    tools_json: list[dict[str, Any]],
-    llm_call: LlmCall,
-    log_prefix: str,
-    *,
-    phase: str,
-) -> dict[str, Any] | None:
-    """One tool-forbidden ghost completion on the research turns' tool list, or None on timeout or failure."""
-    try:
-        # Same tool list as the last research turn, tools forbidden via tool_choice: the cached prefix keeps matching.
-        response = await asyncio.wait_for(llm_call(messages, tools_json, tool_choice="none"), timeout=_GHOST_TIMEOUT_S)
-        return _parse_response_message(response)
-    except TimeoutError:
-        logger.warning("%s%s timed out after %.0fs", log_prefix, phase, _GHOST_TIMEOUT_S)
-        return None
-    except Exception as exc:  # noqa: BLE001  # HARNESS-SCAN-EXEMPT-broad-except  # telemetry-only phase: a failed ghost must never cost the run its banked findings
-        logger.warning("%s%s failed: %s: %s", log_prefix, phase, type(exc).__name__, exc)
-        return None
-
-
-def _log_ghost(assistant_message: dict[str, Any], log_prefix: str, marker: str) -> GhostForecast:
-    """Parse a ghost answer once and log its lossy summary line plus the additive full-fidelity JSON companion."""
-    raw_text = assistant_message["content"]
-    qtype, parsed_summary, forecast = _summarize_ghost(raw_text)
-    ghost = GhostForecast(qtype=qtype, raw_text=raw_text, parsed_summary=parsed_summary)
-    logger.info("%s%s: qtype=%s summary=%s", log_prefix, marker, ghost.qtype, ghost.parsed_summary)
-    if forecast is not None:
-        logger.info("%s%s_JSON: %s", log_prefix, marker, json.dumps(forecast, separators=(",", ":")))
-    return ghost
-
-
-async def run_ghost_v1(context: GhostContext, ghost_prompt: str, *, log_prefix: str = "") -> GhostForecast | None:
-    """The v1 ghost: the plain ghost's brief plus gap-fill v1's section, branched off the pre-ghost transcript.
-
-    Sends the loop's transcript up to, not including, the plain ghost's prompt, so the driver
-    answers without seeing its own first ghost, on the same tool list with ``tool_choice="none"``
-    so the cached prefix keeps matching. Telemetry only, never published, never raises; logs
-    ``GHOST_FORECAST_V1`` and ``GHOST_FORECAST_V1_JSON`` in the plain ghost's shapes. What the
-    pair measures: docs/agentic_gap_fill.md "The ghost forecast".
-    """
-    messages = [*context.messages, {"role": "user", "content": ghost_prompt}]
-    assistant_message = await _complete_ghost(
-        messages, context.tools_json, context.llm_call, log_prefix, phase="v1 ghost phase"
+def _accumulate_cache_usage(telemetry: LoopTelemetry, response: Any, tool_call_count: int) -> None:
+    usage = _get_field(response, "usage")
+    cache_read, cache_write = cache_token_usage(response)
+    telemetry.per_call_usage.append(
+        CallUsage(
+            step=telemetry.steps + 1,
+            prompt_tokens=_get_field(usage, "prompt_tokens") or 0,
+            cache_read_tokens=cache_read,
+            cache_write_tokens=cache_write,
+            completion_tokens=_get_field(usage, "completion_tokens") or 0,
+            tool_calls=tool_call_count,
+        )
     )
-    if assistant_message is None:
-        return None
-    return _log_ghost(assistant_message, log_prefix, _GHOST_V1_MARKER)
+    telemetry.cache_read_tokens += cache_read
+    telemetry.cache_write_tokens += cache_write
 
 
 async def _run_loop_body(
@@ -660,23 +577,41 @@ async def _run_loop_body(
     tools: list[ToolSpec],
     config: LoopConfig,
     llm_call: LlmCall,
-    ghost_prompt: str | None,
+    continuation_call: LlmCall,
     log_prefix: str,
     now: Callable[[], float],
 ) -> LoopResult:
     tools_by_name = {tool.name: tool for tool in tools}
-    offered_tools: list[dict[str, Any]] = []
+    offered_tools = _tool_schemas(tools)
 
     while not state.stop_loop and state.telemetry.steps < config.max_steps:
-        offered_tools = _tool_schemas(tools, _must_conclude(state, config, now))
         response = await llm_call(state.messages, offered_tools)
-        assistant_message = _parse_response_message(response)
-        state.messages.append(assistant_message)
+        must_conclude = _must_conclude(state, config, now)
+        replay = _replay_response_message(response)
+        assistant_message = parse_replay_message(replay)
+        state.messages.append(replay)
+        _accumulate_cache_usage(state.telemetry, response, len(_extract_tool_calls(assistant_message)))
         state.telemetry.steps += 1
 
         tool_calls = _extract_tool_calls(assistant_message)
+        finish_reason = _get_field(_get_field(response, "choices")[0], "finish_reason")
+        if finish_reason == "refusal" or (
+            state.telemetry.steps == 1
+            and finish_reason == "stop"
+            and not assistant_message.get("content")
+            and not tool_calls
+        ):
+            state.telemetry.refusal = True
+            break
         if tool_calls:
-            await _execute_tool_batch(tool_calls, tools_by_name=tools_by_name, state=state, config=config, now=now)
+            await _execute_tool_batch(
+                tool_calls,
+                tools_by_name=tools_by_name,
+                state=state,
+                config=config,
+                now=now,
+                must_conclude=must_conclude,
+            )
             continue
 
         if state.nudged_for_no_action:
@@ -686,28 +621,38 @@ async def _run_loop_body(
         state.messages.append({"role": "user", "content": _NUDGE})
         state.nudged_for_no_action = True
 
-    state.telemetry.wall_s = now() - state.started_at_s
-    findings_markdown = render_findings(state.findings, state.pending_leads)
-    ghost: GhostForecast | None = None
-    ghost_context: GhostContext | None = None
-    if ghost_prompt is not None and state.explicit_conclude:
-        # Captured before the ghost turn, so a second ghost branches off the same cached prefix without seeing the first.
-        ghost_context = GhostContext(
-            messages=copy.deepcopy(state.messages), tools_json=offered_tools, llm_call=llm_call
-        )
-        ghost = await _run_ghost_phase(
-            state=state, ghost_prompt=ghost_prompt, tools_json=offered_tools, llm_call=llm_call, log_prefix=log_prefix
-        )
+    return _finalize_loop_exit(state, now, log_prefix, tools=offered_tools, llm_call=continuation_call, config=config)
 
-    _log_completion(state, log_prefix)
-    return _freeze_result(state, findings_markdown, ghost, ghost_context if ghost is not None else None)
+
+def _continuation_context(
+    state: _LoopState, tools: list[dict[str, Any]], llm_call: LlmCall, config: LoopConfig
+) -> ContinuationContext | None:
+    if not state.telemetry.steps:
+        return None
+    messages = copy.deepcopy(state.messages)
+    if messages[-1] == {"role": "user", "content": _NUDGE}:
+        messages.pop()
+    answered = {message.get("tool_call_id") for message in messages if message.get("role") == "tool"}
+    for message in list(messages):
+        for call in message.get("tool_calls", []):
+            if call["id"] not in answered:
+                messages.append({"role": "tool", "tool_call_id": call["id"], "content": "Tool call cancelled."})
+    return ContinuationContext(messages, tools, llm_call, config.model)
 
 
 # Jitter allowance for the deadline-versus-inner-timeout test below; see docs/agentic_gap_fill.md.
 _DEADLINE_SLOP_S = 0.5
 
 
-def _finalize_loop_exit(state: _LoopState, now_fn: Callable[[], float], log_prefix: str) -> LoopResult:
+def _finalize_loop_exit(
+    state: _LoopState,
+    now_fn: Callable[[], float],
+    log_prefix: str,
+    *,
+    tools: list[dict[str, Any]],
+    llm_call: LlmCall,
+    config: LoopConfig,
+) -> LoopResult:
     """Shared soft-fail tail for the deadline-hit and crash exits of the outer
     ``wait_for``: stamp elapsed wall time, render whatever findings were banked,
     emit the completion marker, and freeze. Callers set ``deadline_hit`` /
@@ -715,7 +660,9 @@ def _finalize_loop_exit(state: _LoopState, now_fn: Callable[[], float], log_pref
     state.telemetry.wall_s = now_fn() - state.started_at_s
     findings_markdown = render_findings(state.findings, state.pending_leads)
     _log_completion(state, log_prefix)
-    return _freeze_result(state, findings_markdown, None)
+    result = _freeze_result(state, findings_markdown)
+    result.continuation_context = _continuation_context(state, tools, llm_call, config)
+    return result
 
 
 async def run_agentic_loop(
@@ -725,9 +672,10 @@ async def run_agentic_loop(
     config: LoopConfig,
     *,
     llm_call: LlmCall | None = None,
-    ghost_prompt: str | None = None,
     log_prefix: str = "",
+    fallback_config: bool = False,
     now: Callable[[], float] | None = None,
+    initial_images: list[ImageView] | None = None,
 ) -> LoopResult:
     now_fn = now or time.monotonic
     base_call = llm_call or build_default_llm_call(config)
@@ -739,12 +687,32 @@ async def run_agentic_loop(
         started_at_s=now_fn(),
         deadline_at_s=now_fn() + config.wall_deadline_s,
         log_prefix=log_prefix,
+        fallback_config=fallback_config,
     )
     state.telemetry.model = config.model
+    for view in initial_images or []:
+        state.image_views_by_id.setdefault(view.image_id, view)
+        state.image_sources_by_id.setdefault(view.image_id, set()).update(image_source_urls(view))
+        state.image_observations_by_id.setdefault(view.image_id, []).append(view.metadata())
+    if state.image_views_by_id:
+        state.delivered_image_ids.update(state.image_views_by_id)
+        image_message = image_reference_message(state.image_views_by_id, label="Resolution-source images follow.")
+        state.messages[1]["content"] = [{"type": "text", "text": user_brief}, *image_message["content"]]
     call = bind_image_materialization(base_call, state.image_views_by_id, state.image_sources_by_id)
+    continuation_base = base_call.single_attempt if isinstance(base_call, DefaultLlmCall) else base_call
+    continuation_call = bind_image_materialization(
+        continuation_base, state.image_views_by_id, state.image_sources_by_id
+    )
     # Briefing URLs ground non-discrepancy findings only: docs/agentic_gap_fill.md "The findings gates".
     state.briefing_urls = set(_iter_normalized_urls(user_brief))
+    for sources in state.image_sources_by_id.values():
+        state.briefing_urls.update(url for source in sources if (url := _normalize_url(source)) is not None)
 
+    temporary_directory = tempfile.TemporaryDirectory(prefix="agentic-python-")
+
+    workspace_token = python_tool.workspace.set(
+        python_tool.PythonWorkspace(Path(temporary_directory.name), max_result_chars=config.max_result_chars)
+    )
     try:
         return await asyncio.wait_for(
             _run_loop_body(
@@ -752,7 +720,7 @@ async def run_agentic_loop(
                 tools=tools,
                 config=config,
                 llm_call=call,
-                ghost_prompt=ghost_prompt,
+                continuation_call=continuation_call,
                 log_prefix=log_prefix,
                 now=now_fn,
             ),
@@ -769,12 +737,29 @@ async def run_agentic_loop(
             logger.exception("%sAgentic loop hit a non-deadline TimeoutError; soft-failing", log_prefix)
             # Newline-sanitize: the marker regex captures error= to end-of-line.
             state.telemetry.error = repr(exc).replace("\n", " ")
-        return _finalize_loop_exit(state, now_fn, log_prefix)
+        return _finalize_loop_exit(
+            state,
+            now_fn,
+            log_prefix,
+            tools=_tool_schemas(tools) if state.telemetry.steps else [],
+            llm_call=continuation_call,
+            config=config,
+        )
     except Exception as exc:  # HARNESS-SCAN-EXEMPT-broad-except  # sanctioned package boundary: mirror v1 soft-fail contract and never raise past the harness except on cancellation
         logger.exception("%sAgentic loop failed; soft-failing to banked findings if any", log_prefix)
         # error= is the only field separating a crash from an idle run; sanitize for the marker regex.
         state.telemetry.error = repr(exc).replace("\n", " ")
-        return _finalize_loop_exit(state, now_fn, log_prefix)
+        return _finalize_loop_exit(
+            state,
+            now_fn,
+            log_prefix,
+            tools=_tool_schemas(tools) if state.telemetry.steps else [],
+            llm_call=continuation_call,
+            config=config,
+        )
+    finally:
+        python_tool.workspace.reset(workspace_token)
+        temporary_directory.cleanup()
 
 
-__all__ = ["LlmCall", "run_agentic_loop", "run_ghost_v1"]
+__all__ = ["LlmCall", "run_agentic_loop"]

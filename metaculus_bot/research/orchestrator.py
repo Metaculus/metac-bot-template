@@ -43,6 +43,7 @@ from metaculus_bot.constants import (
 from metaculus_bot.fallback_openrouter import _record_deprecation_if_matched
 from metaculus_bot.llm_retry import llm_error_fields
 from metaculus_bot.research import degradation_views
+from metaculus_bot.research.agentic.types import ResearchLoopResult
 from metaculus_bot.research.asknews_summarization import summarize_asknews
 from metaculus_bot.research.gap_fill_stages import run_gap_fill_passes
 from metaculus_bot.research.provider_diagnostics import (
@@ -96,8 +97,6 @@ class ResearchOrchestrator:
         self.provider_failure_count: int = 0
         # Alertable: ships raw articles as the briefing. See docs/research.md "Orchestrator implementation notes".
         self.summarizer_failure_count: int = 0
-        # Genuine v1 failures only, and alertable. See docs/research.md "Orchestrator implementation notes".
-        self.gap_fill_v1_error_count: int = 0
         # Genuine v2 crashes only, and alertable. See docs/research.md "Orchestrator implementation notes".
         self.gap_fill_v2_error_count: int = 0
         # Off-fast-path budget thinning, deduped. See docs/research.md "Orchestrator implementation notes".
@@ -114,7 +113,19 @@ class ResearchOrchestrator:
         self._research_budget_cut_seen.add(key)
         self.research_budget_cut_count += 1
 
-    async def run_research(self, question: MetaculusQuestion, time_budget: QuestionTimeBudget | None = None) -> str:
+    async def run_research(
+        self,
+        question: MetaculusQuestion,
+        time_budget: QuestionTimeBudget | None = None,
+    ) -> str:
+        research, _ = await self.run_research_with_loop(question, time_budget)
+        return research
+
+    async def run_research_with_loop(
+        self,
+        question: MetaculusQuestion,
+        time_budget: QuestionTimeBudget | None = None,
+    ) -> tuple[str, ResearchLoopResult | None]:
         """Build one question's research bundle, inside its time budget if it has one.
 
         ``time_budget`` is None for every caller that isn't the per-question
@@ -127,13 +138,13 @@ class ResearchOrchestrator:
         cache_key, cached = self._lookup_research_cache(question)
         if cached is not None:
             logger.info(f"Using cached research for question {cache_key}")
-            return cached
+            return cached, None
 
         async with self._concurrency_limiter:
             cache_key, cached = self._lookup_research_cache(question)
             if cached is not None:
                 logger.info(f"Using cached research for question {cache_key} (double-check)")
-                return cached
+                return cached, None
 
             fast_path = time_budget is not None and time_budget.fast_path
             providers = self._select_research_providers(fast_path=fast_path)
@@ -154,11 +165,15 @@ class ResearchOrchestrator:
                 # Off the fast path nothing else counts this. See docs/research.md "Orchestrator implementation notes".
                 self._record_research_budget_cut(question, fast_path=fast_path)
 
-            research, gap_fill_v2_payload = await self._run_gap_fill_passes(
-                question, research, fast_path=fast_path, time_budget=time_budget
+            research, gap_fill_v2_payload, v2_result = await self._run_gap_fill_passes(
+                question,
+                research,
+                fast_path=fast_path,
+                time_budget=time_budget,
+                resolution_image_urls=next(
+                    (r.details.get("image_urls", []) for r in provider_results if r.name == "resolution_source"), []
+                ),
             )
-
-            gap_fill_used = "## Targeted Gap-Fill (second pass)" in research
 
             # Deliberately kept out of the returned research. See docs/research.md "Orchestrator implementation notes".
             diagnostics_block = format_provider_diagnostics_block(provider_results)
@@ -181,7 +196,7 @@ class ResearchOrchestrator:
                         question_text=question.question_text,
                         research_text=research,
                         providers_used=provider_names,
-                        gap_fill_used=gap_fill_used,
+                        gap_fill_used=False,
                         provider_results=[asdict(r) for r in provider_results],
                         providers_attempted=provider_names,
                         providers_succeeded=[r.name for r in provider_results if r.status in SUCCEEDED_STATUSES],
@@ -194,7 +209,7 @@ class ResearchOrchestrator:
                 ):  # HARNESS-SCAN-EXEMPT-broad-except — archive write is best-effort; never blocks the forecast
                     logger.exception("Research sink failed for qid=%d; continuing", qid)
 
-            return research
+            return research, v2_result
 
     def pop_provider_diagnostics(self, qid: int | None) -> str:
         """Return-and-clear the comment-bound provider-diagnostics block for a question.
@@ -256,7 +271,7 @@ class ResearchOrchestrator:
             )
 
         if not fast_path and env_flag_enabled(GEMINI_SEARCH_ENABLED_ENV):
-            from metaculus_bot.research.gemini_search import (  # noqa: PLC0415  # HARNESS-SCAN-EXEMPT-function-level-import  # gated google-genai provider
+            from metaculus_bot.research.gemini_search import (  # noqa: PLC0415 reason: late binding for a patch surface
                 gemini_search_provider,
             )
 
@@ -269,28 +284,28 @@ class ResearchOrchestrator:
             )
 
         if env_flag_enabled(FINANCIAL_DATA_ENABLED_ENV):
-            from metaculus_bot.research.financial_data import (  # noqa: PLC0415  # HARNESS-SCAN-EXEMPT-function-level-import  # gated pandas/yfinance/fredapi provider
+            from metaculus_bot.research.financial_data import (  # noqa: PLC0415 reason: late binding for a patch surface
                 financial_data_provider,
             )
 
             providers.append((financial_data_provider(is_benchmarking=self._is_benchmarking), "financial_data"))
 
         if env_flag_enabled(TS_ANCHOR_ENABLED_ENV):
-            from metaculus_bot.research.timeseries_anchor import (  # noqa: PLC0415  # HARNESS-SCAN-EXEMPT-function-level-import  # gated numpy/pandas provider
+            from metaculus_bot.research.timeseries_anchor import (  # noqa: PLC0415 reason: late binding for a patch surface
                 timeseries_anchor_provider,
             )
 
             providers.append((timeseries_anchor_provider(is_benchmarking=self._is_benchmarking), "timeseries_anchor"))
 
         if env_flag_enabled(PREDICTION_MARKETS_ENABLED_ENV):
-            from metaculus_bot.research.prediction_market import (  # noqa: PLC0415  # HARNESS-SCAN-EXEMPT-function-level-import  # gated rapidfuzz/aiohttp provider
+            from metaculus_bot.research.prediction_market import (  # noqa: PLC0415 reason: late binding for a patch surface
                 prediction_market_provider,
             )
 
             providers.append((prediction_market_provider(is_benchmarking=self._is_benchmarking), "prediction_market"))
 
         if env_flag_enabled(RESOLUTION_SOURCE_ENABLED_ENV):
-            from metaculus_bot.research.resolution_source import (  # noqa: PLC0415  # HARNESS-SCAN-EXEMPT-function-level-import  # gated aiohttp/trafilatura provider
+            from metaculus_bot.research.resolution_source import (  # noqa: PLC0415 reason: late binding for a patch surface
                 resolution_source_provider,
             )
 
@@ -408,26 +423,21 @@ class ResearchOrchestrator:
         *,
         fast_path: bool,
         time_budget: QuestionTimeBudget | None,
-    ) -> tuple[str, dict | None]:
-        """Run both gap-fill passes and absorb their accounting into this bot's counters.
-
-        ``gap_fill_stages`` returns what happened rather than counting it, so this is
-        the one place a v1 or v2 crash bumps its corresponding error counter and the one place a
-        budget cut reaches ``_record_research_budget_cut`` (whose per-question dedup and
-        fast-path suppression then apply once, however many stages were cut).
-        """
+        resolution_image_urls: list[str] | None = None,
+    ) -> tuple[str, dict | None, ResearchLoopResult | None]:
+        """Run agentic research and record failures and budget cuts."""
         outcome = await run_gap_fill_passes(
             question,
             research,
             fast_path=fast_path,
             is_benchmarking=self._is_benchmarking,
             time_budget=time_budget,
+            resolution_image_urls=resolution_image_urls,
         )
-        self.gap_fill_v1_error_count += outcome.v1_errors
         self.gap_fill_v2_error_count += outcome.v2_errors
         if outcome.budget_cut:
             self._record_research_budget_cut(question, fast_path=fast_path)
-        return outcome.research, outcome.v2_payload
+        return outcome.research, outcome.v2_payload, outcome.v2_result
 
     # The attribute surface over ``degradation_views``. See docs/research.md "Orchestrator implementation notes".
     @property
