@@ -20,7 +20,7 @@ Last verified against the code on 2026-09-04.
 
 ## Roster-change history
 
-**2026-12-03 (agent forecaster, `agent-forecaster-2026-12`):** Opus 5.5 drives
+**2026-12-03 (agent forecaster, `agent_forecaster` sub-era from merge `2f50b5b` at 2026-12-06T01:56:19Z):** Opus 5.5 drives
 one research loop and continues to forecast; Astra 6.2 and Sol 6.1 at high read its
 transcript. Mantic normally uses the Opus agent alone. Binary and multiple choice use the
 mean, as do CDFs. The change removes gap-fill v1 and the Google forecaster slot. The era

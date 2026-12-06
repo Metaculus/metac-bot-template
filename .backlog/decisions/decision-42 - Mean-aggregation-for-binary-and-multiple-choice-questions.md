@@ -14,4 +14,4 @@ Accept the arithmetic mean for binary and multiple-choice forecasts on structura
 
 ## Consequences
 
-Binary and multiple-choice aggregation follows the same mean rule as the other question types in the `agent-forecaster-2026-12` era. The change is a design decision, not a claimed replay win.
+Binary and multiple-choice aggregation follows the same mean rule as the other question types in the `agent_forecaster` era. The change is a design decision, not a claimed replay win.

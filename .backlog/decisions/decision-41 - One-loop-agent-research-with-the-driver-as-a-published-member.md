@@ -14,4 +14,4 @@ Accept one loop: Opus 5.5 researches and then continues its own conversation as 
 
 ## Consequences
 
-Commits implementing the design include 7ac807c1 (loop transport and driver prompt), c53b5cad (roster and mean aggregation), 0fb085eb, 91a7a778 and 77400d62 (continuation and transcript), and ed82ce14 (bounded loop fallback and Mantic substitution). The roster or pipeline change opens the `agent-forecaster-2026-12` era at its merge-to-main committer timestamp. Backlog task-17 is overtaken by this decision.
+Commits implementing the design include 7ac807c1 (loop transport and driver prompt), c53b5cad (roster and mean aggregation), 0fb085eb, 91a7a778 and 77400d62 (continuation and transcript), and ed82ce14 (bounded loop fallback and Mantic substitution). The roster or pipeline change opens the `agent_forecaster` era at its merge-to-main committer timestamp. Backlog task-17 is overtaken by this decision.

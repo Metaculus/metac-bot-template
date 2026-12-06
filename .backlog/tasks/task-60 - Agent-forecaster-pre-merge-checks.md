@@ -1,10 +1,10 @@
 ---
 id: TASK-60
 title: 'Agent forecaster: pre-merge checks'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-04 18:05'
-updated_date: '2026-12-04 18:10'
+updated_date: '2026-12-06 01:59'
 labels: []
 dependencies: []
 priority: high
@@ -18,8 +18,8 @@ Branch prompt-cleanup-ablations-bench carries the agent-forecaster change (plan:
 
 1. Done 2026-12-05, run 47547060644 (binary, multiple choice, numeric, discrete; no date question): 12/12 members, 4/4 published, Opus `forecast_method=continuation` with cache reads, $4.39 on the shared key ($1.10/question) plus about $0.41 Gemini on the personal Google key. Red only because AskNews is out of credit (task-62). Original item: the operator must dispatch the paid GitHub Actions smoke (`test_bot.yaml`) across all question types. It replaces the plan's section-9 checks 2 and 3. Read the logs for Astra service and key/model attribution; per-question all-in cost against about $3; `GAP_FILL_V2` wall time, tool calls and cache-read tokens on at least one binary and one multiple-choice question; peer-transcript size; any `RESEARCH_LOOP_FALLBACK` or continuation-fallback reasons; and `forecast_method=continuation` for the Opus member.
 2. Dropped 2026-12-05: the operator declined a separate paid Mantic check of the direct Anthropic route (Mantic prizes are small; it is paid per question). The first scheduled Mantic run exercises that route.
-3. Push the branch (operator authorization) and get CI green.
-4. Add the era label `agent-forecaster-2026-12` to `metaculus_bot/performance_analysis/eras.py` at the merge-to-main committer timestamp.
+3. Done 2026-12-05: pushed, CI green on dc762829, merged as 2f50b5b.
+4. Done 2026-12-06: merge `2f50b5b` (PR #89, committer time 2026-12-06T01:56:19Z) is the `agent_forecaster` fine sub-era and the `triple_agent_forecaster` coarse bucket. Original item: add the era label to `metaculus_bot/performance_analysis/eras.py` at the merge-to-main committer timestamp.
 5. Optional `/review`: WI-2 (`run_python`), WI-5 parts 2-3, WI-7 and the telemetry job were verified by gates, not line-read.
 <!-- SECTION:DESCRIPTION:END -->
 

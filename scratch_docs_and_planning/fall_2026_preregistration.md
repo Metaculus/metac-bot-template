@@ -164,7 +164,7 @@ numbers are in `scratch/residual_2026-11-04/SYNTHESIS.md`.
 
 ## Amendment (2026-12-04, agent-forecaster change)
 
-A fifth mid-season configuration change opens the `agent-forecaster-2026-12` era at the merge-to-`main` committer timestamp. Opus 5.5 now drives the research loop and continues its conversation as a published member; Astra and Sol read the loop transcript. The Google forecaster slot and gap-fill v1 are removed, and the mean is used for binary and multiple-choice questions on structural grounds for the new panel. The 2026-12-03 replay was neutral on those types, so this change does not claim a measured aggregation gain. The era boundary is recorded as `agent-forecaster-2026-12` in `metaculus_bot/performance_analysis/eras.py` at merge time.
+A fifth mid-season configuration change opens the `agent_forecaster` era at the merge-to-`main` committer timestamp. Opus 5.5 now drives the research loop and continues its conversation as a published member; Astra and Sol read the loop transcript. The Google forecaster slot and gap-fill v1 are removed, and the mean is used for binary and multiple-choice questions on structural grounds for the new panel. The 2026-12-03 replay was neutral on those types, so this change does not claim a measured aggregation gain. The boundary is merge `2f50b5b` (PR #89) at 2026-12-06T01:56:19Z, recorded in `metaculus_bot/performance_analysis/eras.py` as the `agent_forecaster` fine sub-era and its own coarse bucket, `triple_agent_forecaster`, so fall-arm reads on `triple_fall_config` exclude it.
 
 ## Links
 

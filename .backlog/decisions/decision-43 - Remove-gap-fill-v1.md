@@ -14,4 +14,4 @@ Accept removal of gap-fill v1 as part of the one-loop agent forecaster change. T
 
 ## Consequences
 
-The gap-fill v1 implementation and its v1-only configuration are removed in the same change. The fall preregistration records the resulting change in the `agent-forecaster-2026-12` era. Backlog tasks task-10 and task-17 are overtaken by decisions 43 and 41, respectively.
+The gap-fill v1 implementation and its v1-only configuration are removed in the same change. The fall preregistration records the resulting change in the `agent_forecaster` era. Backlog tasks task-10 and task-17 are overtaken by decisions 43 and 41, respectively.

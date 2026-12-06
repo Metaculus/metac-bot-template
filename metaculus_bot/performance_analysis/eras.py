@@ -55,8 +55,12 @@ FALL_GEMINI4_HYDROGEN_MERGED_AT = datetime(2026, 11, 13, 12, 43, 2, tzinfo=UTC)
 FALL_GEMINI4_CARBON_MERGED_AT = datetime(2026, 11, 13, 14, 36, 58, tzinfo=UTC)
 # 79c1d7a, PR #85: the Google forecaster back to gemini-4-argon (default effort) after Carbon missed the soft deadline.
 FALL_GEMINI4_ARGON_RETURN_MERGED_AT = datetime(2026, 11, 14, 8, 11, 0, tzinfo=UTC)
+# b87365b, PR #80: the labelled market metadata cell and the count-process prompt rule.
+FALL_MARKET_METADATA_MERGED_AT = datetime(2026, 11, 6, 1, 53, 38, tzinfo=UTC)
 # 87590c8, PR #87: four forecasters (Fable 5.2 added), stated open-bound tails, the 2% Metaculus tail floor.
 FALL_FOUR_MEMBER_MERGED_AT = datetime(2026, 11, 25, 6, 47, 15, tzinfo=UTC)
+# 2f50b5b, PR #89: the Opus research loop as a published member, Astra and Sol, mean aggregation for every type.
+AGENT_FORECASTER_MERGED_AT = datetime(2026, 12, 6, 1, 56, 19, tzinfo=UTC)
 
 # 9f1175c (grid-scaled max-step for discrete CDF resampling) rode b4e9df0: one instant, two gates.
 GRID_SCALED_MAX_STEP_MERGED_AT = B4E9DF0_MERGED_AT
@@ -77,21 +81,24 @@ BOUNDARIES_UTC: dict[str, str] = {
     "fall_gpt61_sol_6489289": FALL_GPT61_SOL_MERGED_AT.isoformat(),
     "fall_gemini4_argon_28e82b6": FALL_GEMINI4_ARGON_MERGED_AT.isoformat(),
     "fall_terra_research_2c45ed7": FALL_TERRA_RESEARCH_MERGED_AT.isoformat(),
+    "fall_market_metadata_b87365b": FALL_MARKET_METADATA_MERGED_AT.isoformat(),
     "fall_gemini4_hydrogen_e5b3b52": FALL_GEMINI4_HYDROGEN_MERGED_AT.isoformat(),
     "fall_gemini4_carbon_fdc1483": FALL_GEMINI4_CARBON_MERGED_AT.isoformat(),
     "fall_gemini4_argon_return_79c1d7a": FALL_GEMINI4_ARGON_RETURN_MERGED_AT.isoformat(),
     "fall_four_member_87590c8": FALL_FOUR_MEMBER_MERGED_AT.isoformat(),
+    "agent_forecaster_2f50b5b": AGENT_FORECASTER_MERGED_AT.isoformat(),
     "linters_eded193_not_a_boundary": LINTERS_MERGED_AT.isoformat(),
 }
 
 SuberaTable = Sequence[tuple[str, datetime]]
 
-# The coarse partition of the triple era; every fall sub-era pools into triple_fall_config.
+# The coarse partition of the triple era; fall sub-eras pool into triple_fall_config, the agent forecaster opens its own.
 TRIPLE_SUBERA_TABLE: SuberaTable = (
     ("triple_pre_market", B4E9DF0_MERGED_AT),
     ("triple_ranked_market", RANKED_MARKET_MERGED_AT),
     ("triple_time_budget", TIME_BUDGET_MERGED_AT),
     ("triple_fall_config", FALL_CONFIG_MERGED_AT),
+    ("triple_agent_forecaster", AGENT_FORECASTER_MERGED_AT),
 )
 # The fine partition, one tag per configuration a resolved question can be compared under.
 FINE_SUBERA_TABLE: SuberaTable = (
@@ -106,10 +113,12 @@ FINE_SUBERA_TABLE: SuberaTable = (
     ("fall_gpt61_sol", FALL_GPT61_SOL_MERGED_AT),
     ("fall_gemini4_argon", FALL_GEMINI4_ARGON_MERGED_AT),
     ("fall_terra_research", FALL_TERRA_RESEARCH_MERGED_AT),
+    ("fall_market_metadata", FALL_MARKET_METADATA_MERGED_AT),
     ("fall_gemini4_hydrogen", FALL_GEMINI4_HYDROGEN_MERGED_AT),
     ("fall_gemini4_carbon", FALL_GEMINI4_CARBON_MERGED_AT),
     ("fall_gemini4_argon_return", FALL_GEMINI4_ARGON_RETURN_MERGED_AT),
     ("fall_four_member", FALL_FOUR_MEMBER_MERGED_AT),
+    ("agent_forecaster", AGENT_FORECASTER_MERGED_AT),
     # A new sub-era is one appended row: (<name>, <merge-to-main committer timestamp>).
 )
 
