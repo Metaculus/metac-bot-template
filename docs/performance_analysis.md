@@ -2005,7 +2005,7 @@ multiple choice are compared on the median and the mean. Each rule's log score c
 `replay_subset_score`, and the probability it put on the outcome from `replay_subset_outcome_probability`, which reads
 the same aggregate, so the spot-peer change (`spot_peer_delta`, mean or blend against the median) and the score always
 describe one curve. Summaries never pool research source classes. Within each source class and family there are three
-cuts: every eligible question, the triple era, and the current four-member roster (the `fall_four_member` sub-era). Each cut reports the mean score, the mean of
+cuts: every eligible question, the triple era, and the four-member roster that preceded the agent forecaster (the `fall_four_member` sub-era). Each cut reports the mean score, the mean of
 the worst 10% of questions and the minimum for every rule, the summed change by where the outcome fell under the median
 (outside the range, the lower or upper 10% tail, or the centre), and the ten worst questions under the median. When a cut
 spans at least two tournaments and twenty questions it also gets the shared hierarchical paired fit

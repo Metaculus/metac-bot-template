@@ -310,14 +310,17 @@ driver selects and reads content.
 
 ### Image leads and same-driver image reading
 
-HTML fetches may expose up to three likely image URLs from figure captions or
+Images that the resolution-source fetcher retrieved for the question are attached to the
+driver's opening brief without a tool call, up to `GAP_FILL_INITIAL_RESOLUTION_IMAGE_MAX` (three),
+with a `RESOLUTION_IMAGE_CACHE_MISS` warning for one whose bytes are not in the run cache.
+HTML fetches may expose up to `GAP_FILL_IMAGE_MAX_LEADS` (eight) likely image URLs from figure captions or
 descriptive `alt` text. The adjacent metadata is untrusted and explicitly says
-that pixels have not been read. The driver calls `view_image(url, crop=None)` to
-inspect one. When the URL itself is an image, `fetch(url)` and
+that pixels have not been read. The driver calls `view_image(images=[{"url": ..., "crop": ...}])` to
+inspect up to `GAP_FILL_IMAGE_MAX_PER_CALL` (four) of them in one call. When the URL itself is an image, `fetch(url)` and
 `read_document(url, ask)` immediately deliver its pixels through the same view
 path as `view_image`; these calls do not return navigation instructions and do
 not fall through to the paid document reader. All three tools share one budget
-of four distinct normalized PNG hashes per question, including crops; duplicate
+of `GAP_FILL_IMAGE_MAX_VIEWS` (eight) distinct normalized PNG hashes per question, including crops; duplicate
 pixels reuse their image ID. `view_image` reuses acquired bytes or obtains them
 through the shared ladder, then normalizes them to a metadata-free PNG. Static
 PNG, JPEG, WebP, BMP, and GIF are supported; SVG and all animated formats,
@@ -699,7 +702,7 @@ Defaults are deliberately not reproduced here. Read them off the definitions in
 | Env var | What it controls |
 | --- | --- |
 | `GAP_FILL_V2_ENABLED` | Master switch. Off unless set; on in the six bot workflows. |
-| `GAP_FILL_V2_DRIVER_MODEL` | The driver LLM. Opus at medium effort by default. |
+| `GAP_FILL_V2_DRIVER_MODEL` | The driver LLM. Opus by default, at high effort since 2026-12-05. |
 | `GAP_FILL_V2_DRIVER_EFFORT` | Driver reasoning effort. |
 | `GAP_FILL_V2_READER_MODEL` | The `read_document` backend model on the native google-genai path. |
 | `GAP_FILL_V2_MAX_TOOL_CALLS` | Tool-call budget. |

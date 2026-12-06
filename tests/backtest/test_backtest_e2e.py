@@ -7,7 +7,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from metaculus_bot.backtest import cli, report, runner
+from metaculus_bot.backtest import batch_call, cli, report, runner
 from metaculus_bot.backtest.batch_call import BatchCoordinator
 from metaculus_bot.backtest.experiments import cross_pollination_analysis
 from metaculus_bot.backtest.legacy import convert_legacy_run
@@ -29,6 +29,7 @@ from tests.backtest.backtest_fakes import FakeBatchServer, first_reply, write_fa
 def test_experiment_end_to_end(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, experiment: str, real_fit: bool
 ) -> None:
+    monkeypatch.setattr(batch_call, "NOT_FOUND_BACKOFF_SECONDS", 0)
     if not real_fit:
 
         def fake_fit(rows, **kwargs):

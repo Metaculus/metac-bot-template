@@ -1,4 +1,5 @@
 import logging
+import threading
 import time
 from typing import ClassVar
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -1592,16 +1593,21 @@ class TestProbeCannotOutlastItsBudget:
         not subtracted from ``alertable``.
         """
 
+        release_probe = threading.Event()
+
         def never_answers() -> DonatedKeyState:
-            time.sleep(5.0)  # far past the patched cap; the wait_for must not wait for it
+            release_probe.wait(timeout=3.0)
             return DonatedKeyState.DRAINED
 
         monkeypatch.setattr(fallback_openrouter, "classify_donated_key_state", never_answers)
 
         started = time.monotonic()
-        await fallback_openrouter.record_donated_key_fallback(
-            "openrouter/openai/gpt-5.6-sol", Exception(PRODUCTION_KEY_LIMIT_403)
-        )
+        try:
+            await fallback_openrouter.record_donated_key_fallback(
+                "openrouter/openai/gpt-5.6-sol", Exception(PRODUCTION_KEY_LIMIT_403)
+            )
+        finally:
+            release_probe.set()
         elapsed = time.monotonic() - started
 
         assert elapsed < 2.0, f"probe held the fallback for {elapsed:.1f}s despite a 0.2s cap"

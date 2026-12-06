@@ -17,21 +17,21 @@ run, surface the exact command and rough cost, then stop.
 
 | Ask before running | Cost |
 |---|---|
-| `make run` / `python main.py` in any live mode (`test_questions`, `tournament`, `metaculus_cup`, `minibench`, `mantic`) | estimated ~$3/question on Metaculus, ~$1.50 on Mantic, pending probes; spends credits AND publishes |
+| `make run` / `python main.py` in any live mode (`test_questions`, `tournament`, `metaculus_cup`, `minibench`, `mantic`) | measured $1.10/question on the shared key (2026-12-05 smoke, 4 questions, Opus at medium effort before its move to high) plus Gemini on the personal key; Mantic ~$1.50/question estimated, unmeasured; spends credits AND publishes |
 | `make run_mantic`, `make run_mantic_one POST=<id>` (`--mode mantic`, `--only-posts`) | estimated ~$1.50/question pending probes, publishes to Mantic Crucible, PERSONAL keys only: needs `DONATED_OPENROUTER_KEY_ENABLED=false`, fails shut without it |
 | `make backtest ARGS="run --run-dir <dir> --experiment <name> --budget-usd <X> --i-accept-spend"` | forecaster calls on archived research plus salvage-parser calls; no publish; refuses without both flags; the budget caps this one invocation; `--batch-api` costs about half the sync rate and a submitted batch cannot be cancelled; the free `plan` subcommand prints the estimate to quote |
 | `make test_live` | the only suite leaving the network; a `:free` slug, so cents, but real calls needing a key |
-| `make probe_forecaster_timing ARGS="--qid <id> --model <name> --i-accept-spend"` | one forecaster call; roughly $0.10 Argon or $0.50 Fable |
-| `make probe_agent_forecaster ARGS="--qid <id> --i-accept-spend"` | live agent forecaster; about $1.20/question with `--loop-only`, about $2.75/question with all three forecasters; no publish |
+| `make probe_forecaster_timing ARGS="--qid <id> --model <name> --i-accept-spend"` | one call to a current roster member; price it from `FORECASTER_BACKTEST_ROUTES` in `llm_configs.py` |
+| `make probe_agent_forecaster ARGS="--qid <id> --i-accept-spend"` | live agent forecaster; plan estimates of about $1.20/question with `--loop-only` and about $2.75/question with all three forecasters; no publish |
 | `uv run python scripts/probes/gemini_verify.py --i-accept-spend` | three live google-genai calls, personal AI Studio key; refuses without the flag |
 | Any bot workflow run or dispatch (`run_bot_on_*.yaml`, `test_bot*.yaml`); any edit to a `schedule:` block or to a research or model flag that adds runs or raises per-run cost | spends and publishes exactly as a local run |
 | `make cronjob_dispatch_setup ARGS="--apply"` | every firing it adds is a paid, publishing bot run |
 | `fetch_diagnostic.yaml` dispatch | cannot spend or publish by construction, but burns Actions minutes and probes federal hosts from the runner IP |
 | Any one-off script reaching a research provider or the ensemble | same rule |
 
-Inside a paid run the resolution-source ladder is itself paid: `page_digest_extractor` and each gap-fill `read_document`
-make their own OpenRouter calls, and the Gemini `url_context` rung spends the personal `GOOGLE_API_KEY` up to
-`RESOLUTION_SOURCE_URL_CONTEXT_MAX_ATTEMPTS` per question. Two enablement facts: `run_bot_on_minibench.yaml` is
+Inside a paid run the resolution-source ladder is itself paid: `page_digest_extractor` makes its own OpenRouter
+calls, and the Gemini `url_context` rung, like the research loop's `read_document`, spends the personal
+`GOOGLE_API_KEY`, up to `RESOLUTION_SOURCE_URL_CONTEXT_MAX_ATTEMPTS` per question on the ladder. Two enablement facts: `run_bot_on_minibench.yaml` is
 `disabled_manually` by operator design and has never been enabled, so minibench questions with zero bot forecasts are
 expected and not worth raising, and the Metaculus Cup workflow is enabled for fall 2026. `gh` needs
 `--repo No-Stream/nostreambot-metaculus-bot`. Detail: `docs/operations.md`.
@@ -57,9 +57,9 @@ pytest-asyncio**, self-contained, no keys in CI. Copy `.env.template` to `.env`;
 ## What this repo is, and where things live
 
 A fork of the Metaculus starter template on the `forecasting-tools` framework. Per question it gathers research from
-several providers in parallel, runs a small ensemble of frontier LLMs for independent forecasts, combines them, and
-publishes the result as a comment. `--mode mantic` runs the same pipeline against Mantic's Crucible competition, a
-Metaculus fork with the same API shape, through a swapped platform client. Aggregation defaults to
+several providers in parallel, runs a small ensemble of frontier LLMs, combines their forecasts, and publishes the
+result as a comment. `--mode mantic` runs the same pipeline against Mantic's Crucible competition, a Metaculus fork
+with the same API shape, through a swapped platform client. Aggregation defaults to
 `CONDITIONAL_STACKING`, but **stacking is disabled in production, so prod publishes the mean of member forecasts
 for every question type**, including the pointwise mean of CDFs for numeric, discrete and date questions.
 
@@ -82,7 +82,7 @@ Per question, in `forecaster.py:_research_and_make_predictions`. Stage by stage:
 
 0. **Time budget** from close time, before any spend: it can skip the question, take a fast path dropping the slow
    optional providers and the agentic research loop, or cancel stragglers. Logs `TIME_BUDGET`.
-1. **Research**: one primary provider by priority and env-gated add-ons in parallel, then an Opus agentic loop.
+1. **Research**: AskNews as the only primary provider and env-gated add-ons in parallel, then an Opus agentic loop.
 2. **Forecaster fan-out**: Opus continues its research conversation; Astra and Sol read the bundle and loop transcript.
    Under `FORECASTER_SOFT_DEADLINE`, values are read out of a fenced STRUCTURED FORECAST block by the
    extraction ladder. A Mantic question on an enumerable grid (`elicit_per_bin`) is elicited PER BIN instead and
@@ -183,8 +183,9 @@ Each has cost real work at least once. The group's pointer carries the reasoning
 ## Development, commits, API notes
 
 `uv sync --dev` (or `make install`), then `uv run <cmd>`; the Makefile is authoritative for what exists.
-`make precommit_install` adds the Ruff hooks on commit plus a `pytest-full-suite` pre-push hook, per-push because the
-suite takes about 105 s. `make audit` is osv-scanner over `uv.lock`, blind to the libcurl and BoringSSL binaries
+`make precommit_install` adds the Ruff hooks on commit plus a parallel default-suite pre-push hook matching CI.
+On a 12-core machine, `make test` took 65–69 s and the coverage-enabled hook took 132 s; `make test_slow` runs sampler
+tests separately. `make audit` is osv-scanner over `uv.lock`, blind to the libcurl and BoringSSL binaries
 vendored inside the `curl_cffi` wheel, so a libcurl CVE surfaces only through a `curl_cffi` bump. For autonomous
 stretches use the environment's goal tool (or `/loop`) to keep multi-phase work moving until the objective is complete,
 and wait on running subagents rather than idling when no independent work is left.

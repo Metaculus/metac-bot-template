@@ -74,7 +74,7 @@ def _install_cli_harness(
         routed_acompletion = general_llm_module.acompletion
         timeout_used = False
         real_sleep = asyncio.sleep
-        monkeypatch.setattr(forecaster_module, "FORECASTER_SOFT_DEADLINE", 5.0)
+        monkeypatch.setattr(forecaster_module, "FORECASTER_SOFT_DEADLINE", 1.0)
 
         async def timeout_one_forecaster(**kwargs: Any) -> Any:
             nonlocal timeout_used

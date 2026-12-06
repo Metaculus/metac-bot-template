@@ -152,6 +152,7 @@ class TestSummary:
         assert fit == {"skipped": "1 questions in 1 tournament(s)"}
 
 
+@pytest.mark.slow
 def test_the_cli_writes_rows_summary_and_report(tmp_path: Path) -> None:
     records = [
         numeric_record(index, resolution=40.0 + index, tournament=f"tournament-{index % 2}") for index in range(24)

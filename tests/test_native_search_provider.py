@@ -382,6 +382,7 @@ class TestParallelExecution:
 
         provider1 = AsyncMock(return_value="Research from provider 1")
         provider2 = AsyncMock(return_value="Research from provider 2")
+        orch._summarize_asknews = AsyncMock(return_value="Research from provider 1")
 
         providers = [(provider1, "asknews"), (provider2, "native_search")]
         result, _, _ = await orch._run_providers_parallel(_make_q("Test question"), providers)

@@ -9,9 +9,8 @@ name: CI
 # Every job carries timeout-minutes. Without it the cap is GitHub's default 360, so a
 # hung `uv sync`, a stalled container pull or a wedged pytest leaves a required check
 # spinning for six hours — the same uncapped-network-step shape that burned four
-# 300-minute bot runs on 2026-08-19. Caps are >=5x the worst of 131 successful CI jobs
-# (whole job max 245s, pytest 225s, basedpyright 27s, uv sync 15s, osv pull 16s);
-# receipts in scratch/residual_2026-08-24/track_c_step_timings.json.
+# 300-minute bot runs on 2026-08-19. Caps sit well above observed job times; the
+# sampler-heavy tests run in test_slow.yaml, not here.
 jobs:
   lint:
     runs-on: ubuntu-latest
@@ -53,7 +52,7 @@ jobs:
           python-version: "3.12"
       - run: uv sync --dev --frozen
       - name: Run tests
-        run: uv run --frozen pytest --cov=metaculus_bot
+        run: uv run --frozen pytest -n auto --cov=metaculus_bot
 
   # Secret scan. This repo is a public fork, so a committed credential is exposed the
   # moment it lands, and nothing in pre-commit or CI caught that before. Findings are

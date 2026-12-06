@@ -3,7 +3,8 @@
 The operator requested larger allowances after the November 8 Claude forecast used
 all 64,000 completion tokens as reasoning and returned no answer. Production OpenAI
 and Anthropic forecasters, stackers and utility/parser paths now allow 128,000 tokens
-(shared reasoning plus visible answer). The Google forecaster allows 65,536.
+(shared reasoning plus visible answer). The Google forecaster slot, removed in the 2026-12-06
+agent-forecaster merge, allowed 65,536.
 
 Verified against the live [OpenRouter model list](https://openrouter.ai/api/v1/models)
 and per-model `/endpoints` metadata on November 8: Sol 6.1, Terra 6.1, Luna 6 and

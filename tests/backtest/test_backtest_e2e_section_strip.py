@@ -7,7 +7,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from metaculus_bot.backtest import cli, report, runner
+from metaculus_bot.backtest import batch_call, cli, report, runner
 from metaculus_bot.backtest.batch_call import BatchCoordinator
 from metaculus_bot.backtest.experiments.section_strip import SECTION_SEPARATOR, V1_SECTION_HEADER, V2_SECTION_HEADER
 from metaculus_bot.backtest.manifest import build_manifest, write_manifest
@@ -18,6 +18,7 @@ from tests.backtest.backtest_fakes import FakeBatchServer, first_reply, write_fa
 
 
 def test_section_strip_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    monkeypatch.setattr(batch_call, "NOT_FOUND_BACKOFF_SECONDS", 0)
     fake = write_fake_round(tmp_path)
     for path in fake.archive_dir.glob("*.json"):
         archive = json.loads(path.read_text())

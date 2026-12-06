@@ -260,6 +260,7 @@ class TestLinkingAndLabels:
         assert lineage_pairs(table) == [("gpt-5.5", "gpt-5"), ("gpt-6", "gpt-5.5")]
 
 
+@pytest.mark.slow
 class TestSimulationRecovery:
     def test_sampler_passes_the_strict_gate(self, recovered) -> None:
         _, inference = recovered
@@ -433,6 +434,7 @@ def hierarchical_fit(chain_data: AbilityData, hierarchy_truth: HierarchyTruth):
     return data, fit_ability(data, releases=CHAIN_RELEASES, seed=4, **FIT_SETTINGS)
 
 
+@pytest.mark.slow
 class TestHierarchicalRecovery:
     @pytest.mark.parametrize("seed", [0, 1])
     def test_small_hierarchy_passes_without_divergences_across_seeds(
@@ -492,6 +494,7 @@ class TestHierarchicalRecovery:
         assert np.isfinite(log_likelihood).all()
 
 
+@pytest.mark.slow
 class TestCalibrationGeneratorRecovery:
     def test_expected_scores_are_recovered_from_scored_forecasts(self, chain_data: AbilityData) -> None:
         rng = np.random.default_rng(11)
@@ -505,6 +508,7 @@ class TestCalibrationGeneratorRecovery:
         assert ttest_1samp(coverage_by_replication, 0.9, alternative="less").pvalue > 0.01
 
 
+@pytest.mark.slow
 class TestRawComparisons:
     def test_paired_means_use_shared_questions_only(self, recovered) -> None:
         data, _ = recovered
@@ -566,6 +570,7 @@ class TestRawComparisons:
 
 
 class TestCachedResults:
+    @pytest.mark.slow
     def test_a_saved_fit_is_loaded_not_refitted(self, recovered, tmp_path) -> None:
         data, inference = recovered
         path = tmp_path / "fit.nc"
@@ -586,6 +591,7 @@ class TestCachedResults:
         pd.testing.assert_frame_equal(first, second)
 
 
+@pytest.mark.slow
 class TestPlots:
     def test_every_figure_renders_from_fit_outputs(self, recovered) -> None:
         data, inference = recovered

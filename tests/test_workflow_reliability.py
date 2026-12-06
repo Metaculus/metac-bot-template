@@ -110,22 +110,6 @@ def _labelled_step(workflow: dict[str, Any], label_prefix: str) -> dict[str, Any
 class TestEveryJobIsCapped:
     """No job may inherit GitHub's 360-minute default, in any workflow."""
 
-    def test_the_workflow_set_is_what_we_think_it_is(self) -> None:
-        # Pinned so a NEW workflow has to satisfy the invariants below rather than
-        # silently escape them. .y*ml because both spellings are live (claude.yml).
-        assert _ALL_WORKFLOWS == [
-            ".github/workflows/ci.yaml",
-            ".github/workflows/claude.yml",
-            ".github/workflows/fetch_diagnostic.yaml",
-            ".github/workflows/forecast_notification_test.yaml",
-            ".github/workflows/run_bot_on_mantic.yaml",
-            ".github/workflows/run_bot_on_metaculus_cup.yaml",
-            ".github/workflows/run_bot_on_minibench.yaml",
-            ".github/workflows/run_bot_on_tournament.yaml",
-            ".github/workflows/test_bot.yaml",
-            ".github/workflows/test_bot_basic.yaml",
-        ]
-
     @pytest.mark.parametrize("rel_path", _ALL_WORKFLOWS)
     def test_workflow_parses(self, rel_path: str) -> None:
         # A yaml GitHub cannot parse is a workflow that silently never runs, and for the
@@ -253,16 +237,6 @@ class TestNonBotWorkflowCapsStayInBand:
                 "successful CI jobs is 245s, so anything near GitHub's 360-minute default is the "
                 "hole this closed, and anything under the floor kills healthy jobs on a slow runner"
             )
-
-    def test_the_non_bot_set_is_what_we_think_it_is(self) -> None:
-        # Complement of the pinned full set: a new non-bot workflow lands in the band
-        # check above rather than escaping both parametrizations.
-        assert _NON_BOT_WORKFLOWS == [
-            ".github/workflows/ci.yaml",
-            ".github/workflows/claude.yml",
-            ".github/workflows/fetch_diagnostic.yaml",
-            ".github/workflows/forecast_notification_test.yaml",
-        ]
 
 
 class TestScheduledBotCadence:

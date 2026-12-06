@@ -69,7 +69,9 @@ async def _forecast(
 ) -> tuple[NumericReport, list[str]]:
     bot = make_e2e_bot(AggregationStrategy.MEDIAN, n_forecasters=2, min_forecasters_to_publish=2)
     monkeypatch.setattr(
-        bot, "run_research", AsyncMock(return_value="Historical observations span the displayed range.")
+        bot,
+        "run_research_with_loop",
+        AsyncMock(return_value=("Historical observations span the displayed range.", None)),
     )
     calls: list[str] = []
     declared = json.loads(response.split("```json\n", 1)[1].split("\n```", 1)[0])["declared_percentiles"]

@@ -31,7 +31,7 @@ Every question goes through `ResearchOrchestrator.run_research`
    header (`provider_header`, `research/section_format.py`) and the sections
    are joined with `---` rules. Any stray `#`/`##` heading inside a provider's
    body is demoted two levels so it never competes with the section headers.
-5. **Agentic research loop.** Opus 5.5 at medium effort researches the assembled
+5. **Agentic research loop.** Opus 5.5 at high effort researches the assembled
    bundle with tools including Python, then forecasts by continuing the same
    conversation. Gap-fill v1 was removed (backlog decision-43). Astra and Sol
    read the bundle and Opus's peer transcript.
@@ -2036,7 +2036,7 @@ CSV/XLS and the `query1` chart endpoint, and the fetcher's skip accepts the regi
 ## Agentic research loop
 
 Gap-fill v1 was removed under backlog decision-43. The current loop runs Opus 5.5
-at medium effort, with a bounded tool budget and wall deadline. Its tools include
+at high effort, with a bounded tool budget and wall deadline. Its tools include
 Python execution (`run_python`) so it can compute from retrieved data. The loop
 adds a findings section to the research bundle and returns the conversation for
 Opus to continue into its forecast. Astra and Sol receive the bundle plus the

@@ -73,6 +73,7 @@ dev = [
     "import-linter>=2.13",
     "pytest-timeout>=2.4.0",
     "pymc>=6.3.2",
+    "pytest-xdist>=3.8.0",
 ]
 
 [tool.uv]
@@ -245,7 +246,7 @@ markers = [
     "integration: cross-component contract tests",
     "allow_network: opt out of the autouse network-egress guard (real sockets to non-localhost hosts)",
 ]
-addopts = "-m 'not live and not backtest_parity'"
+addopts = "-m 'not live and not backtest_parity and not slow'"
 asyncio_mode = "auto"
 
 [tool.coverage.run]

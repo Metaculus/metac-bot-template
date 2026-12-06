@@ -27,7 +27,9 @@ inside the project environment with `uv run <cmd>`: uv resolves the in-project
 Quick sanity checks (all free, no paid APIs):
 
 ```bash
-make test            # full pytest suite (self-contained, needs no keys)
+make test            # default suite in parallel (self-contained, needs no keys)
+make test_slow       # computationally intensive tests
+make test_all        # default and slow tests, excluding live and backtest parity
 make lint            # ruff check
 make typecheck       # basedpyright (must stay at 0 errors)
 make check_credits   # print OpenRouter balances for both keys
@@ -47,9 +49,9 @@ the first):
   --no-verify` bypass; `scripts/hooks/no_commit_to_main.sh` is a `language: script` hook,
   so it must stay executable in the index (mode `100755`, which `tests/test_no_commit_to_main_hook.py`
   asserts, along with the behavior on a feature branch and on a detached HEAD).
-- **at push**: the full pytest suite, `uv run --frozen pytest --cov=metaculus_bot`, which
-  is the command `.github/workflows/ci.yaml` runs. ~105s, too much friction per commit but
-  the right price on the thing reviewers see.
+- **at push**: the default pytest suite, `uv run --frozen pytest -n auto --cov=metaculus_bot`,
+  which is the command `.github/workflows/ci.yaml` runs. Slow tests run separately on a weekly
+  schedule, on demand, and when sampler modules or their tests change.
 
 Run the hooks by hand with `make precommit` (staged files) or `make precommit_all` (the
 whole tree).
@@ -259,7 +261,7 @@ Gemini has two separate routes, which is the other easy thing to confuse:
   value (`false`/`0`/`no`) forces personal-key-only routing for ALL Gemini; the
   three prod workflow YAMLs and `test_bot.yaml` pin it to `'true'` explicitly.
 
-  **Known exceptions:** the Google forecaster slot and Gemini 3.1 Pro are PINNED to the personal
+  **Known exceptions:** Gemini 4 Argon (the Google forecaster until that slot was removed on 2026-12-06) and Gemini 3.1 Pro are PINNED to the personal
   key by the `DONATED_KEY_BLOCKED_GOOGLE_MODELS` blocklist in
   `fallback_openrouter.py` (read the blocklist for which models it currently
   covers). `should_route_via_donated_key` returns `False` for anything on it even
@@ -817,7 +819,7 @@ CI.
 | `RESOLUTION_SOURCE_IMPERSONATE_ENABLED` | on | unset (so on) | The free TLS-impersonating retry of a direct-fetch 403 (`research/impersonated_fetch.py`, the `route=impersonate` rung and gap-fill v2's `fetch` / `read_document` ladders alike). The only research flag whose code default is ON, read through `impersonated_fetch.impersonation_enabled()`: it costs no key, no model call and no spend, fires on a host's 403 only, is memoized per host for the run once a host refuses the impersonated client, and sits behind the same wall-budget floor as the other one-GET rungs, so the flag is a kill switch rather than an opt-in. No bot workflow sets it. Set it to `false` to fall straight through to the archive and the paid reader on a 403 |
 | `TS_ANCHOR_ENABLED` | off | `true` | Time-series empirical P10/P50/P90 band from a question's own resolution series |
 | `TS_ANCHOR_CHART_ENABLED` | off | `false` | Chart-image side-channel for the anchor (vision message to base models); held off pending a text-vs-image A/B |
-| `RESEARCH_PROVIDER` | `auto` | unset | Selects the primary provider: `asknews`, `none`, or `auto`; unsupported values behave like `auto` |
+| `RESEARCH_PROVIDER` | `auto` | `none` in the Metaculus Cup and Mantic workflows (AskNews off there since 2026-12-03 to stretch its call budget), unset elsewhere | Selects the primary provider: `asknews`, `none`, or `auto`; unsupported values behave like `auto` |
 
 AskNews is the only primary provider. In `auto` mode, it runs when
 `ASKNEWS_CLIENT_ID` and `ASKNEWS_SECRET` are set; `asknews` forces AskNews and
@@ -893,7 +895,8 @@ CRPS and is no better than median on binary.
 
 Six bot workflows live in `.github/workflows/`. They share the same setup
 (checkout, `uv sync --no-dev --frozen`, install Playwright Chromium), the same env
-block (the Mantic one differs only in its keys; see "Mantic" below), and a `timeout-minutes` job cap
+block (the Mantic one differs in its keys, see "Mantic" below, and it and the Metaculus Cup one set
+`RESEARCH_PROVIDER: none` to leave AskNews off), and a `timeout-minutes` job cap
 that is a backstop for a wedged run, not a normal duration. Each tees stdout and
 stderr to a `run_logs/` file and uploads it as an artifact with 90-day
 retention.
@@ -1563,11 +1566,12 @@ neither counts as evidence. Check:
   `cdf[0] == 0.0` and `cdf[12] == 1.0` (both bounds closed);
 - every bin carries at least the platform minimum, `round(0.01 / 12, 9)` plus the 1e-9 margin.
   The weekend bins (labelled 2026-09-12, 2026-09-13 and 2026-09-19) sit exactly at that minimum
-  only when all three members declared 0 on them; the members are pooled by the pointwise
+  only when every member declared 0 on them; several members are pooled by the pointwise
   mean, so one member putting 0.02 on a Saturday lifts the pooled bin above the minimum, which
   is the pool working rather than a defect;
-- the run log has three `MEMBER_FORECAST ... qtype=date ... elicitation=pmf` lines whose `raw` and
-  `published` are 14-entry vectors, and one `NUMERIC_AGGREGATE ... method=mean` line;
+- the run log has one `MEMBER_FORECAST ... qtype=date ... elicitation=pmf` line per member (one on the
+  current Mantic roster, the Opus agent) whose `raw` and `published` are 14-entry vectors, and one
+  `NUMERIC_AGGREGATE` line, `method=single` with one member and `method=mean` with several;
 - the run log has one `CLOSE_MARGIN: question=651` line (the question id, which equals the post
   id for 651), no match for `grep -E 'PUBLISH_HARDENING|PUBLISH_SKIPPED_CLOSED|HTTPError|Traceback'`,
   and ends with `Run completed clean with 0 alertable degradation event(s)`; the command itself
@@ -1627,7 +1631,8 @@ The paid run is the operator's last step.
 ### Paid and externally visible
 
 - `uv run python main.py` / `make run` in any live mode (`tournament`,
-  `minibench`, `metaculus_cup`, `test_questions`): estimated $3 per question pending probes; spends credits and publishes
+  `minibench`, `metaculus_cup`, `test_questions`): $1.10 per question on the shared key in the 2026-12-05 smoke (4
+  questions, Opus at medium effort before its move to high; see "Per-role spend"); spends credits and publishes
   to Metaculus. `cli.py` builds the bot with `publish_reports_to_metaculus=True`
   in every mode.
 - `--mode mantic` / `make run_mantic`: spends the operator's personal keys
@@ -1657,7 +1662,7 @@ The paid run is the operator's last step.
 
 ### Free and safe
 
-- Gates and formatting: `make test`, `make test_fast`, `make test_e2e`,
+- Gates and formatting: `make test`, `make test_slow`, `make test_all`, `make test_fast`, `make test_e2e`,
   `make lint`, `make format`, `make typecheck`, `make typecheck_ty`, `make cov`,
   `make audit`, `make deps`, `make lint_imports`, `make precommit*`. One blind spot in
   `make audit`: osv-scanner reads `uv.lock`, and the `curl_cffi` wheel behind the impersonated retry vendors its own
@@ -1686,8 +1691,8 @@ The paid run is the operator's last step.
 The test suite is safe by construction, not by convention. The `e2e` marker
 means a full-pipeline test with mocked LLMs, and `tests/conftest.py` installs an
 autouse `_block_network_egress` fixture that raises on any AF_INET connect to a
-non-loopback host. `addopts` deselects only the `live` marker, which is the one
-suite that opts out of the egress guard because real calls are its whole point.
+non-loopback host. `addopts` deselects `live`, `slow`, and `backtest_parity`; the
+`live` suite opts out of the egress guard because real calls are its whole point.
 So a plain `make test` cannot reach a paid API even if a new test tries to.
 
 `make score_ghosts ARGS="--tournament <slug>"` is worth calling out because
@@ -1795,13 +1800,14 @@ calls under the `try` degrades that malformed-but-200 case to a WARNING and
 ### Per-role spend (`CREDIT_ROLE_SPEND`)
 
 The per-key deltas above say what a run cost; the role lines say which part of
-the pipeline spent it: `forecaster:openai` / `forecaster:anthropic` /
-`forecaster:anthropic_fable` / `forecaster:google` (the vendor roles retain their
-history across model swaps; Fable has its own role),
+the pipeline spent it: `forecaster:openai` (Sol and Astra share it) / `forecaster:anthropic` /
+`forecaster:anthropic_fable` (the vendor roles retain their
+history across model swaps; a Fable slug gets its own role, and no current slot is Fable),
 `stacker`, `stacker_fallback`, `parser`, `summarizer`, `crux_analyzer`,
-`native_search`, `targeted_search`, `gap_fill_analyzer`, `gap_fill_resolver`,
+`native_search`, `targeted_search`,
 `gap_fill_v2_driver`, `market_query_author`, `market_ranker`,
-`financial_classifier`, and `page_digest_extractor`. This list is the only
+`financial_classifier`, and `page_digest_extractor`. Archived rows also carry the retired
+`forecaster:google`, `gap_fill_analyzer` and `gap_fill_resolver`. This list is the only
 enumeration: each role is a string literal at its builder call site, stamped onto every completion
 through `credit_telemetry.llm_call_metadata`.
 
@@ -1947,11 +1953,14 @@ run's question count from `CREDIT_RUN_SUMMARY` and, on the runs archived before
 that line, from its `FORECASTERS_SURVIVED` lines. Free and offline; run
 `make sync_telemetry` first.
 
-**The per-question spend figure to quote is $2.07 to $2.21 all in** as booked,
+**The latest measured figure is $1.10 a question on the shared key**, from the 2026-12-05 agent-forecaster
+smoke (run 47547060644, 4 questions, Opus at medium effort before its move to high, AskNews out of credit): $4.39
+on the shared key plus about $0.41 of Gemini on the personal Google key for the run (backlog task-60). The
+pipeline before that merge measured $2.07 to $2.21 a question all in as booked,
 about $2.00 once the ledger's non-BYOK double count is removed, measured on
 2026-09-09 over the 14 question-intakes that carry a role ledger
-(`scratch/cost_pass_2026-09-09/COST_PASS.md`). The three forecaster slots sit
-within 12% of each other at $0.24 to $0.27 a question; gap-fill v1's resolver is
+(`scratch/cost_pass_2026-09-09/COST_PASS.md`). The three forecaster slots then sat
+within 12% of each other at $0.24 to $0.27 a question, and gap-fill v1's resolver was
 the largest single line at about $0.80. The `$0.38 to $0.41` quoted here until
 2026-09-09 was an OpenRouter-only LOWER bound read off one key's settled balance,
 and it excluded the BYOK-routed OpenAI spend, Google AI Studio prepaid (Gemini
@@ -2988,10 +2997,10 @@ the telemetry markers:
 - `Degradation counters: forecasters_dropped=..., questions_failed_to_publish=...,
   stacker_primary_failed=..., stacker_fallback_used=...,
   stacker_fallback_failed=..., research_provider_failures=...,
-  summarizer_failures=..., gap_fill_v1_errors=..., gap_fill_v2_errors=...,
+  summarizer_failures=..., gap_fill_v2_errors=...,
   prediction_market_degraded=..., prediction_market_source_losses=...,
   provider_degradation=..., publish_attempt_failures=...,
-  publish_skipped_closed=..., time_budget_fast_path=...`: the
+  publish_skipped_closed=..., time_budget_fast_path=..., research_budget_cuts=...`: the
   end-of-run summary from `forecaster.py`'s `forecast_questions`, and the line
   that decides CI color: these are exactly the counters `alertable_count` sums, so
   any one of them non-zero exits the run non-zero.
@@ -3170,11 +3179,11 @@ richer red signal.
 The startup half of `cli.py`, the logging levels, the two hardening patches, the identity
 preflight and the research-archive labels, is in `docs/architecture.md` "CLI startup
 wiring".
-# Mantic Anthropic forecasters
+## Mantic Anthropic forecasters
 
-Mantic uses `PERSONAL_ANT_KEY` for direct Anthropic forecaster calls when set. Fast
+Mantic uses `PERSONAL_ANT_KEY` for direct calls to the Opus forecaster when set. Fast
 authentication, credit, rate-limit and server failures retry the same prompt on the
 personal OpenRouter key within the existing forecaster deadline. When the direct key is
-unset, the forecasters use OpenRouter. `ANTHROPIC_FORECAST_ROUTE` records each direct
+unset, Opus uses OpenRouter. `ANTHROPIC_FORECAST_ROUTE` records each direct
 success or fallback; direct spend is tagged `direct` in the role ledger.
 

@@ -160,17 +160,18 @@ forecaster fan-out, aggregation, and publish all draw from that one budget.
                                  │  research bundle
                                  ▼
         ┌────────────────────────────────────────────────┐
-        │  2. AGENTIC RESEARCH                            │
+        │  2. AGENTIC RESEARCH                             │
         │  Opus researches with a bounded tool loop.       │
         └────────────────────────────────────────────────┘
-
                                  │  enriched bundle
                                  ▼
         ┌────────────────────────────────────────────────┐
         │  3. FORECASTER FAN-OUT                           │
-        │  Opus continues; Astra and Sol read the transcript.│
-        │  by FORECASTER_SOFT_DEADLINE. Type-specific      │
-        │  runner per question (binary/MC/numeric/date).   │
+        │  Opus continues its research conversation;       │
+        │  Astra and Sol read the bundle and transcript.   │
+        │  Each capped by FORECASTER_SOFT_DEADLINE.        │
+        │  Type-specific runner per question               │
+        │  (binary/MC/numeric/date).                       │
         └────────────────────────────────────────────────┘
                                  │  N reasoned predictions
                                  ▼
@@ -351,7 +352,7 @@ Per-bin members are aggregated by the pointwise MEAN of their CDFs, the linear o
 rather than the median (section 5 below); the 201-point Metaculus continuous path and every
 Metaculus question are untouched because the gate is false for them by construction.
 
-The ensemble is a handful of forecaster LLMs, one per vendor. The exact roster
+The ensemble is a handful of forecaster LLMs. The exact roster
 rotates often, so **read `metaculus_bot/llm_configs.py` for the current list** rather
 than trusting any names written here. Support models (summarizer, parser, stacker,
 disagreement analyzer) live in the same file. The standing design rule, each support
@@ -375,7 +376,7 @@ other publications continue. The guard lives in `_research_and_make_predictions`
 counter into the exit status.
 
 The threshold is the `min_forecasters_to_publish` constructor argument, defaulting to the
-module constant for production. Tests and the benchmark harnesses override it, because a
+module constant for production. Tests override it, because a
 2-model ensemble would otherwise always fail the guard, and a threshold above the roster
 width logs a warning at construction since every question would then fail. The framework
 has had its own success-rate gate since 0.2.92: `_handle_errors_in__run_individual_question`
@@ -386,7 +387,7 @@ single-survivor publish on any roster wider than two, contradicting
 `MIN_FORECASTERS_TO_PUBLISH`, so the constructor pins `required_successful_predictions=0.0`
 and this guard stays the sole arbiter of whether a degraded ensemble publishes.
 
-When the threshold is 1, a lone survivor publishes: the median of one forecast is
+When the threshold is 1, a lone survivor publishes: the aggregate of one forecast is
 that forecast. Because the spread metrics in `spread_metrics.py` require at least two
 predictions and raise otherwise, `route_after_forecasts` (`stacking_route.py`)
 short-circuits the n == 1 case before spread computation and stacking and hands the
@@ -461,7 +462,7 @@ The default strategy is `CONDITIONAL_STACKING` (set in `cli.py`'s `main`). Conce
 - **The Mantic tail floor, last of all**: whichever path produced the aggregate, a Mantic
   numeric, discrete or date distribution then passes through `floor_published_tails`
   (`numeric/out_of_range_floor.py`) in `TemplateForecaster._aggregate_predictions`
-  (`forecaster.py`), the one seam every aggregation path (stacked, base-combine, median
+  (`forecaster.py`), the one seam every aggregation path (stacked, base-combine, base-combine
   fallback, single survivor, simple) returns through, so the publish gate, the comment and the
   marker all read the floored CDF, and the published tails and the combine method are logged
   once there (`member_forecast.py`). It raises each OPEN tail to at least
@@ -478,7 +479,7 @@ The default strategy is `CONDITIONAL_STACKING` (set in `cli.py`'s `main`). Conce
   uses), then hand the full base-model reasonings plus that research to a stacker LLM that
   rewrites the forecast (`stacking.run_stacking_binary` / `_mc` / `_numeric`). The fallback
   ladder is primary `STACKER_LLM` under `STACKER_SOFT_DEADLINE` → `STACKER_FALLBACK_LLM` under
-  `STACKER_FALLBACK_SOFT_DEADLINE` → MEDIAN, driven by `stack_predictions`
+  `STACKER_FALLBACK_SOFT_DEADLINE` → the MEAN base combine, driven by `stack_predictions`
   (`aggregation_pipeline.py`).
 
 Spread thresholds live in `constants.py`, one per question type:
@@ -537,14 +538,14 @@ triggered by the `single_forecaster` skip reason rather than the prediction coun
 stacker's lone output shares that branch and is never floored); the per-model summary bullet
 keeps the raw value; an actual move logs
 `THIN_PUBLISH_FLOOR: question=... raw=... clamped=... survivors=1` (harvested as
-`thin_publish_floor`); and a multi-member median is never floored, because median-of-1 has no
+`thin_publish_floor`); and a multi-member aggregate is never floored, because an aggregate of one has no
 variance reduction, which is the whole justification. The motivating miss and the sweep that
 priced the rule: `docs/performance_analysis.md` "Receipts behind the survivor-conditional
 markers".
 
 #### An unmeasurable spread is its own case
 
-An UNMEASURABLE spread (non-positive normalizing denominator) reports `inf` and logs `SPREAD_UNDEFINED`, and `route_after_forecasts` treats it as its own case: MEDIAN with skip reason `spread_undefined`, spending no crux extraction / targeted search / stacker call on a question where nothing was measured. It used to report `0.0`, which read as an affirmative "the models agree" and published the marker `spread_below_threshold`: a measurement failure disguised as agreement. Latent in prod (the per-type gates are off) but covered by aggregation tests.
+An UNMEASURABLE spread (non-positive normalizing denominator) reports `inf` and logs `SPREAD_UNDEFINED`, and `route_after_forecasts` treats it as its own case: the MEAN base combine with skip reason `spread_undefined`, spending no crux extraction / targeted search / stacker call on a question where nothing was measured. It used to report `0.0`, which read as an affirmative "the models agree" and published the marker `spread_below_threshold`: a measurement failure disguised as agreement. Latent in prod (the per-type gates are off) but covered by aggregation tests.
 
 
 ### 6. Published comment

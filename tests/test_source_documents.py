@@ -354,6 +354,7 @@ def test_archive_limits_use_actual_expansion_and_entry_count(monkeypatch: pytest
         (b"broken xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "workbook"),
         (b"not a document", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "word"),
     ],
+    ids=["malformed-zip", "encrypted-zip", "malformed-xlsx", "malformed-docx"],
 )
 def test_malformed_or_encrypted_source_fails_with_specific_reason(
     body: bytes,

@@ -168,8 +168,8 @@ after Metaculus raised the Google rate limits on 2026-06-16, the donated OpenRou
 `gemini-3.1-flash-lite` succeed on the donated key, verified by live call in that session. Setting
 the env var to a false-y value ("false", "0", "no") forces personal-key-only routing.
 
-The known exceptions are `gemini-3.1-pro-preview`, the `gemini-4-argon` forecaster and `gemini-4-carbon`
-(Carbon by analogy with Argon, unprobed on the donated key; the forecaster only on 2026-11-13/14), pinned to the
+The known exceptions are `gemini-3.1-pro-preview`, `gemini-4-argon` (the Google forecaster until the slot was removed on
+2026-12-06) and `gemini-4-carbon` (Carbon by analogy with Argon, unprobed on the donated key; the forecaster only on 2026-11-13/14), pinned to the
 personal key rather than merely falling back to it. They sit on the
 `DONATED_KEY_BLOCKED_GOOGLE_MODELS` blocklist in `fallback_openrouter`, so
 `should_route_via_donated_key` returns False for them even when this toggle is True: no donated
@@ -417,11 +417,11 @@ A floor on the published binary probability when exactly one forecaster survived
 `apply_thin_publish_floor` in `post_processing.py` and wired into
 `AggregationPipeline.base_combine` on the "single_forecaster" skip reason.
 
-This is a mechanism rather than a fit. The median of an intact ensemble absorbs a member's extreme
-tail call, and median-of-1 supplies no such variance reduction, so the range the published value may
+This is a mechanism rather than a fit. The aggregate of an intact ensemble absorbs a member's extreme
+tail call, and an aggregate of one supplies no such variance reduction, so the range the published value may
 occupy is narrowed in exactly that state to price the missing aggregation: [0.05, 0.95] sits
 strictly inside the per-model clamp [`BINARY_PROB_MIN`, `BINARY_PROB_MAX`] = [0.02, 0.98] that the
-member already passed. It fires only on a single-survivor publish, so a multi-member median
+member already passed. It fires only on a single-survivor publish, so a multi-member aggregate
 publishes as is even one below 0.05, and it never touches the per-model record: the survivor's
 declared value stays on the comment's summary bullet and only the published aggregate moves.
 
@@ -844,7 +844,7 @@ routes the donated-versus-personal key off that prefix, exactly as `FINANCIAL_CL
 bare `openai/` slug would dial OpenAI directly on a key this repo does not carry (the plan document
 wrote the slug without the prefix, and `GAP_FILL_RESOLVER_MODEL` can omit it only because
 `build_native_search_llm` adds it). The resolver probe of 2026-09-09
-(`scripts/probes/gap_fill_resolver_probe.py`, three runs on questions 44267 and 45199) priced luna at a
+(`scripts/probes/gap_fill_resolver_probe.py`, deleted since with gap-fill v1; three runs on questions 44267 and 45199) priced luna at a
 fifth to a quarter of terra's cost per call at low effort (ratios 0.185 to 0.278) and at two-fifths to
 a half at the configured medium effort (ratios 0.386 to 0.486, luna at medium against terra at low,
 since terra was never probed at medium), with no failed answers in any of the 64 calls.
@@ -1209,7 +1209,8 @@ or enlarges a small image.
 
 ### GAP_FILL_IMAGE_MAX_VIEWS
 
-At most four distinct normalized PNG hashes are delivered per question, counting crops as views. Repeated URLs
+At most eight distinct normalized PNG hashes are delivered per question through the image tools, counting crops as
+views. Repeated URLs
 or crops that normalize to an already delivered image reuse the existing image ID and do not consume another
 slot.
 
@@ -1397,7 +1398,7 @@ skipped entirely rather than publishing a weak ensemble.
 
 Lowered to 1 on 2026-07-20, having gone 3 to 2 to 1 over that day. A threshold equal to the roster width
 tolerates zero drops, each step below it tolerates one more, and 1 accepts publishing on a single surviving
-forecaster. The operator accepts a single-forecaster publish: median-of-1 is the forecast itself, and
+forecaster. The operator accepts a single-forecaster publish: the aggregate of one is the forecast itself, and
 exception-driven drops stay CI-visible, counted as degradation since 687e113, so a degraded run, even one thinned
 to a lone model, still reddens CI rather than silently withholding the question.
 
@@ -1421,7 +1422,8 @@ both relationships.
 
 ### WALL_CLOCK_STACKING_MIN_BUDGET
 
-Below this remaining-budget threshold, skip stacking and force `fallback_median` aggregation. Sized to clear the
+Below this remaining-budget threshold, skip stacking and force the base-combine fallback (`fallback_base_mean` under
+`CONDITIONAL_STACKING`). Sized to clear the
 publish-hardening worst case, which is the prediction POST plus the comment POST, each up to
 `PUBLISH_POST_TIMEOUT * (PUBLISH_POST_RETRIES + 1)`, plus headroom.
 
@@ -1443,8 +1445,8 @@ prediction has to beat the close, and a comment posted a few seconds late is sti
 
 ### TIME_BUDGET_FAST_PATH_THRESHOLD
 
-Below this effective budget, drop the optional research stages, meaning every provider but the primary plus both
-gap-fill passes, and publish on the fast path.
+Below this effective budget, drop the optional research stages, meaning every provider but the primary plus the
+agentic research loop, and publish on the fast path.
 
 Sized at exactly the full pipeline's configured worst case: research 1155 s (the provider phase is 600, being
 AskNews 300 plus summarizer 300 sequentially inside one provider, then gap-fill 555, being analyzer 135 plus

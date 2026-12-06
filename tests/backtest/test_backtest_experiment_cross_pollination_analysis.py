@@ -53,6 +53,7 @@ def _rows() -> dict[str, list[dict]]:
     }
 
 
+@pytest.mark.slow
 def test_run_analysis_covers_every_contrast_the_subsets_and_the_members(real_comparison: dict) -> None:
     rows = _rows()
     with patch.object(analysis, "compare_paired", return_value=real_comparison) as compare:
@@ -144,6 +145,7 @@ def test_each_failed_condition_alone_is_inconclusive(failed: str) -> None:
     assert analysis.decide(results, fits)["outcome"] == "inconclusive"
 
 
+@pytest.mark.slow
 def test_summary_prints_the_three_fits_side_by_side(real_comparison: dict) -> None:
 
     fits = {**real_comparison, "fits_disagree": False}
@@ -187,6 +189,7 @@ def test_load_paired_rows_hashes_and_groups(tmp_path: Path) -> None:
     assert grouped[analysis.PRIMARY_CONTRAST][0]["unit_id"] == "q-0"
 
 
+@pytest.mark.slow
 def test_analyze_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_comparison: dict) -> None:
     fixture = Path(__file__).parents[1] / "fixtures/backtest_legacy/cross_pollination_main"
     run_dir = tmp_path / "run"

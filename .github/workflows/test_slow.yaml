@@ -1,0 +1,45 @@
+name: Slow tests
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 9 * * 0'
+  push:
+    paths:
+      - 'metaculus_bot/performance_analysis/model_ability.py'
+      - 'metaculus_bot/performance_analysis/paired_comparison.py'
+      - 'metaculus_bot/performance_analysis/type_pooling.py'
+      - 'metaculus_bot/performance_analysis/aggregation_replay.py'
+      - 'metaculus_bot/backtest/experiments/cross_pollination_analysis.py'
+      - 'tests/test_model_ability.py'
+      - 'tests/test_paired_comparison.py'
+      - 'tests/test_performance_analysis_type_pooling.py'
+      - 'tests/test_aggregation_replay.py'
+      - 'tests/backtest/test_backtest_experiment_cross_pollination_analysis.py'
+  pull_request:
+    paths:
+      - 'metaculus_bot/performance_analysis/model_ability.py'
+      - 'metaculus_bot/performance_analysis/paired_comparison.py'
+      - 'metaculus_bot/performance_analysis/type_pooling.py'
+      - 'metaculus_bot/performance_analysis/aggregation_replay.py'
+      - 'metaculus_bot/backtest/experiments/cross_pollination_analysis.py'
+      - 'tests/test_model_ability.py'
+      - 'tests/test_paired_comparison.py'
+      - 'tests/test_performance_analysis_type_pooling.py'
+      - 'tests/test_aggregation_replay.py'
+      - 'tests/backtest/test_backtest_experiment_cross_pollination_analysis.py'
+
+jobs:
+  slow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          python-version: '3.12'
+      - run: uv sync --dev --frozen
+      - run: make test_slow

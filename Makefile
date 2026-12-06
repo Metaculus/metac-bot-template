@@ -1,4 +1,4 @@
-.PHONY: install lock test test_verbose all lint lint_imports deps format typecheck typecheck_ty cov audit run precommit precommit_all precommit_install test_e2e test_live test_fast check_credits sync_research sync_telemetry sync_raw_research sync_all resync_from_store backfill_research download_research download_run_logs download_raw_research backfill_comments score_ghosts close_margin_watch supply_probe supply_probe_mantic probe_slugs verify_pull cost_report dispatch_watch cronjob_dispatch_setup run_mantic run_mantic_one backtest backtest_view probe_forecaster_timing probe_agent_forecaster replay_ladder artifacts_link artifacts_check artifacts_migrate artifacts_push trace_index review aggregation_replay
+.PHONY: install lock test test_slow test_all test-select test_verbose all lint lint_imports deps format typecheck typecheck_ty cov audit run precommit precommit_all precommit_install test_e2e test_live test_fast check_credits sync_research sync_telemetry sync_raw_research sync_all resync_from_store backfill_research download_research download_run_logs download_raw_research backfill_comments score_ghosts close_margin_watch supply_probe supply_probe_mantic probe_slugs verify_pull cost_report dispatch_watch cronjob_dispatch_setup run_mantic run_mantic_one backtest backtest_view probe_forecaster_timing probe_agent_forecaster replay_ladder artifacts_link artifacts_check artifacts_migrate artifacts_push trace_index review aggregation_replay
 
 # Stream logs live from recipes; avoid per-target buffering
 MAKEFLAGS += --output-sync=none
@@ -77,7 +77,16 @@ precommit_all:
 	PRE_COMMIT_HOME=.pre-commit-cache uv run pre-commit run -a
 
 test:
-	$(call RUN_UNBUFFERED,-m pytest)
+	$(call RUN_UNBUFFERED,-m pytest -n auto)
+
+test_slow:
+	$(call RUN_UNBUFFERED,-m pytest -m 'slow and not live and not backtest_parity')
+
+test_all:
+	$(call RUN_UNBUFFERED,-m pytest -m 'not live and not backtest_parity')
+
+test-select:
+	$(call RUN_UNBUFFERED,-m pytest $(ARGS))
 
 .PHONY: test_fetch_formats
 test_fetch_formats:
@@ -115,13 +124,13 @@ run_mantic_one:
 
 
 test_e2e:
-	$(call RUN_UNBUFFERED,-m pytest -m e2e -v --tb=short)
+	$(call RUN_UNBUFFERED,-m pytest -m 'e2e and not slow and not live and not backtest_parity' -v --tb=short)
 
 test_live:
 	$(call RUN_UNBUFFERED,-m pytest -m live -v --tb=short --timeout=300)
 
 test_fast:
-	$(call RUN_UNBUFFERED,-m pytest -m 'not live and not e2e' --tb=short)
+	$(call RUN_UNBUFFERED,-m pytest -m 'not live and not e2e and not slow and not backtest_parity' --tb=short)
 
 # Free, offline replay over local collector-format performance records.
 aggregation_replay:
