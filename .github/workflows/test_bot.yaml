@@ -2,6 +2,14 @@ name: Test Bot
 
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publicar en Metaculus (si no, modo ensayo: no publica nada)"
+        type: boolean
+        default: false
+      max_questions:
+        description: "Máximo de preguntas a pronosticar"
+        default: "3"
 
 # Add concurrency group to prevent parallel runs
 concurrency:
@@ -13,6 +21,7 @@ concurrency:
 jobs:
   forecast_job:
     runs-on: ubuntu-latest # determines the machine that will run the job - keep as is
+    timeout-minutes: 30
     steps: # sets up the steps that will be run in order
       # setup repository with all necessary dependencies - keep as is
       - name: Check out repository
@@ -28,7 +37,9 @@ jobs:
         run: uv sync --locked
       - name: Run bot
         run: |
-          uv run python main.py --mode test_questions
+          uv run python main.py --mode test_questions \
+            --max-questions "${{ inputs.max_questions }}" \
+            ${{ inputs.publish && '--publish' || '' }}
         # this reads the environment variables from the github repository.
         # Store under Settings --> Secrets and variables --> Actions
         env:
@@ -41,3 +52,16 @@ jobs:
           ASKNEWS_CLIENT_ID: ${{ secrets.ASKNEWS_CLIENT_ID }}
           ASKNEWS_SECRET: ${{ secrets.ASKNEWS_SECRET }}
           KEENABLE_API_KEY: ${{ secrets.KEENABLE_API_KEY }}
+          # Ajustes de la v0 (Settings -> Secrets and variables -> Actions -> Variables).
+          # Si no existen, se usan los valores por defecto de bot_v0.py.
+          BOT_MODEL: ${{ vars.BOT_MODEL }}
+          BOT_PARSER_MODEL: ${{ vars.BOT_PARSER_MODEL }}
+          BOT_MAX_COST_USD: ${{ vars.BOT_MAX_COST_USD }}
+      - name: Guardar logs y resumen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bot-output-${{ github.run_id }}
+          path: bot_output/
+          if-no-files-found: warn
+          retention-days: 30
