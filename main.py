@@ -1,8 +1,9 @@
 import argparse
 import asyncio
 import logging
+import sys
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Literal, Sequence
 
 import dotenv
 
@@ -40,7 +41,12 @@ from forecasting_tools import (
     clean_indents,
     structure_output,
 )
+from forecasting_tools.ai_models.resource_managers.monetary_cost_manager import (
+    MonetaryCostManager,
+)
 from integrations.keenable_searcher import KeenableSearcher
+
+import bot_v0
 
 dotenv.load_dotenv()
 logger = logging.getLogger(__name__)
@@ -127,9 +133,35 @@ class FallTemplateBot2026(ForecastBot):
     _concurrency_limiter = asyncio.Semaphore(_max_concurrent_questions)
     _structure_output_validation_samples = 2
 
+    # v0: máximo de preguntas por corrida (None = sin límite). Útil en modo ensayo.
+    max_questions: int | None = None
+
+    ##################################### V0: LÍMITES #####################################
+
+    async def forecast_questions(
+        self,
+        questions: Sequence[MetaculusQuestion],
+        return_exceptions: bool = False,
+    ):
+        questions = list(questions)
+        if self.skip_previously_forecasted_questions:
+            questions = [q for q in questions if not q.already_forecasted]
+        if self.max_questions is not None and len(questions) > self.max_questions:
+            logger.info(
+                f"Limitando a {self.max_questions} de {len(questions)} preguntas (max_questions)"
+            )
+            questions = questions[: self.max_questions]
+        return await super().forecast_questions(questions, return_exceptions)
+
+    async def _make_prediction(self, question: MetaculusQuestion, research: str):
+        # Frena antes de gastar si la corrida ya llegó al tope de costo.
+        MonetaryCostManager.raise_error_if_limit_would_be_reached()
+        return await super()._make_prediction(question, research)
+
     ##################################### RESEARCH #####################################
 
     async def run_research(self, question: MetaculusQuestion) -> str:
+        MonetaryCostManager.raise_error_if_limit_would_be_reached()
         async with self._concurrency_limiter:
             research = ""
             researcher = self.get_llm("researcher")
@@ -686,12 +718,7 @@ class FallTemplateBot2026(ForecastBot):
         )
 
 
-if __name__ == "__main__":
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    )
-
+def run(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run the template forecasting bot")
     parser.add_argument(
         "--mode",
@@ -700,36 +727,59 @@ if __name__ == "__main__":
         default="tournament",
         help="What to forecast on (default: tournament)",
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--publish",
+        action="store_true",
+        help="Publicar en Metaculus. Sin esta opción corre en MODO ENSAYO (no publica nada).",
+    )
+    parser.add_argument(
+        "--max-questions",
+        type=int,
+        default=None,
+        help="Máximo de preguntas a pronosticar en esta corrida (también BOT_MAX_QUESTIONS).",
+    )
+    args = parser.parse_args(argv)
     run_mode: Literal["tournament", "metaculus_cup", "test_questions"] = args.mode
 
-    check_environment(strict=True)
-    publish_to_metaculus = True
-    print_startup_banner(run_mode, will_publish=publish_to_metaculus)
+    run_id = bot_v0.new_run_id()
+    log_path = bot_v0.setup_logging(run_id)
+    config = bot_v0.V0Config.from_env()
+    if args.max_questions is not None:
+        config.max_questions = args.max_questions if args.max_questions > 0 else None
 
-    # Configure the bot. The `llms=` block below is commented out to use
-    # whichever default models forecasting-tools picks based on your env vars;
-    # uncomment and edit to pin specific models.
+    check_environment(strict=True)
+    publish_to_metaculus = bool(args.publish)
+    print_startup_banner(run_mode, will_publish=publish_to_metaculus)
+    logger.info(
+        f"Config v0: modelo={config.model}, parser={config.parser_model}, "
+        f"investigación={config.researcher()}, pronósticos={config.predictions_per_question}, "
+        f"tope=US${config.max_cost_usd}, max_preguntas={config.max_questions}, log={log_path}"
+    )
+    bot_v0.register_model_prices([config.model, config.parser_model])
+
     template_bot = FallTemplateBot2026(
         research_reports_per_question=1,
-        predictions_per_research_report=5,
+        predictions_per_research_report=config.predictions_per_question,
         use_research_summary_to_forecast=False,
+        # v0: no resumimos la investigación (ahorra una llamada por pregunta).
+        enable_summarize_research=False,
         publish_reports_to_metaculus=publish_to_metaculus,
-        folder_to_save_reports_to=None,
+        folder_to_save_reports_to=str(bot_v0.OUTPUT_DIR / "reports"),
         skip_previously_forecasted_questions=True,
         extra_metadata_in_explanation=True,
-        # llms={
-        #     "default": GeneralLlm(
-        #         model="openrouter/openai/gpt-4o",
-        #         temperature=0.3,
-        #         timeout=40,
-        #         allowed_tries=2,
-        #     ),
-        #     "summarizer": "openai/gpt-4o-mini",
-        #     "researcher": "asknews/news-summaries",
-        #     "parser": "openai/gpt-4o-mini",
-        # },
+        llms={
+            "default": GeneralLlm(
+                model=config.model,
+                temperature=0.3,
+                timeout=180,
+                allowed_tries=2,
+            ),
+            "summarizer": GeneralLlm(model=config.parser_model, temperature=0.3),
+            "researcher": config.researcher(),
+            "parser": GeneralLlm(model=config.parser_model, temperature=0.3),
+        },
     )
+    template_bot.max_questions = config.max_questions
 
     # Per-mode tournament URL shown in the summary banner footer. These
     # piggyback on the forecasting_tools SDK constants and need updating
@@ -741,46 +791,71 @@ if __name__ == "__main__":
     }
 
     # Dispatch on mode. Each branch produces a list of ForecastReport (or
-    # exceptions, since return_exceptions=True) which then flows into the
-    # summary printers below.
+    # exceptions, since return_exceptions=True). Toda la corrida va dentro de
+    # un MonetaryCostManager: si se pasa del tope, las preguntas siguientes
+    # fallan con HardLimitExceededError y no se publican.
     client = MetaculusClient()
-    if run_mode == "tournament":
-        seasonal_tournament_reports = asyncio.run(
-            template_bot.forecast_on_tournament(
-                client.CURRENT_AI_COMPETITION_ID, return_exceptions=True
-            )
-        )
-        minibench_reports = asyncio.run(
-            template_bot.forecast_on_tournament(
-                client.CURRENT_MINIBENCH_ID, return_exceptions=True
-            )
-        )
-        forecast_reports = seasonal_tournament_reports + minibench_reports
-    elif run_mode == "metaculus_cup":
-        # The Metaculus Cup may be uninitialized near the start of a season
-        # (Jan/May/Sep). MetaculusClient.ACX_2025_TOURNAMENT = 32564 and
-        # MetaculusClient.AI_2027_TOURNAMENT_ID = "ai-2027" are also valid
-        # targets here.
-        template_bot.skip_previously_forecasted_questions = False
-        forecast_reports = asyncio.run(
-            template_bot.forecast_on_tournament(
-                client.CURRENT_METACULUS_CUP_ID, return_exceptions=True
-            )
-        )
-    elif run_mode == "test_questions":
-        # The bot-testing-area tournament contains all question types and is
-        # the recommended target for smoke-testing your bot.
-        # https://www.metaculus.com/tournament/bot-testing-area/
-        template_bot.skip_previously_forecasted_questions = False
-        forecast_reports = asyncio.run(
-            template_bot.forecast_on_tournament(
-                "bot-testing-area", return_exceptions=True
-            )
-        )
+    forecast_reports: list = []
+    with MonetaryCostManager(config.max_cost_usd) as run_cost:
+        try:
+            if run_mode == "tournament":
+                seasonal_tournament_reports = asyncio.run(
+                    template_bot.forecast_on_tournament(
+                        client.CURRENT_AI_COMPETITION_ID, return_exceptions=True
+                    )
+                )
+                minibench_reports = asyncio.run(
+                    template_bot.forecast_on_tournament(
+                        client.CURRENT_MINIBENCH_ID, return_exceptions=True
+                    )
+                )
+                forecast_reports = seasonal_tournament_reports + minibench_reports
+            elif run_mode == "metaculus_cup":
+                # The Metaculus Cup may be uninitialized near the start of a season
+                # (Jan/May/Sep).
+                template_bot.skip_previously_forecasted_questions = False
+                forecast_reports = asyncio.run(
+                    template_bot.forecast_on_tournament(
+                        client.CURRENT_METACULUS_CUP_ID, return_exceptions=True
+                    )
+                )
+            elif run_mode == "test_questions":
+                # The bot-testing-area tournament contains all question types and is
+                # the recommended target for smoke-testing your bot.
+                template_bot.skip_previously_forecasted_questions = False
+                forecast_reports = asyncio.run(
+                    template_bot.forecast_on_tournament(
+                        "bot-testing-area", return_exceptions=True
+                    )
+                )
+        except Exception as e:
+            # Errores fuera de una pregunta (p. ej. no se pudo bajar la lista de preguntas).
+            logger.exception("La corrida falló antes de terminar")
+            forecast_reports = list(forecast_reports) + [e]
+        run_cost_usd = run_cost.current_usage
 
-    template_bot.log_report_summary(forecast_reports)
+    # raise_errors=False: primero guardamos el resumen; el código de salida avisa después.
+    template_bot.log_report_summary(forecast_reports, raise_errors=False)
     print_run_summary_banner(
         forecast_reports,
         will_publish=publish_to_metaculus,
         tournament_url=TOURNAMENT_URLS.get(run_mode),
     )
+    summary = bot_v0.build_summary(
+        forecast_reports,
+        run_id=run_id,
+        mode=run_mode,
+        published=publish_to_metaculus,
+        config=config,
+    )
+    summary.run_cost_usd = run_cost_usd
+    json_path, _ = summary.write()
+    logger.info(f"Resumen guardado en {json_path}; costo de la corrida US${run_cost_usd:.4f}")
+
+    # Código de salida: 1 si alguna pregunta falló, para que GitHub marque la
+    # corrida en rojo y se note. Las que salieron bien ya quedaron guardadas.
+    return 1 if summary.n_error > 0 else 0
+
+
+if __name__ == "__main__":
+    sys.exit(run())
