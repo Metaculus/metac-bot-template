@@ -23,7 +23,7 @@ Each version adds one thing to the one before, so a backtest shows what each ste
 | `news_exa_v2` | The model writes its own search queries, and answers in JSON instead of free text. One forecast per question, no research summary. |
 | `claude_sub`, `claude_sub_exa`, `claude_sub_exa_v2` | The same as above with Claude Sonnet 5.5, for local tests only. |
 
-Options can be added to a version name: `+opus` (Claude Opus 5.5 in place of Sonnet), `+market` (show the bot the market price; backtests only), `@high` (reasoning effort), and `#rerun1` (a repeat run, stored apart).
+Options can be added to a version name: `+opus` (Claude Opus 5.5 in place of Sonnet), `+market` (show the bot the market price; backtests only), `@high` (reasoning effort), `+frozen` (read stored research instead of searching; see below), `+nosq` (drop the prompt's line about weighting the status quo), `+baserate` (ask for a base rate before the news), and `#rerun1` (a repeat run, stored apart).
 
 ## How we tested
 
@@ -78,6 +78,46 @@ What we learned:
 - **A stronger model helped the most of anything after news,** but not significantly: Opus 5.5 scored 0.189. It runs on a Claude subscription, which the live bot can't use.
 - **What didn't help:** pulling extreme forecasts toward 50%, higher reasoning effort, and showing the bot the market price (it mostly copied the price and added nothing).
 
+### Prompt tests with frozen research (dev set, 40 questions)
+
+Searching again on every run made scores move by up to 0.03, too much to compare prompts on 40 questions. [`freeze_research.py`](freeze_research.py) stores one research report per dev question, taken from an earlier `claude_sub_exa_v2` run, so every version reads exactly the same articles ($0 in search fees). Each version was run twice, with Sonnet 5.5 through a Claude subscription.
+
+| Version | Run 1 | Run 2 | Against baseline (both runs, ± standard error) |
+|---|---|---|---|
+| `claude_sub_exa_v2+frozen` (baseline) | 0.224 | 0.223 | |
+| `+nosq` (no status-quo line) | 0.204 | 0.203 | −0.020 ± 0.011 |
+| `+baserate` (base rate first) | 0.219 | 0.224 | −0.003 ± 0.007 |
+
+- **Freezing the research works.** The same version now scores within 0.005 from run to run, against 0.023 before, so prompt changes can be measured on the dev set.
+- **Dropping the status-quo line looks like the best prompt change so far,** better by the same amount in both runs. It is just under 2 standard errors, on the same 40 questions both times, so it is not adopted yet. Without search the line made no difference (October set, see DECISIONS.md), which suggests it mainly makes the bot discount news it has found.
+- **Asking for a base rate first did not help.**
+
+## Cost per question
+
+The model's cost is the average tracked cost of the stored forecasts. Search uses Exa's prices since 3 March 2026: $0.007 per search with up to 10 results (text and highlights included), plus $0.001 per extra result ([pricing](https://exa.ai/docs/reference/pricing)).
+
+| Version | Model (gpt-6-luna) | Search | Total per question | 1,000 questions |
+|---|---|---|---|---|
+| `model_alone` | $0.005 | none | $0.005 | $5 |
+| `news_exa` | $0.016 | 1 search, 15 results: $0.012 | $0.028 | $28 |
+| `news_exa_v2` | $0.004 | 3 searches, 8 results each: $0.021 | $0.025 | $25 |
+| `claude_sub*` | $0 on top of a Claude subscription | as above, or $0 with `+frozen` | | |
+
+- **Search is most of the cost.** For `news_exa_v2` it is about 85%: three searches cost five times the model.
+- **`news_exa` costs more for the model** because its stored forecasts are medians of 5 (made before the change to 1 forecast; see DECISIONS.md).
+- **For the analyst in the brief,** forecasting 1,000 questions with the best tested version costs about $25 and needs no human time. Making one forecast takes under a minute.
+- Search costs are worked out from Exa's price list, not from our bill; the Exa dashboard shows the real total.
+
+## Related work
+
+What other forecasting bots rely on, and how it shaped ours:
+
+- **Halawi et al. (2024), [Approaching Human-Level Forecasting with Language Models](https://arxiv.org/abs/2402.18563)** (NeurIPS 2024). The model writes search queries, retrieves news from before the question's date, summarizes the most relevant articles, makes several forecasts and averages them. It came close to the human crowd. We took the model-written queries (v2). Averaging several forecasts didn't help us: the median of 5 scored within 0.007 of a single forecast.
+- **Schoenegger et al. (2024), [Wisdom of the Silicon Crowd](https://arxiv.org/abs/2402.19379)** (*Science Advances*). An average of 12 LLMs was as accurate as 925 human forecasters on 31 questions. Shown the human median, the models improved, but simply averaging human and model forecasts did better still. Our `+market` test agrees: shown the market price, our bot mostly copied it.
+- **Karger et al. (2025), [ForecastBench](https://arxiv.org/abs/2409.19839)** (ICLR 2025). A benchmark whose questions are about events still in the future, so they can't be in training data; superforecasters beat the best LLMs. All our questions come from its question sets.
+- **Paleka et al. (2025), [Pitfalls in Evaluating Language Model Forecasters](https://arxiv.org/abs/2506.00723)**. Backtests leak the future in ways that are easy to miss, above all through wrong dates on documents, and small question sets with correlated questions mislead. We hit both: Exa returned misdated and updated pages (three leak checks, see DECISIONS.md), and our first test set was mostly elections from one night (the balanced set).
+- **Metaculus, [FutureEval Summer 2026 results](https://www.lesswrong.com/posts/aE2tGcQ3gxgWRjkvf/futureeval-summer-2026-results-pros-beat-bots-gap-remains)**. In the bot tournament we would enter, 282 bots played on 326 questions; professional forecasters were still ahead, but not significantly. Metaculus finds that the underlying model matters more than the scaffolding around it, as in our test where Opus 5.5 gained more than any prompt or pipeline change.
+
 ## Where the bot goes wrong
 
 The bot misjudges how much to trust the news, in both directions:
@@ -91,6 +131,6 @@ The GitHub Actions workflow runs `main.py` every 20 minutes with the default ver
 
 ## Next steps
 
-- **Prompt tuning.** The misses above point to the prompt more than the model. Ideas: state a base rate before reading the news; a second pass that argues against the first forecast; soften the prompt's push toward "nothing changes".
-- **Test changes fairly.** Try them on the dev set and run each version at least twice (`#rerun1`), since one run moves by up to 0.03. The test set has been scored once and shouldn't be tuned on.
+- **Prompt tuning.** The misses above point to the prompt more than the model. Dropping the status-quo line (`+nosq`) is promising and should be confirmed on questions outside the dev set; a base rate first didn't help. Still to try: a second pass that argues against the first forecast.
+- **Test changes fairly.** Try them on the dev set with frozen research (`+frozen`), and run each version at least twice (`#rerun1`). The test set has been scored once and shouldn't be tuned on.
 - **Other ideas:** filter search results for relevance; average several runs; use a stronger model through OpenRouter for the live bot.

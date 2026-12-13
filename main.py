@@ -245,6 +245,9 @@ class FallTemplateBot2026(ForecastBot):
     evidence_extractor: GeneralLlm | None = None
     use_v3_prompt: bool = False
     use_v4_prompt: bool = False
+    # False for the _nosq versions: the yes/no prompt leaves out the
+    # template's "put extra weight on the status quo" instruction.
+    status_quo_weight: bool = True
 
     # Opt-in "+market" (backtests only): the market price on the freeze date
     # is added to the research. compare_versions.py fills market_prices,
@@ -252,6 +255,14 @@ class FallTemplateBot2026(ForecastBot):
     # so there is no price to give.
     show_market_price: bool = False
     market_prices: dict[str, float] = {}
+
+    # Opt-in "+frozen" (backtests only): skip the search and use the research
+    # stored by freeze_research.py, so versions differ only in their prompt.
+    # compare_versions.py fills frozen_research, keyed by question text.
+    use_frozen_research: bool = False
+    frozen_research: dict[str, str] = {}
+    # Opt-in "+baserate": the yes/no prompt asks for a base rate first.
+    ask_base_rate: bool = False
 
     def _today(self) -> str:
         return self.today_override or datetime.now().strftime("%Y-%m-%d")
@@ -265,7 +276,10 @@ class FallTemplateBot2026(ForecastBot):
 
             prompt = self._get_research_prompt(question, researcher)
 
-            if isinstance(researcher, GeneralLlm):
+            if self.use_frozen_research:
+                # A missing entry raises, so a frozen run never searches by accident.
+                research = self.frozen_research[question.question_text]
+            elif isinstance(researcher, GeneralLlm):
                 research = await researcher.invoke(prompt)
             elif (
                 researcher == "asknews/news-summaries"
@@ -590,14 +604,14 @@ class FallTemplateBot2026(ForecastBot):
             {research}
 
             Today is {self._today()}.
-
+            {self._base_rate_instruction()}
             Before answering you write:
             (a) The time left until the outcome to the question is known.
             (b) The status quo outcome if nothing changed.
             (c) A brief description of a scenario that results in a No outcome.
             (d) A brief description of a scenario that results in a Yes outcome.
 
-            You write your rationale remembering that good forecasters put extra weight on the status quo outcome since the world changes slowly most of the time.
+            {self._status_quo_instruction()}
             {self._get_conditional_disclaimer_if_necessary(question)}
 
             {self._final_answer_instruction()}
@@ -605,6 +619,21 @@ class FallTemplateBot2026(ForecastBot):
         )
 
         return await self._binary_prompt_to_forecast(question, prompt)
+
+    def _base_rate_instruction(self) -> str:
+        if not self.ask_base_rate:
+            return ""
+        return (
+            "\nFirst, before using the research, write the base rate: how often events "
+            "like this one happen in comparable past cases, and the starting "
+            "probability that suggests. Then adjust from that starting point using "
+            "the research, and say how far the news moves you and why.\n"
+        )
+
+    def _status_quo_instruction(self) -> str:
+        if not self.status_quo_weight:
+            return ""
+        return "You write your rationale remembering that good forecasters put extra weight on the status quo outcome since the world changes slowly most of the time."
 
     def _final_answer_instruction(self) -> str:
         if self.json_forecaster is not None:
@@ -1105,6 +1134,8 @@ BotVersion = Literal[
     "gemini_sub", "gemini_sub_exa",
     # v2: model-written search queries + structured (JSON) forecasts
     "news_exa_v2", "claude_sub_exa_v2", "gemini_sub_exa_v2",
+    # claude_sub without the prompt's "extra weight on the status quo" line
+    "claude_sub_nosq",
     # v3: v2 + capped Exa snippets + focused evidence brief + de-biased superforecasting prompt
     "news_exa_v3", "claude_sub_exa_v3", "gemini_sub_exa_v3",
     # v4: 2-hop adaptive Exa search (news + general web, full snippets) + base-rate/nosq/sign-check 2-field JSON
@@ -1114,7 +1145,10 @@ BOT_VERSIONS: list[str] = list(get_args(BotVersion))
 # Opt-in additions to a version name as "+name" (e.g. "news_exa_v2+market"):
 # "market" adds the freeze-date market price to the research (backtests only).
 # "+market": show the market price; "+opus": Claude Opus 5.5 in place of Sonnet 5.5.
-VERSION_ADDONS = ["market", "opus"]
+# "+frozen": use the research stored by freeze_research.py instead of searching (backtests only).
+# "+nosq": drop the yes/no prompt's "extra weight on the status quo" line.
+# "+baserate": the yes/no prompt asks for a base rate before the news.
+VERSION_ADDONS = ["market", "opus", "frozen", "nosq", "baserate"]
 # Reasoning effort levels, added to a version name as "@level" (e.g. "news_exa@high").
 LUNA_EFFORTS = ["minimal", "low", "medium", "high"]  # OpenRouter reasoning_effort
 CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"]  # claude --effort
@@ -1165,7 +1199,7 @@ def make_bot(
     bot_version is one of BOT_VERSIONS, optionally with "+addon" and "@effort"."""
     addons = bot_version.split("#")[0].partition("@")[0].split("+")[1:]
     bot_version, effort = split_version(bot_version)
-    if bot_version in ("model_alone", "claude_sub", "gemini_sub"):
+    if bot_version in ("model_alone", "claude_sub", "claude_sub_nosq", "gemini_sub"):
         researcher: str | GeneralLlm = "no_research"
     elif bot_version in ("news_exa", "claude_sub_exa", "gemini_sub_exa"):
         # Exa search limited to pages published before the question date,
@@ -1257,6 +1291,8 @@ def make_bot(
             "parser": helper,
         },
     )
+    if bot_version.endswith("_nosq"):
+        bot.status_quo_weight = False
     if bot_version.endswith("_v2"):
         bot.json_forecaster = json_llm(FORECAST_SCHEMA, "forecast")
         bot.query_writer = json_llm(QUERIES_SCHEMA, "search_queries", effort_override="low")
@@ -1280,6 +1316,10 @@ def make_bot(
         bot.json_forecaster = json_llm(FORECAST_SCHEMA, "forecast")
         bot.query_writer = json_llm(QUERIES_SCHEMA, "search_queries", effort_override="low")
     bot.show_market_price = "market" in addons
+    bot.use_frozen_research = "frozen" in addons
+    bot.ask_base_rate = "baserate" in addons
+    if "nosq" in addons:
+        bot.status_quo_weight = False
     return bot
 
 
@@ -1306,10 +1346,10 @@ if __name__ == "__main__":
         "news_exa_v2: model-written Exa queries + JSON binary forecast. "
         "news_exa_v3: v2 + capped Exa snippets, evidence brief, and de-biased superforecasting prompt. "
         "model_alone: no search, gpt-6-luna forecasts from what it already knows. "
-        "claude_sub / claude_sub_exa / claude_sub_exa_v2 / claude_sub_exa_v3: "
+        "claude_sub / claude_sub_nosq / claude_sub_exa / claude_sub_exa_v2 / claude_sub_exa_v3 / claude_sub_exa_v4: "
         "same pipelines using Claude Sonnet 5.5 through your local Claude subscription "
         "(local testing only, needs `claude auth login`). "
-        "gemini_sub / gemini_sub_exa / gemini_sub_exa_v2 / gemini_sub_exa_v3: "
+        "gemini_sub / gemini_sub_exa / gemini_sub_exa_v2 / gemini_sub_exa_v3 / gemini_sub_exa_v4: "
         "same pipelines using your local Google AI / Antigravity account via the `agy` CLI "
         "(local testing only; override model via AGY_MODEL). "
         f"Add @effort for a reasoning effort (luna: {', '.join(LUNA_EFFORTS)}; "

@@ -60,6 +60,7 @@ BASELINES = ["always_50", "market"]
 _AGY_MODEL = os.getenv("AGY_MODEL") or os.getenv("GEMINI_CLI_MODEL") or "gemini-4-neon-medium"
 TRAINING_CUTOFFS = {
     "claude_sub": "2026-06-30",
+    "claude_sub_nosq": "2026-06-30",
     "claude_sub_exa": "2026-06-30",
     "claude_sub_exa_v2": "2026-06-30",
     "claude_sub_exa_v3": "2026-06-30",
@@ -184,6 +185,18 @@ async def forecast_missing(version: str, questions: list[dict], cache: dict, bat
         )
     bot = main.make_bot(version.split("#")[0], publish_to_metaculus=False, folder_to_save_reports_to=None)
     bot.market_prices = {q["question"]: q["market_price"] for q in questions}  # used only by "+market"
+    if bot.use_frozen_research:
+        from freeze_research import frozen_key, load_frozen  # imports this module
+
+        frozen = load_frozen()
+        bot.frozen_research = {
+            q["question"]: frozen[frozen_key(q["id"], q["freeze_date"])]["research"]
+            for q in questions
+            if frozen_key(q["id"], q["freeze_date"]) in frozen
+        }
+        missing = [q for q in todo if q["question"] not in bot.frozen_research]
+        if missing:
+            print(f"  {len(missing)} questions have no frozen research (run freeze_research.py); they will fail and be skipped.")
     bot.skip_previously_forecasted_questions = False
     RESULTS_FILE.parent.mkdir(parents=True, exist_ok=True)
     cost = 0.0
@@ -376,7 +389,7 @@ def main_cli() -> None:
         total_cost = 0.0
         for version in args.versions:
             total_cost += asyncio.run(forecast_missing(version, questions, cache, args.batch_size))
-        print(f"New forecasts cost ${total_cost:.3f} (tracked tokens; search fees not included, Exa is about $0.007 per question)")
+        print(f"New forecasts cost ${total_cost:.3f} (tracked tokens; search fees not included, Exa is about $0.021 per question for v2, $0.012 for news_exa)")
     print_scores(BASELINES + args.versions, questions, cache, show_calibration=args.calibration)
 
 
