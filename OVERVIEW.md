@@ -23,7 +23,7 @@ Each version adds one thing to the one before, so a backtest shows what each ste
 | `news_exa_v2` | The model writes its own search queries, and answers in JSON instead of free text. One forecast per question, no research summary. |
 | `claude_sub`, `claude_sub_exa`, `claude_sub_exa_v2` | The same as above with Claude Sonnet 5.5, for local tests only. |
 
-Options can be added to a version name: `+opus` (Claude Opus 5.5 in place of Sonnet), `+market` (show the bot the market price; backtests only), `@high` (reasoning effort), and `#rerun1` (a repeat run, stored apart).
+Options can be added to a version name: `+opus` (Claude Opus 5.5 in place of Sonnet), `+market` (show the bot the market price; backtests only), `@high` (reasoning effort), `+frozen` (read stored research instead of searching; see below), `+nosq` (drop the prompt's line about weighting the status quo), `+baserate` (ask for a base rate before the news), and `#rerun1` (a repeat run, stored apart).
 
 ## How we tested
 
@@ -78,6 +78,20 @@ What we learned:
 - **A stronger model helped the most of anything after news,** but not significantly: Opus 5.5 scored 0.189. It runs on a Claude subscription, which the live bot can't use.
 - **What didn't help:** pulling extreme forecasts toward 50%, higher reasoning effort, and showing the bot the market price (it mostly copied the price and added nothing).
 
+### Prompt tests with frozen research (dev set, 40 questions)
+
+Searching again on every run made scores move by up to 0.03, too much to compare prompts on 40 questions. [`freeze_research.py`](freeze_research.py) stores one research report per dev question, taken from an earlier `claude_sub_exa_v2` run, so every version reads exactly the same articles ($0 in search fees). Each version was run twice, with Sonnet 5.5 through a Claude subscription.
+
+| Version | Run 1 | Run 2 | Against baseline (both runs, ± standard error) |
+|---|---|---|---|
+| `claude_sub_exa_v2+frozen` (baseline) | 0.224 | 0.223 | |
+| `+nosq` (no status-quo line) | 0.204 | 0.203 | −0.020 ± 0.011 |
+| `+baserate` (base rate first) | 0.219 | 0.224 | −0.003 ± 0.007 |
+
+- **Freezing the research works.** The same version now scores within 0.005 from run to run, against 0.023 before, so prompt changes can be measured on the dev set.
+- **Dropping the status-quo line looks like the best prompt change so far,** better by the same amount in both runs. It is just under 2 standard errors, on the same 40 questions both times, so it is not adopted yet. Without search the line made no difference (October set, see DECISIONS.md), which suggests it mainly makes the bot discount news it has found.
+- **Asking for a base rate first did not help.**
+
 ## Where the bot goes wrong
 
 The bot misjudges how much to trust the news, in both directions:
@@ -91,6 +105,6 @@ The GitHub Actions workflow runs `main.py` every 20 minutes with the default ver
 
 ## Next steps
 
-- **Prompt tuning.** The misses above point to the prompt more than the model. Ideas: state a base rate before reading the news; a second pass that argues against the first forecast; soften the prompt's push toward "nothing changes".
-- **Test changes fairly.** Try them on the dev set and run each version at least twice (`#rerun1`), since one run moves by up to 0.03. The test set has been scored once and shouldn't be tuned on.
+- **Prompt tuning.** The misses above point to the prompt more than the model. Dropping the status-quo line (`+nosq`) is promising and should be confirmed on questions outside the dev set; a base rate first didn't help. Still to try: a second pass that argues against the first forecast.
+- **Test changes fairly.** Try them on the dev set with frozen research (`+frozen`), and run each version at least twice (`#rerun1`). The test set has been scored once and shouldn't be tuned on.
 - **Other ideas:** filter search results for relevance; average several runs; use a stronger model through OpenRouter for the live bot.
