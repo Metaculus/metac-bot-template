@@ -45,6 +45,7 @@ from forecasting_tools import (
 from integrations.keenable_searcher import KeenableSearcher
 from integrations.exa_before_date import search_before, search_before_many
 from integrations.claude_code_llm import ClaudeCodeLlm
+from integrations.gemini_cli_llm import GeminiCliLlm
 
 import litellm
 
@@ -74,7 +75,47 @@ FORECAST_SCHEMA = {
     "required": ["reasoning", "probability"],
     "additionalProperties": False,
 }
-# v2 versions: the search queries the model writes for a question.
+# v3 versions: structured superforecasting output. Each analytical step has its
+# own field before "probability", removing the template's status-quo bias.
+FORECAST_V3_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "outside_view": {
+            "type": "string",
+            "description": "Time remaining, reference class, and historical base rate.",
+        },
+        "key_evidence": {
+            "type": "string",
+            "description": "Most relevant date-stamped facts, polls, numbers, or expert views from the research.",
+        },
+        "case_for_yes": {
+            "type": "string",
+            "description": "Strongest concrete evidence and scenario for a Yes outcome.",
+        },
+        "case_for_no": {
+            "type": "string",
+            "description": "Strongest concrete evidence and scenario for a No outcome.",
+        },
+        "calibration_check": {
+            "type": "string",
+            "description": "Key uncertainties, why the apparent favorite could still lose, and how you combine base rate and evidence.",
+        },
+        "probability": {
+            "type": "number",
+            "description": "Final calibrated probability of Yes, in percent (0-100).",
+        },
+    },
+    "required": [
+        "outside_view",
+        "key_evidence",
+        "case_for_yes",
+        "case_for_no",
+        "calibration_check",
+        "probability",
+    ],
+    "additionalProperties": False,
+}
+# v2/v3 versions: the search queries the model writes for a question.
 QUERIES_SCHEMA = {
     "type": "object",
     "properties": {"queries": {"type": "array", "items": {"type": "string"}}},
@@ -190,11 +231,14 @@ class FallTemplateBot2026(ForecastBot):
     # reasons as of that day and not with hindsight.
     today_override: str | None = None
 
-    # Set by make_bot for the v2 versions; None keeps the template's flow.
-    # json_forecaster answers yes/no questions in FORECAST_SCHEMA's JSON;
-    # query_writer writes the Exa search queries (QUERIES_SCHEMA).
+    # Set by make_bot for the v2/v3 versions; None keeps the template's flow.
+    # json_forecaster answers yes/no questions in JSON (v2 or v3 schema);
+    # query_writer writes the Exa search queries (QUERIES_SCHEMA);
+    # evidence_extractor distills raw Exa snippets into a compact brief (v3).
     json_forecaster: GeneralLlm | None = None
     query_writer: GeneralLlm | None = None
+    evidence_extractor: GeneralLlm | None = None
+    use_v3_prompt: bool = False
 
     # Opt-in "+market" (backtests only): the market price on the freeze date
     # is added to the research. compare_versions.py fills market_prices,
@@ -246,6 +290,18 @@ class FallTemplateBot2026(ForecastBot):
                 research = f"Search queries used: {queries}\n\n" + await search_before_many(
                     queries, self._today()
                 )
+            elif researcher == "exa_queries_v3":
+                # v3: cap raw snippet size so giant articles don't flood the
+                # context, then extract a compact, date-stamped evidence brief.
+                queries = await self._write_queries(question)
+                raw_results = await search_before_many(
+                    queries,
+                    self._today(),
+                    max_chars_per_page=1500,
+                    max_total_chars=24000,
+                )
+                brief = await self._synthesize_evidence(question, raw_results)
+                research = f"Search queries used: {queries}\n\n{brief}"
             elif researcher == "keenable":
                 research = await KeenableSearcher().invoke(question.question_text)
             elif not researcher or researcher == "None" or researcher == "no_research":
@@ -294,6 +350,51 @@ class FallTemplateBot2026(ForecastBot):
             queries = [question.question_text]
         return queries
 
+    async def _synthesize_evidence(
+        self, question: MetaculusQuestion, raw_results: str
+    ) -> str:
+        """v3: distill raw Exa excerpts into a concise, date-stamped evidence brief
+        tied to the resolution criteria. Falls back to raw_results on error."""
+        if (
+            self.evidence_extractor is None
+            or raw_results.startswith("No search results published before")
+        ):
+            return raw_results
+        prompt = clean_indents(
+            f"""
+            You are a neutral research analyst preparing a brief for a forecaster.
+            Extract only concrete, verifiable facts from the search results below
+            that help evaluate the question and its exact resolution criteria.
+
+            Rules:
+            - Organize as short date-stamped bullet points grouped into:
+              (1) Latest status & recent developments
+              (2) Quantitative data, polls, forecasts, or expert estimates
+              (3) Conflicting evidence or key information gaps
+            - Keep exact numbers, dates, names, and sources where given.
+            - Drop boilerplate, ads, and off-topic articles completely.
+            - Do NOT invent facts not in the excerpts and do NOT give a probability.
+            - Keep the entire brief concise (under 400 words).
+
+            Question:
+            {question.question_text}
+
+            Resolution criteria:
+            {question.resolution_criteria}
+
+            Today is {self._today()}.
+
+            Search results:
+            {raw_results}
+            """
+        )
+        try:
+            brief = (await self.evidence_extractor.invoke(prompt)).strip()
+            return brief if brief else raw_results
+        except Exception as e:
+            logger.warning(f"Evidence extraction failed, using raw excerpts: {e}")
+            return raw_results
+
     @staticmethod
     def _get_research_prompt(
         question: MetaculusQuestion, researcher: str | GeneralLlm
@@ -324,6 +425,39 @@ class FallTemplateBot2026(ForecastBot):
     async def _run_forecast_on_binary(
         self, question: BinaryQuestion, research: str
     ) -> ReasonedPrediction[float]:
+        if self.use_v3_prompt:
+            prompt = clean_indents(
+                f"""
+                You are a calibrated superforecaster estimating the probability of a future event.
+
+                Question:
+                {question.question_text}
+
+                Background:
+                {question.background_info}
+
+                Resolution criteria (not yet satisfied as of today):
+                {question.resolution_criteria}
+
+                {question.fine_print}
+
+                Research brief (information available up to {self._today()}):
+                {research}
+
+                Today is {self._today()}.
+
+                Follow this forecasting discipline carefully:
+                1. Outside view: Note the exact time remaining until resolution and establish a reasonable historical base rate / reference class for similar events.
+                2. Inside view: Weight the most recent, concrete evidence in the research brief (polls, data, trends, expert consensus, institutional facts) directly against the exact resolution criteria. Do NOT reflexively default to "nothing changes" or "status quo" when current evidence points to change or a close contest.
+                3. Balanced cases: Write the strongest realistic case for Yes and the strongest realistic case for No.
+                4. Calibration check: Account for uncertainty, polling/forecast error, and remaining time. Avoid extreme probabilities (<10% or >90%) unless the evidence is overwhelming and little time or uncertainty remains; when polls or evidence are close, keep probabilities appropriately moderate.
+                {self._get_conditional_disclaimer_if_necessary(question)}
+
+                Answer in JSON with keys "outside_view", "key_evidence", "case_for_yes", "case_for_no", "calibration_check", and "probability" (your final probability of Yes, 0-100).
+                """
+            )
+            return await self._binary_prompt_to_forecast(question, prompt)
+
         prompt = clean_indents(
             f"""
             You are a professional forecaster interviewing for a job.
@@ -376,13 +510,25 @@ class FallTemplateBot2026(ForecastBot):
     ) -> ReasonedPrediction[float]:
         probability = None
         if self.json_forecaster is not None:
-            # v2: structured output, so the number needs no parsing. The
+            # v2/v3: structured output, so the number needs no parsing. The
             # report keeps readable text, ending with the usual line.
             raw = await self.json_forecaster.invoke(prompt)
             try:
                 answer = json.loads(raw)
-                probability = float(answer["probability"]) / 100
-                reasoning = f"{answer['reasoning'].strip()}\n\nProbability: {float(answer['probability']):g}%"
+                pct = float(answer["probability"])
+                probability = pct / 100
+                if "reasoning" in answer:
+                    body = answer["reasoning"].strip()
+                else:
+                    sections = [
+                        ("Outside view", answer["outside_view"]),
+                        ("Key evidence", answer["key_evidence"]),
+                        ("Case for Yes", answer["case_for_yes"]),
+                        ("Case for No", answer["case_for_no"]),
+                        ("Calibration check", answer["calibration_check"]),
+                    ]
+                    body = "\n\n".join(f"**{k}:** {v.strip()}" for k, v in sections)
+                reasoning = f"{body}\n\nProbability: {pct:g}%"
             except (ValueError, KeyError, TypeError, AttributeError):
                 logger.warning(f"Forecaster JSON not usable, falling back: {raw[:300]!r}")
                 reasoning = raw
@@ -843,9 +989,13 @@ class FallTemplateBot2026(ForecastBot):
 
 
 BotVersion = Literal[
-    "news", "news_exa", "model_alone", "claude_sub", "claude_sub_exa",
+    "news", "news_exa", "model_alone",
+    "claude_sub", "claude_sub_exa",
+    "gemini_sub", "gemini_sub_exa",
     # v2: model-written search queries + structured (JSON) forecasts
-    "news_exa_v2", "claude_sub_exa_v2",
+    "news_exa_v2", "claude_sub_exa_v2", "gemini_sub_exa_v2",
+    # v3: v2 + capped Exa snippets + focused evidence brief + de-biased superforecasting prompt
+    "news_exa_v3", "claude_sub_exa_v3", "gemini_sub_exa_v3",
 ]
 BOT_VERSIONS: list[str] = list(get_args(BotVersion))
 # Opt-in additions to a version name as "+name" (e.g. "news_exa_v2+market"):
@@ -855,6 +1005,7 @@ VERSION_ADDONS = ["market", "opus"]
 # Reasoning effort levels, added to a version name as "@level" (e.g. "news_exa@high").
 LUNA_EFFORTS = ["minimal", "low", "medium", "high"]  # OpenRouter reasoning_effort
 CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"]  # claude --effort
+AGY_EFFORTS = ["none", "low", "medium", "high", "xhigh", "max"]  # agy --effort
 
 
 def split_version(version: str) -> tuple[str, str | None]:
@@ -871,7 +1022,12 @@ def split_version(version: str) -> tuple[str, str | None]:
     if base not in BOT_VERSIONS:
         raise ValueError(f"unknown bot version {base!r}; choose from {BOT_VERSIONS}")
     if effort:
-        allowed = CLAUDE_EFFORTS if base.startswith("claude_sub") else LUNA_EFFORTS
+        if base.startswith("claude_sub"):
+            allowed = CLAUDE_EFFORTS
+        elif base.startswith("gemini_sub"):
+            allowed = AGY_EFFORTS
+        else:
+            allowed = LUNA_EFFORTS
         if effort not in allowed:
             raise ValueError(f"effort {effort!r} not available for {base}; choose from {allowed}")
     return base, effort or None
@@ -894,17 +1050,20 @@ def make_bot(
     """The bot's settings, in one place: main.py (live runs) and
     compare_versions.py (scoring on resolved questions) both build it here.
     bot_version is one of BOT_VERSIONS, optionally with "+addon" and "@effort"."""
-    addons = bot_version.partition("@")[0].split("+")[1:]
+    addons = bot_version.split("#")[0].partition("@")[0].split("+")[1:]
     bot_version, effort = split_version(bot_version)
-    if bot_version in ("model_alone", "claude_sub"):
+    if bot_version in ("model_alone", "claude_sub", "gemini_sub"):
         researcher: str | GeneralLlm = "no_research"
-    elif bot_version in ("news_exa", "claude_sub_exa"):
+    elif bot_version in ("news_exa", "claude_sub_exa", "gemini_sub_exa"):
         # Exa search limited to pages published before the question date,
         # so it can be backtested without leaking the answer.
         researcher = "exa_before_date"
-    elif bot_version in ("news_exa_v2", "claude_sub_exa_v2"):
+    elif bot_version in ("news_exa_v2", "claude_sub_exa_v2", "gemini_sub_exa_v2"):
         # The same search, but with queries the model writes.
         researcher = "exa_queries"
+    elif bot_version in ("news_exa_v3", "claude_sub_exa_v3", "gemini_sub_exa_v3"):
+        # v3: model-written queries + capped Exa snippets + concise evidence brief.
+        researcher = "exa_queries_v3"
     else:
         # gpt-6-luna has no web search of its own, so research (news search)
         # uses perplexity/sonar. The package default researcher,
@@ -916,6 +1075,7 @@ def make_bot(
             allowed_tries=2,
         )
     is_claude = bot_version.startswith("claude_sub")
+    is_gemini = bot_version.startswith("gemini_sub")
     if is_claude:
         # Local testing only: Claude Sonnet 5.5 through your own Claude
         # subscription (the `claude` CLI), in place of gpt-6-luna.
@@ -925,6 +1085,12 @@ def make_bot(
         claude = ClaudeCodeLlm(effort=effort, cli_model=cli_model)
         forecaster: str | GeneralLlm = claude
         helper: str | GeneralLlm = claude
+    elif is_gemini:
+        # Local testing only: Gemini (or other models on your account) through
+        # your own Google AI / Antigravity login via the `agy` CLI.
+        gemini = GeminiCliLlm(effort=effort)
+        forecaster = gemini
+        helper = gemini
     else:
         forecaster = GeneralLlm(
             model="openrouter/openai/gpt-6-luna",
@@ -941,6 +1107,8 @@ def make_bot(
         """The same model as the forecaster, answering in JSON for `schema`."""
         if is_claude:
             return ClaudeCodeLlm(effort=effort, json_schema=schema, cli_model=cli_model)
+        if is_gemini:
+            return GeminiCliLlm(effort=effort, json_schema=schema)
         return GeneralLlm(
             model="openrouter/openai/gpt-6-luna",
             timeout=120,
@@ -975,6 +1143,21 @@ def make_bot(
     if bot_version.endswith("_v2"):
         bot.json_forecaster = json_llm(FORECAST_SCHEMA, "forecast")
         bot.query_writer = json_llm(QUERIES_SCHEMA, "search_queries")
+    elif bot_version.endswith("_v3"):
+        bot.use_v3_prompt = True
+        bot.json_forecaster = json_llm(FORECAST_V3_SCHEMA, "forecast_v3")
+        bot.query_writer = json_llm(QUERIES_SCHEMA, "search_queries")
+        if is_claude:
+            bot.evidence_extractor = ClaudeCodeLlm(effort="low", cli_model=cli_model)
+        elif is_gemini:
+            bot.evidence_extractor = GeminiCliLlm(effort="low")
+        else:
+            bot.evidence_extractor = GeneralLlm(
+                model="openrouter/openai/gpt-6-luna",
+                temperature=0.1,
+                timeout=120,
+                allowed_tries=2,
+            )
     bot.show_market_price = "market" in addons
     return bot
 
@@ -999,12 +1182,17 @@ if __name__ == "__main__":
         default="news",
         help="news: perplexity/sonar searches the news first (default). "
         "news_exa: Exa search, only pages published before today. "
+        "news_exa_v2: model-written Exa queries + JSON binary forecast. "
+        "news_exa_v3: v2 + capped Exa snippets, evidence brief, and de-biased superforecasting prompt. "
         "model_alone: no search, gpt-6-luna forecasts from what it already knows. "
-        "claude_sub: like model_alone, but Claude Sonnet 5.5 through your own "
-        "Claude subscription (local testing only, needs `claude auth login`). "
-        "claude_sub_exa: claude_sub with the news_exa search. "
+        "claude_sub / claude_sub_exa / claude_sub_exa_v2 / claude_sub_exa_v3: "
+        "same pipelines using Claude Sonnet 5.5 through your local Claude subscription "
+        "(local testing only, needs `claude auth login`). "
+        "gemini_sub / gemini_sub_exa / gemini_sub_exa_v2 / gemini_sub_exa_v3: "
+        "same pipelines using your local Google AI / Antigravity account via the `agy` CLI "
+        "(local testing only; override model via AGY_MODEL). "
         f"Add @effort for a reasoning effort (luna: {', '.join(LUNA_EFFORTS)}; "
-        f"claude_sub: {', '.join(CLAUDE_EFFORTS)}), e.g. news_exa@high.",
+        f"claude_sub: {', '.join(CLAUDE_EFFORTS)}; gemini_sub: {', '.join(AGY_EFFORTS)}), e.g. news_exa_v3@high.",
     )
     args = parser.parse_args()
     run_mode: Literal["tournament", "metaculus_cup", "test_questions"] = args.mode

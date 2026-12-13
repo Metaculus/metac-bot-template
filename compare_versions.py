@@ -33,14 +33,19 @@ price was recorded), so it reasons as of that day.
 
 import argparse
 import asyncio
-import fcntl
 import json
 import logging
+import math
 import os
 import random
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None  # Windows has no fcntl; concurrent writes are unlocked there
 
 import main  # loads .env and registers model prices
 from forecasting_tools import BinaryQuestion
@@ -52,7 +57,23 @@ RESULTS_FILE = Path("backtest_results/forecasts.jsonl")
 BASELINES = ["always_50", "market"]
 # Training cutoff of each version's model, where known. A forecast frozen on or
 # before it may use knowledge of the outcome.
-TRAINING_CUTOFFS = {"claude_sub": "2026-06-30", "claude_sub_exa": "2026-06-30", "claude_sub_exa_v2": "2026-06-30"}  # Claude Sonnet 5.5: June 2026
+_AGY_MODEL = os.getenv("AGY_MODEL") or os.getenv("GEMINI_CLI_MODEL") or "gemini-4-neon-medium"
+TRAINING_CUTOFFS = {
+    "claude_sub": "2026-06-30",
+    "claude_sub_exa": "2026-06-30",
+    "claude_sub_exa_v2": "2026-06-30",
+    "claude_sub_exa_v3": "2026-06-30",
+    **(
+        {
+            "gemini_sub": "2026-06-30",
+            "gemini_sub_exa": "2026-06-30",
+            "gemini_sub_exa_v2": "2026-06-30",
+            "gemini_sub_exa_v3": "2026-06-30",
+        }
+        if _AGY_MODEL.startswith("claude-sonnet-5-5")
+        else {}
+    ),
+}  # Claude Sonnet 5.5: June 2026
 
 logger = logging.getLogger("compare_versions")
 
@@ -64,18 +85,18 @@ def download_json(folder: str, name: str) -> dict:
         url = f"{FORECASTBENCH_URL}/{folder}/{name}"
         print(f"Downloading {url}")
         urllib.request.urlretrieve(url, path)
-    return json.loads(path.read_text())
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def load_pool(set_date: str, split: str | None = None) -> list[dict]:
     """All market questions of one ForecastBench set that resolved yes (1) or no (0).
     "balanced" is our own set (build_balanced_set.py); `split` picks dev or test."""
     if set_date == "balanced":
-        questions = json.loads((DATA_DIR / "questions_balanced.json").read_text())["questions"]
+        questions = json.loads((DATA_DIR / "questions_balanced.json").read_text(encoding="utf-8"))["questions"]
         return [q for q in questions if split is None or q["split"] == split]
     pool_file = DATA_DIR / f"questions_{set_date}.json"
     if pool_file.exists():
-        return json.loads(pool_file.read_text())["questions"]
+        return json.loads(pool_file.read_text(encoding="utf-8"))["questions"]
     pool = resolved_markets(set_date)
     pool_file.write_text(
         json.dumps(
@@ -130,7 +151,7 @@ def resolved_markets(set_date: str) -> list[dict]:
 def load_cache() -> dict[tuple[str, str], dict]:
     cache = {}
     if RESULTS_FILE.exists():
-        for line in RESULTS_FILE.read_text().splitlines():
+        for line in RESULTS_FILE.read_text(encoding="utf-8").splitlines():
             if line.strip():
                 record = json.loads(line)
                 cache[(record["version"], record["question_id"], record["as_of"])] = record
@@ -200,9 +221,10 @@ async def forecast_missing(version: str, questions: list[dict], cache: dict, bat
                         "reasoning": report.explanation,
                     }
                 )
-        with RESULTS_FILE.open("a") as f:
-            # Lock, so two runs at once never interleave their lines.
-            fcntl.flock(f, fcntl.LOCK_EX)
+        with RESULTS_FILE.open("a", encoding="utf-8") as f:
+            # Lock on POSIX, so two runs at once never interleave their lines.
+            if fcntl is not None:
+                fcntl.flock(f, fcntl.LOCK_EX)
             for record in records:
                 f.write(json.dumps(record) + "\n")
                 cache[(version, record["question_id"], record["as_of"])] = record
@@ -210,7 +232,49 @@ async def forecast_missing(version: str, questions: list[dict], cache: dict, bat
     return cost
 
 
-def print_scores(versions: list[str], questions: list[dict], cache: dict) -> None:
+def _log_loss(p: float, y: int) -> float:
+    p = max(0.01, min(0.99, p))
+    return -(y * math.log(p) + (1 - y) * math.log(1 - p))
+
+
+def _ece(pairs: list[tuple[float, int]], bins: int = 5) -> float:
+    """Expected calibration error across equal-width probability bins."""
+    if not pairs:
+        return 0.0
+    total = len(pairs)
+    err = 0.0
+    for i in range(bins):
+        lo, hi = i / bins, (i + 1) / bins
+        bucket = [
+            (p, y)
+            for p, y in pairs
+            if (lo <= p < hi) or (i == bins - 1 and p == hi)
+        ]
+        if bucket:
+            avg_p = sum(p for p, _ in bucket) / len(bucket)
+            avg_y = sum(y for _, y in bucket) / len(bucket)
+            err += (len(bucket) / total) * abs(avg_p - avg_y)
+    return err
+
+
+def _bootstrap_diff_ci(
+    diffs: list[float], n_boot: int = 2000, seed: int = 0
+) -> tuple[float, float]:
+    """95% paired bootstrap confidence interval for mean(diffs)."""
+    rng = random.Random(seed)
+    n = len(diffs)
+    means = sorted(
+        sum(diffs[rng.randrange(n)] for _ in range(n)) / n for _ in range(n_boot)
+    )
+    return means[int(0.025 * n_boot)], means[int(0.975 * n_boot)]
+
+
+def print_scores(
+    versions: list[str],
+    questions: list[dict],
+    cache: dict,
+    show_calibration: bool = False,
+) -> None:
     def probability(version: str, q: dict) -> float | None:
         if version == "always_50":
             return 0.5
@@ -221,12 +285,52 @@ def print_scores(versions: list[str], questions: list[dict], cache: dict) -> Non
 
     # Score every version on the same questions: those all of them have a forecast for.
     scored = [q for q in questions if all(probability(v, q) is not None for v in versions)]
+    if not scored:
+        print("\nNo questions have forecasts for all requested versions.")
+        return
+
     yes = sum(q["outcome"] for q in scored)
-    print(f"\nBrier score on {len(scored)} questions ({yes} resolved yes). Lower is better.")
-    print(f"{'version':<14}{'Brier':>8}")
+    yes_rate = yes / len(scored)
+    mkt_briers = [(q["market_price"] - q["outcome"]) ** 2 for q in scored]
+    mkt_brier = sum(mkt_briers) / len(scored)
+
+    print(
+        f"\nScores on {len(scored)} shared questions "
+        f"({yes} resolved yes, base rate {yes_rate:.2f}). Lower is better."
+    )
+    print(
+        f"{'version':<26}{'Brier':>8}{'vs mkt':>9}{'Log':>8}{'ECE':>8}{'Avg p':>8}  95% CI vs mkt"
+    )
     for version in versions:
-        brier = sum((probability(version, q) - q["outcome"]) ** 2 for q in scored) / max(len(scored), 1)
-        print(f"{version:<14}{brier:>8.4f}")
+        pairs = [(probability(version, q), q["outcome"]) for q in scored]
+        briers = [(p - y) ** 2 for p, y in pairs]
+        brier = sum(briers) / len(scored)
+        vs_mkt = brier - mkt_brier
+        log_score = sum(_log_loss(p, y) for p, y in pairs) / len(scored)
+        ece = _ece(pairs)
+        avg_p = sum(p for p, _ in pairs) / len(scored)
+        if version == "market" or len(scored) < 5:
+            ci_str = ""
+        else:
+            lo, hi = _bootstrap_diff_ci([b - m for b, m in zip(briers, mkt_briers)])
+            ci_str = f"[{lo:+.3f}, {hi:+.3f}]"
+        print(
+            f"{version:<26}{brier:>8.4f}{vs_mkt:>+9.4f}{log_score:>8.4f}{ece:>8.4f}{avg_p:>8.3f}  {ci_str}"
+        )
+
+    if show_calibration:
+        bins = [(0.0, 0.2), (0.2, 0.4), (0.4, 0.6), (0.6, 0.8), (0.8, 1.01)]
+        for version in versions:
+            if version == "always_50":
+                continue
+            print(f"\nCalibration ({version}):")
+            pairs = [(probability(version, q), q["outcome"]) for q in scored]
+            for lo, hi in bins:
+                sub = [(p, y) for p, y in pairs if lo <= p < hi]
+                if sub:
+                    ap = sum(p for p, _ in sub) / len(sub)
+                    ay = sum(y for _, y in sub) / len(sub)
+                    print(f"  [{lo:.1f}, {min(hi, 1.0):.1f}]: n={len(sub):3d}  avg_pred={ap:.2f}  actual_yes={ay:.2f}")
 
 
 def main_cli() -> None:
@@ -246,6 +350,14 @@ def main_cli() -> None:
         help="LLM versions to compare with the baselines, optionally with @effort, e.g. news_exa@high (default: model_alone)",
     )
     parser.add_argument("--batch-size", type=int, default=5, help="questions forecast at once (default 5)")
+    parser.add_argument(
+        "--cached-only", action="store_true",
+        help="only score forecasts already in backtest_results/forecasts.jsonl (makes no API calls)",
+    )
+    parser.add_argument(
+        "--calibration", action="store_true",
+        help="also print a 5-bin calibration table for each version",
+    )
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.WARNING)
@@ -258,11 +370,12 @@ def main_cli() -> None:
     print(f"Question set {args.question_set}{' (' + split + ')' if split else ''}: using {n} of {len(pool)} resolved questions (seed {args.seed})")
 
     cache = load_cache()
-    total_cost = 0.0
-    for version in args.versions:
-        total_cost += asyncio.run(forecast_missing(version, questions, cache, args.batch_size))
-    print(f"New forecasts cost ${total_cost:.3f} (tracked tokens; search fees not included, Exa is about $0.007 per question)")
-    print_scores(BASELINES + args.versions, questions, cache)
+    if not args.cached_only:
+        total_cost = 0.0
+        for version in args.versions:
+            total_cost += asyncio.run(forecast_missing(version, questions, cache, args.batch_size))
+        print(f"New forecasts cost ${total_cost:.3f} (tracked tokens; search fees not included, Exa is about $0.007 per question)")
+    print_scores(BASELINES + args.versions, questions, cache, show_calibration=args.calibration)
 
 
 if __name__ == "__main__":

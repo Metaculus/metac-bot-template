@@ -126,14 +126,29 @@ async def fetch_before(query: str, before_date: str, num_results: int = 15) -> t
     return kept, dropped
 
 
-def _format(kept: list[dict], before_date: str) -> str:
-    """The pages as text for the forecaster, one block per page."""
+def _format(
+    kept: list[dict],
+    before_date: str,
+    max_chars_per_page: int | None = None,
+    max_total_chars: int | None = None,
+) -> str:
+    """The pages as text for the forecaster, one block per page.
+    Optional character caps keep giant articles (e.g. Substack lists) from
+    flooding the prompt while preserving the newest pages first."""
     blocks = []
+    total_chars = 0
     for r in kept:
         highlights = "\n".join(f"   - {h.strip()}" for h in r.get("highlights", []))
-        blocks.append(
-            f"[{r['publishedDate'][:10]}] {r.get('title') or 'Untitled'}\n   {r.get('url')}\n{highlights}"
+        if max_chars_per_page is not None and len(highlights) > max_chars_per_page:
+            highlights = highlights[:max_chars_per_page].rstrip() + "..."
+        block = (
+            f"[{r['publishedDate'][:10]}] {r.get('title') or 'Untitled'}\n"
+            f"   {r.get('url')}\n{highlights}"
         )
+        if max_total_chars is not None and blocks and total_chars + len(block) > max_total_chars:
+            break
+        blocks.append(block)
+        total_chars += len(block)
     if not blocks:
         return f"No search results published before {before_date}."
     return f"Search results published before {before_date}:\n\n" + "\n\n".join(blocks)
@@ -149,7 +164,13 @@ async def search_before(query: str, before_date: str, num_results: int = 15) -> 
     return _format(kept, before_date)
 
 
-async def search_before_many(queries: list[str], before_date: str, num_results: int = 8) -> str:
+async def search_before_many(
+    queries: list[str],
+    before_date: str,
+    num_results: int = 8,
+    max_chars_per_page: int | None = None,
+    max_total_chars: int | None = None,
+) -> str:
     """One Exa search per query, with the same date checks as search_before.
     The pages are merged without duplicates, newest first."""
     results = await asyncio.gather(*(fetch_before(q, before_date, num_results) for q in queries))
@@ -159,4 +180,9 @@ async def search_before_many(queries: list[str], before_date: str, num_results: 
         for r in kept:
             pages.setdefault(r.get("url"), r)
     merged = sorted(pages.values(), key=lambda r: r["publishedDate"], reverse=True)
-    return _format(merged, before_date)
+    return _format(
+        merged,
+        before_date,
+        max_chars_per_page=max_chars_per_page,
+        max_total_chars=max_total_chars,
+    )

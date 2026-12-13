@@ -24,6 +24,18 @@ The `claude_sub` bot version forecasts with Claude Sonnet 5.5 through your own C
   Add `--n 5` for a quick check on 5 questions.
 - **Live run:** `uv run python main.py --mode test_questions --bot-version claude_sub` forecasts with Claude and posts the forecasts to Metaculus, so it needs `METACULUS_TOKEN` in `.env`. The startup check also wants an LLM key such as `OPENROUTER_API_KEY` there, even though `claude_sub` doesn't use it.
 
+### Testing with your own Google AI / Antigravity account (`gemini_sub`)
+
+The `gemini_sub` versions (`gemini_sub`, `gemini_sub_exa`, `gemini_sub_exa_v2`, `gemini_sub_exa_v3`) forecast through your own Google AI / Antigravity account via the official `agy` CLI instead of an API key (local testing only; does not work in GitHub Actions).
+
+- **One-time setup:** install [Antigravity CLI (`agy`)](https://antigravity.google) (`irm https://antigravity.google/cli/install.ps1 | iex` on Windows PowerShell, or `curl -fsSL https://antigravity.google/cli/install.sh | bash` on macOS/Linux), then run `agy` once in a terminal and sign in with Google.
+- **Model selection:** defaults to `gemini-4-neon-medium` (run `agy models` to see every model on your account, including `claude-sonnet-5-5-medium` whose June 2026 cutoff is safely before the October 2026 backtest). Override via `AGY_MODEL` in `.env` or your shell, and optionally add `@effort` (e.g. `gemini_sub_exa_v3@high`).
+- **Backtest on resolved questions** (no forecasts are posted to Metaculus; `gemini_sub` needs no API keys at all, while `gemini_sub_exa*` needs `EXA_API_KEY`):
+  ```bash
+  uv run python compare_versions.py --versions model_alone gemini_sub --batch-size 1 --n 5
+  uv run python compare_versions.py --versions news_exa_v2 gemini_sub_exa_v3 --batch-size 1 --n 20 --calibration
+  ```
+
 ---
 
 # Simple Metaculus forecasting bot (template README)
