@@ -1103,12 +1103,13 @@ def make_bot(
         )
         helper = "openrouter/openai/gpt-6-luna"
 
-    def json_llm(schema: dict, name: str) -> GeneralLlm:
+    def json_llm(schema: dict, name: str, effort_override: str | None = None) -> GeneralLlm:
         """The same model as the forecaster, answering in JSON for `schema`."""
+        eff = effort_override if effort_override is not None else effort
         if is_claude:
-            return ClaudeCodeLlm(effort=effort, json_schema=schema, cli_model=cli_model)
+            return ClaudeCodeLlm(effort=eff, json_schema=schema, cli_model=cli_model)
         if is_gemini:
-            return GeminiCliLlm(effort=effort, json_schema=schema)
+            return GeminiCliLlm(effort=eff, json_schema=schema)
         return GeneralLlm(
             model="openrouter/openai/gpt-6-luna",
             timeout=120,
@@ -1117,7 +1118,7 @@ def make_bot(
                 "type": "json_schema",
                 "json_schema": {"name": name, "strict": True, "schema": schema},
             },
-            **({"reasoning_effort": effort} if effort else {}),
+            **({"reasoning_effort": eff} if eff else {}),
         )
 
     bot = FallTemplateBot2026(
@@ -1142,11 +1143,11 @@ def make_bot(
     )
     if bot_version.endswith("_v2"):
         bot.json_forecaster = json_llm(FORECAST_SCHEMA, "forecast")
-        bot.query_writer = json_llm(QUERIES_SCHEMA, "search_queries")
+        bot.query_writer = json_llm(QUERIES_SCHEMA, "search_queries", effort_override="low")
     elif bot_version.endswith("_v3"):
         bot.use_v3_prompt = True
         bot.json_forecaster = json_llm(FORECAST_V3_SCHEMA, "forecast_v3")
-        bot.query_writer = json_llm(QUERIES_SCHEMA, "search_queries")
+        bot.query_writer = json_llm(QUERIES_SCHEMA, "search_queries", effort_override="low")
         if is_claude:
             bot.evidence_extractor = ClaudeCodeLlm(effort="low", cli_model=cli_model)
         elif is_gemini:

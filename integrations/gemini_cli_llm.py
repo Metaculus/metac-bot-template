@@ -64,8 +64,6 @@ _DENY_ALL_SETTINGS = {
     }
 }
 
-# Windows CreateProcess caps the command line at ~32,767 chars; leave margin for flags.
-_WINDOWS_MAX_PROMPT_CHARS = 27000
 _CODE_FENCE = re.compile(r"```(?:json)?\s*(\{.*\})\s*```", re.DOTALL)
 
 
@@ -101,21 +99,20 @@ def _extract_json_text(text: str) -> str:
     return stripped
 
 
-def _fit_windows_argv(prompt: str) -> str:
-    """Keep the prompt under Windows' CreateProcess command-line limit while
-    preserving both the opening context and the closing instructions."""
-    if os.name != "nt" or len(prompt) <= _WINDOWS_MAX_PROMPT_CHARS:
-        return prompt
-    head = _WINDOWS_MAX_PROMPT_CHARS - 4500
-    tail = 4000
-    logger.warning(
-        f"Truncating agy prompt from {len(prompt)} to ~{_WINDOWS_MAX_PROMPT_CHARS} chars for Windows CLI limit."
-    )
-    return (
-        prompt[:head]
-        + "\n\n[... middle of research truncated for Windows command-line length limit ...]\n\n"
-        + prompt[-tail:]
-    )
+def _parse_stream_json_result(raw_out: str) -> dict | None:
+    """Return the terminal `result` payload from `agy --output-format stream-json` NDJSON."""
+    result: dict | None = None
+    for line in raw_out.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(event, dict) and event.get("event") == "result" and isinstance(event.get("result"), dict):
+            result = event["result"]
+    return result
 
 
 _EFFORT_SUFFIXES = ("-none", "-low", "-medium", "-high", "-xhigh", "-max")
@@ -177,7 +174,6 @@ class GeminiCliLlm(GeneralLlm):
     async def _mockable_direct_call_to_model(self, prompt) -> TextTokenCostResponse:
         system_prompt, user_text = self._split_prompt(prompt)
         full_prompt = f"{system_prompt}\n\n---\n\n{user_text}" if system_prompt else user_text
-        full_prompt = _fit_windows_argv(full_prompt)
 
         if GeminiCliLlm._semaphore is None:
             GeminiCliLlm._semaphore = asyncio.Semaphore(self.MAX_CONCURRENT_CALLS)
@@ -235,7 +231,8 @@ class GeminiCliLlm(GeneralLlm):
                 self._cli_bin,
                 "--model", self.cli_model,
                 "--disable-slash-commands",
-                "--output-format", "json",
+                "--input-format", "stream-json",
+                "--output-format", "stream-json",
                 "--settings", str(settings_path),
             ]
             if self.effort:
@@ -244,18 +241,23 @@ class GeminiCliLlm(GeneralLlm):
                 schema_path = tmp / "schema.json"
                 schema_path.write_text(json.dumps(self.json_schema), encoding="utf-8")
                 args += ["--json-schema", str(schema_path)]
-            args += ["-p", full_prompt]
+
+            # Send prompt on stdin as NDJSON so long prompts (e.g. raw v2 Exa
+            # excerpts) never hit Windows' 32k command-line length limit.
+            stdin_payload = (
+                json.dumps({"event": "user", "message": {"content": full_prompt}}) + "\n"
+            ).encode("utf-8")
 
             process = await asyncio.create_subprocess_exec(
                 *args,
                 cwd=empty_dir,
-                stdin=asyncio.subprocess.DEVNULL,
+                stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
             try:
                 stdout, stderr = await asyncio.wait_for(
-                    process.communicate(),
+                    process.communicate(stdin_payload),
                     timeout=self.cli_timeout,
                 )
             except asyncio.TimeoutError:
@@ -264,11 +266,10 @@ class GeminiCliLlm(GeneralLlm):
                 raise TimeoutError(f"agy CLI took longer than {self.cli_timeout}s")
 
         raw_out = stdout.decode("utf-8", errors="replace").strip()
-        try:
-            output = json.loads(_extract_json_text(raw_out))
-        except json.JSONDecodeError:
+        output = _parse_stream_json_result(raw_out)
+        if output is None:
             raise RuntimeError(
-                f"agy CLI exited with {process.returncode} and no JSON result. "
+                f"agy CLI exited with {process.returncode} and no stream-json result. "
                 f"stderr: {stderr.decode('utf-8', errors='replace')[-500:]}"
             )
         if output.get("status") == "ERROR" or output.get("error") or process.returncode != 0:
