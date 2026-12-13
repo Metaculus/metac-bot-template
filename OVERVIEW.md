@@ -89,8 +89,19 @@ Searching again on every run made scores move by up to 0.03, too much to compare
 | `+baserate` (base rate first) | 0.219 | 0.224 | −0.003 ± 0.007 |
 
 - **Freezing the research works.** The same version now scores within 0.005 from run to run, against 0.023 before, so prompt changes can be measured on the dev set.
-- **Dropping the status-quo line looks like the best prompt change so far,** better by the same amount in both runs. It is just under 2 standard errors, on the same 40 questions both times, so it is not adopted yet. Without search the line made no difference (October set, see DECISIONS.md), which suggests it mainly makes the bot discount news it has found.
+- **Dropping the status-quo line looks like the best prompt change so far on Sonnet 5.5,** better by the same amount in both runs. It is just under 2 standard errors, on the same 40 questions both times, so it is not adopted yet. Without search the line made no difference (October set, see DECISIONS.md), which suggests it mainly makes Sonnet discount news it has found.
 - **Asking for a base rate first did not help.**
+
+We then ran the same frozen-research protocol (2 runs each) on `gpt-6-luna`, adding an adversarial second pass (`+critique`):
+
+| Version (`gpt-6-luna`, frozen research) | Run 1 | Run 2 | Against baseline (both runs, ± standard error) |
+|---|---|---|---|
+| `news_exa_v2+frozen` (baseline) | 0.222 | 0.209 | |
+| `+critique` (adversarial second pass) | 0.231 | 0.219 | +0.010 ± 0.015 |
+| `+nosq` (no status-quo line) | 0.230 | 0.229 | +0.014 ± 0.013 |
+
+- **`+nosq` is model-dependent:** it helped Sonnet 5.5 (−0.020) but hurt `gpt-6-luna` (+0.014, ECE 0.103 → 0.150) because Luna already overreacts to headlines.
+- **The adversarial second pass (`+critique`) did not help on `gpt-6-luna`:** Pass 2 moved 60/80 forecasts, 50 of them simply toward 50%, hurting more often than helping (23 helped vs. 37 hurt) at 2× LLM cost.
 
 ## Cost per question
 
@@ -131,6 +142,6 @@ The GitHub Actions workflow runs `main.py` every 20 minutes with the default ver
 
 ## Next steps
 
-- **Prompt tuning.** The misses above point to the prompt more than the model. Dropping the status-quo line (`+nosq`) is promising and should be confirmed on questions outside the dev set; a base rate first didn't help. Still to try: a second pass that argues against the first forecast.
+- **Prompt tuning.** Dropping the status-quo line (`+nosq`) helped Sonnet 5.5 (−0.020) but hurt `gpt-6-luna` (+0.014); a base rate first (`+baserate`) and an adversarial second pass (`+critique`) did not help. Prompt gains appear model-dependent and smaller than upgrading the forecaster model.
 - **Test changes fairly.** Try them on the dev set with frozen research (`+frozen`), and run each version at least twice (`#rerun1`). The test set has been scored once and shouldn't be tuned on.
 - **Other ideas:** filter search results for relevance; average several runs; use a stronger model through OpenRouter for the live bot.

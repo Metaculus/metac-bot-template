@@ -263,6 +263,8 @@ class FallTemplateBot2026(ForecastBot):
     frozen_research: dict[str, str] = {}
     # Opt-in "+baserate": the yes/no prompt asks for a base rate first.
     ask_base_rate: bool = False
+    # Opt-in "+critique": adversarial second pass that argues against the first forecast.
+    use_critique_pass: bool = False
 
     def _today(self) -> str:
         return self.today_override or datetime.now().strftime("%Y-%m-%d")
@@ -618,7 +620,63 @@ class FallTemplateBot2026(ForecastBot):
             """
         )
 
-        return await self._binary_prompt_to_forecast(question, prompt)
+        initial = await self._binary_prompt_to_forecast(question, prompt)
+        if not self.use_critique_pass:
+            return initial
+        return await self._critique_binary_forecast(question, research, initial)
+
+    async def _critique_binary_forecast(
+        self,
+        question: BinaryQuestion,
+        research: str,
+        initial: ReasonedPrediction[float],
+    ) -> ReasonedPrediction[float]:
+        """Adversarial second pass: argues against the initial forecast and revises
+        only when a concrete flaw in evidence, criteria, or base rate is found."""
+        init_pct = initial.prediction_value * 100
+        critique_prompt = clean_indents(
+            f"""
+            You are an adversarial reviewer stress-testing a colleague's probability forecast.
+
+            Question:
+            {question.question_text}
+
+            Resolution criteria (not yet satisfied as of today):
+            {question.resolution_criteria}
+
+            {question.fine_print}
+
+            Research available as of {self._today()}:
+            {research}
+
+            Today is {self._today()}.
+
+            Your colleague's initial forecast: {init_pct:.1f}% Yes
+            Your colleague's reasoning:
+            {initial.reasoning}
+
+            Task:
+            1. Write the strongest concrete argument AGAINST your colleague's forecast, checking specifically for:
+               - Overreacting to headlines (treating preliminary talks, rumors, or intentions as completed actions before the deadline).
+               - Overlooking or discounting a concrete number, poll, rating, or date in the research.
+               - Misreading the exact Yes resolution threshold or remaining time / historical base rate.
+            2. Decide on your final probability of Yes (0-100). Only move away from {init_pct:.1f}% if your critique uncovered a real flaw or missed evidence; do NOT shrink a well-supported forecast toward 50% just for the sake of moderation.
+            3. Double-check that your final probability is for the exact **Yes** resolution criterion.
+            {self._get_conditional_disclaimer_if_necessary(question)}
+
+            {self._final_answer_instruction()}
+            """
+        )
+        revised = await self._binary_prompt_to_forecast(question, critique_prompt)
+        combined = (
+            f"### Initial Forecast ({init_pct:.1f}%)\n{initial.reasoning}\n\n"
+            f"### Adversarial Critique & Final Forecast ({revised.prediction_value * 100:.1f}%)\n"
+            f"{revised.reasoning}"
+        )
+        return ReasonedPrediction(
+            prediction_value=revised.prediction_value,
+            reasoning=combined,
+        )
 
     def _base_rate_instruction(self) -> str:
         if not self.ask_base_rate:
@@ -1148,7 +1206,8 @@ BOT_VERSIONS: list[str] = list(get_args(BotVersion))
 # "+frozen": use the research stored by freeze_research.py instead of searching (backtests only).
 # "+nosq": drop the yes/no prompt's "extra weight on the status quo" line.
 # "+baserate": the yes/no prompt asks for a base rate before the news.
-VERSION_ADDONS = ["market", "opus", "frozen", "nosq", "baserate"]
+# "+critique": second adversarial pass arguing against the first forecast.
+VERSION_ADDONS = ["market", "opus", "frozen", "nosq", "baserate", "critique"]
 # Reasoning effort levels, added to a version name as "@level" (e.g. "news_exa@high").
 LUNA_EFFORTS = ["minimal", "low", "medium", "high"]  # OpenRouter reasoning_effort
 CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"]  # claude --effort
@@ -1318,6 +1377,7 @@ def make_bot(
     bot.show_market_price = "market" in addons
     bot.use_frozen_research = "frozen" in addons
     bot.ask_base_rate = "baserate" in addons
+    bot.use_critique_pass = "critique" in addons
     if "nosq" in addons:
         bot.status_quo_weight = False
     return bot
