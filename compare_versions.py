@@ -273,7 +273,7 @@ def main_cli() -> None:
     total_cost = 0.0
     for version in args.versions:
         total_cost += asyncio.run(forecast_missing(version, questions, cache, args.batch_size))
-    print(f"New forecasts cost ${total_cost:.3f} (tracked tokens; search fees not included, Exa is about $0.007 per question)")
+    print(f"New forecasts cost ${total_cost:.3f} (tracked tokens; search fees not included, Exa is about $0.021 per question for v2, $0.012 for news_exa)")
     print_scores(BASELINES + args.versions, questions, cache)
 
 

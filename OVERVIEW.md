@@ -92,6 +92,32 @@ Searching again on every run made scores move by up to 0.03, too much to compare
 - **Dropping the status-quo line looks like the best prompt change so far,** better by the same amount in both runs. It is just under 2 standard errors, on the same 40 questions both times, so it is not adopted yet. Without search the line made no difference (October set, see DECISIONS.md), which suggests it mainly makes the bot discount news it has found.
 - **Asking for a base rate first did not help.**
 
+## Cost per question
+
+The model's cost is the average tracked cost of the stored forecasts. Search uses Exa's prices since 3 March 2026: $0.007 per search with up to 10 results (text and highlights included), plus $0.001 per extra result ([pricing](https://exa.ai/docs/reference/pricing)).
+
+| Version | Model (gpt-6-luna) | Search | Total per question | 1,000 questions |
+|---|---|---|---|---|
+| `model_alone` | $0.005 | none | $0.005 | $5 |
+| `news_exa` | $0.016 | 1 search, 15 results: $0.012 | $0.028 | $28 |
+| `news_exa_v2` | $0.004 | 3 searches, 8 results each: $0.021 | $0.025 | $25 |
+| `claude_sub*` | $0 on top of a Claude subscription | as above, or $0 with `+frozen` | | |
+
+- **Search is most of the cost.** For `news_exa_v2` it is about 85%: three searches cost five times the model.
+- **`news_exa` costs more for the model** because its stored forecasts are medians of 5 (made before the change to 1 forecast; see DECISIONS.md).
+- **For the analyst in the brief,** forecasting 1,000 questions with the best tested version costs about $25 and needs no human time. Making one forecast takes under a minute.
+- Search costs are worked out from Exa's price list, not from our bill; the Exa dashboard shows the real total.
+
+## Related work
+
+What other forecasting bots rely on, and how it shaped ours:
+
+- **Halawi et al. (2024), [Approaching Human-Level Forecasting with Language Models](https://arxiv.org/abs/2402.18563)** (NeurIPS 2024). The model writes search queries, retrieves news from before the question's date, summarizes the most relevant articles, makes several forecasts and averages them. It came close to the human crowd. We took the model-written queries (v2). Averaging several forecasts didn't help us: the median of 5 scored within 0.007 of a single forecast.
+- **Schoenegger et al. (2024), [Wisdom of the Silicon Crowd](https://arxiv.org/abs/2402.19379)** (*Science Advances*). An average of 12 LLMs was as accurate as 925 human forecasters on 31 questions. Shown the human median, the models improved, but simply averaging human and model forecasts did better still. Our `+market` test agrees: shown the market price, our bot mostly copied it.
+- **Karger et al. (2025), [ForecastBench](https://arxiv.org/abs/2409.19839)** (ICLR 2025). A benchmark whose questions are about events still in the future, so they can't be in training data; superforecasters beat the best LLMs. All our questions come from its question sets.
+- **Paleka et al. (2025), [Pitfalls in Evaluating Language Model Forecasters](https://arxiv.org/abs/2506.00723)**. Backtests leak the future in ways that are easy to miss, above all through wrong dates on documents, and small question sets with correlated questions mislead. We hit both: Exa returned misdated and updated pages (three leak checks, see DECISIONS.md), and our first test set was mostly elections from one night (the balanced set).
+- **Metaculus, [FutureEval Summer 2026 results](https://www.lesswrong.com/posts/aE2tGcQ3gxgWRjkvf/futureeval-summer-2026-results-pros-beat-bots-gap-remains)**. In the bot tournament we would enter, 282 bots played on 326 questions; professional forecasters were still ahead, but not significantly. Metaculus finds that the underlying model matters more than the scaffolding around it, as in our test where Opus 5.5 gained more than any prompt or pipeline change.
+
 ## Where the bot goes wrong
 
 The bot misjudges how much to trust the news, in both directions:
