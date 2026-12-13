@@ -63,12 +63,14 @@ TRAINING_CUTOFFS = {
     "claude_sub_exa": "2026-06-30",
     "claude_sub_exa_v2": "2026-06-30",
     "claude_sub_exa_v3": "2026-06-30",
+    "claude_sub_exa_v4": "2026-06-30",
     **(
         {
             "gemini_sub": "2026-06-30",
             "gemini_sub_exa": "2026-06-30",
             "gemini_sub_exa_v2": "2026-06-30",
             "gemini_sub_exa_v3": "2026-06-30",
+            "gemini_sub_exa_v4": "2026-06-30",
         }
         if _AGY_MODEL.startswith("claude-sonnet-5-5")
         else {}

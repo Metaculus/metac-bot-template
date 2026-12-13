@@ -43,7 +43,12 @@ from forecasting_tools import (
     structure_output,
 )
 from integrations.keenable_searcher import KeenableSearcher
-from integrations.exa_before_date import search_before, search_before_many
+from integrations.exa_before_date import (
+    fetch_before_many,
+    format_pages,
+    search_before,
+    search_before_many,
+)
 from integrations.claude_code_llm import ClaudeCodeLlm
 from integrations.gemini_cli_llm import GeminiCliLlm
 
@@ -239,6 +244,7 @@ class FallTemplateBot2026(ForecastBot):
     query_writer: GeneralLlm | None = None
     evidence_extractor: GeneralLlm | None = None
     use_v3_prompt: bool = False
+    use_v4_prompt: bool = False
 
     # Opt-in "+market" (backtests only): the market price on the freeze date
     # is added to the research. compare_versions.py fills market_prices,
@@ -302,6 +308,29 @@ class FallTemplateBot2026(ForecastBot):
                 )
                 brief = await self._synthesize_evidence(question, raw_results)
                 research = f"Search queries used: {queries}\n\n{brief}"
+            elif researcher == "exa_queries_v4":
+                # v4: 2-hop adaptive Exa search (hop 1 news + hop 2 general web
+                # targeting missing facts/polls/base-rate stats), full snippets.
+                queries1 = await self._write_queries(question)
+                pages1 = await fetch_before_many(
+                    queries1, self._today(), num_results=6, category="news"
+                )
+                preview = format_pages(
+                    pages1, self._today(), max_chars_per_page=800, max_total_chars=12000
+                )
+                queries2 = await self._write_followup_queries(question, queries1, preview)
+                pages2 = (
+                    await fetch_before_many(
+                        queries2, self._today(), num_results=6, category=None
+                    )
+                    if queries2
+                    else []
+                )
+                merged = format_pages(pages1 + pages2, self._today())
+                research = (
+                    f"Search queries used (hop 1): {queries1}\n"
+                    f"Search queries used (hop 2): {queries2}\n\n{merged}"
+                )
             elif researcher == "keenable":
                 research = await KeenableSearcher().invoke(question.question_text)
             elif not researcher or researcher == "None" or researcher == "no_research":
@@ -348,6 +377,53 @@ class FallTemplateBot2026(ForecastBot):
         if not queries:
             logger.warning(f"Query writer gave no usable queries: {raw!r}")
             queries = [question.question_text]
+        return queries
+
+    async def _write_followup_queries(
+        self,
+        question: MetaculusQuestion,
+        initial_queries: list[str],
+        initial_preview: str,
+    ) -> list[str]:
+        """v4: inspect hop-1 news snippets and write 2 targeted follow-up web
+        queries for missing polls, historical stats, or resolution-source numbers."""
+        prompt = clean_indents(
+            f"""
+            You help a forecaster fill gaps after an initial news search.
+            Read the question, resolution criteria, and hop-1 search excerpts below.
+            Write 2 short, specific web search queries (different from the hop-1 queries)
+            to find the highest-value missing information: e.g. the exact current metric
+            from the resolution source, recent polls/ratings, or historical base-rate
+            results (such as past election margins or prior-year chart dates).
+            Do not answer the question.
+
+            Question:
+            {question.question_text}
+
+            Resolution criteria:
+            {question.resolution_criteria}
+
+            Today is {self._today()}.
+
+            Hop-1 queries already run:
+            {initial_queries}
+
+            Hop-1 excerpts:
+            {initial_preview}
+            """
+        )
+        assert self.query_writer is not None
+        try:
+            raw = await self.query_writer.invoke(prompt)
+            seen = {q.lower() for q in initial_queries}
+            queries = [
+                q.strip()
+                for q in json.loads(raw)["queries"]
+                if isinstance(q, str) and q.strip() and q.strip().lower() not in seen
+            ][:2]
+        except Exception as e:
+            logger.warning(f"Follow-up query writer failed: {e}")
+            queries = []
         return queries
 
     async def _synthesize_evidence(
@@ -454,6 +530,41 @@ class FallTemplateBot2026(ForecastBot):
                 {self._get_conditional_disclaimer_if_necessary(question)}
 
                 Answer in JSON with keys "outside_view", "key_evidence", "case_for_yes", "case_for_no", "calibration_check", and "probability" (your final probability of Yes, 0-100).
+                """
+            )
+            return await self._binary_prompt_to_forecast(question, prompt)
+
+        if self.use_v4_prompt:
+            prompt = clean_indents(
+                f"""
+                You are a careful, well-calibrated forecaster.
+
+                Question:
+                {question.question_text}
+
+                Question background:
+                {question.background_info}
+
+                This question's outcome will be determined by the specific criteria below. These criteria have not yet been satisfied:
+                {question.resolution_criteria}
+
+                {question.fine_print}
+
+                Your research assistant says:
+                {research}
+
+                Today is {self._today()}.
+
+                Before giving your probability, write:
+                (a) The time left until the outcome is known, and the historical base rate for comparable past cases (the starting probability before reading today's news).
+                (b) The most recent concrete numbers, polls, ratings, or facts directly tied to the resolution criteria — distinguishing preliminary talks, rumors, or intentions from concrete completed actions.
+                (c) A brief scenario that results in a No outcome.
+                (d) A brief scenario that results in a Yes outcome.
+
+                Combine the base rate with the concrete evidence; update only as far as the evidence genuinely warrants, and verify before answering that your probability is for the exact **Yes** resolution criterion (not its opposite).
+                {self._get_conditional_disclaimer_if_necessary(question)}
+
+                {self._final_answer_instruction()}
                 """
             )
             return await self._binary_prompt_to_forecast(question, prompt)
@@ -996,6 +1107,8 @@ BotVersion = Literal[
     "news_exa_v2", "claude_sub_exa_v2", "gemini_sub_exa_v2",
     # v3: v2 + capped Exa snippets + focused evidence brief + de-biased superforecasting prompt
     "news_exa_v3", "claude_sub_exa_v3", "gemini_sub_exa_v3",
+    # v4: 2-hop adaptive Exa search (news + general web, full snippets) + base-rate/nosq/sign-check 2-field JSON
+    "news_exa_v4", "claude_sub_exa_v4", "gemini_sub_exa_v4",
 ]
 BOT_VERSIONS: list[str] = list(get_args(BotVersion))
 # Opt-in additions to a version name as "+name" (e.g. "news_exa_v2+market"):
@@ -1064,6 +1177,9 @@ def make_bot(
     elif bot_version in ("news_exa_v3", "claude_sub_exa_v3", "gemini_sub_exa_v3"):
         # v3: model-written queries + capped Exa snippets + concise evidence brief.
         researcher = "exa_queries_v3"
+    elif bot_version in ("news_exa_v4", "claude_sub_exa_v4", "gemini_sub_exa_v4"):
+        # v4: 2-hop adaptive Exa search (news + non-news follow-up), full snippets.
+        researcher = "exa_queries_v4"
     else:
         # gpt-6-luna has no web search of its own, so research (news search)
         # uses perplexity/sonar. The package default researcher,
@@ -1159,6 +1275,10 @@ def make_bot(
                 timeout=120,
                 allowed_tries=2,
             )
+    elif bot_version.endswith("_v4"):
+        bot.use_v4_prompt = True
+        bot.json_forecaster = json_llm(FORECAST_SCHEMA, "forecast")
+        bot.query_writer = json_llm(QUERIES_SCHEMA, "search_queries", effort_override="low")
     bot.show_market_price = "market" in addons
     return bot
 
