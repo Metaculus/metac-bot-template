@@ -1,8 +1,10 @@
 import argparse
 import asyncio
+import json
 import logging
+import re
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Literal, get_args
 
 import dotenv
 
@@ -41,9 +43,65 @@ from forecasting_tools import (
     structure_output,
 )
 from integrations.keenable_searcher import KeenableSearcher
+from integrations.exa_before_date import search_before, search_before_many
+from integrations.claude_code_llm import ClaudeCodeLlm
+
+import litellm
 
 dotenv.load_dotenv()
 logger = logging.getLogger(__name__)
+
+# The binary prompt asks the forecaster to end with "Probability: ZZ%".
+_PROBABILITY_LINE = re.compile(r"Probability:\s*\**\s*(\d+(?:\.\d+)?)\s*%", re.I)
+
+
+def read_probability(text: str) -> float | None:
+    """The last "Probability: NN%" in a forecast, as a decimal, or None.
+    Checked on 620 stored forecasts: matched the LLM parser on all 614 that
+    had the line; the other 6 ended with "...at **68%**" instead."""
+    matches = _PROBABILITY_LINE.findall(text)
+    return float(matches[-1]) / 100 if matches else None
+
+
+# v2 versions: the forecaster answers in JSON with this shape. "reasoning"
+# comes first, so the model reasons before it commits to a number.
+FORECAST_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "reasoning": {"type": "string", "description": "Your rationale, covering (a) to (d)."},
+        "probability": {"type": "number", "description": "Final probability of Yes, in percent (0-100)."},
+    },
+    "required": ["reasoning", "probability"],
+    "additionalProperties": False,
+}
+# v2 versions: the search queries the model writes for a question.
+QUERIES_SCHEMA = {
+    "type": "object",
+    "properties": {"queries": {"type": "array", "items": {"type": "string"}}},
+    "required": ["queries"],
+    "additionalProperties": False,
+}
+
+# litellm's price table has no entry for these models, so forecasting-tools
+# cannot track their cost. Register the OpenRouter prices (USD per token,
+# from https://openrouter.ai/api/v1/models on 2026-12-08).
+# Not tracked: perplexity/sonar also charges $0.005 per search request.
+litellm.register_model(
+    {
+        "openrouter/openai/gpt-6-luna": {
+            "input_cost_per_token": 0.0000001,
+            "output_cost_per_token": 0.0000005,
+            "litellm_provider": "openrouter",
+            "mode": "chat",
+        },
+        "openrouter/perplexity/sonar": {
+            "input_cost_per_token": 0.000001,
+            "output_cost_per_token": 0.000001,
+            "litellm_provider": "openrouter",
+            "mode": "chat",
+        },
+    }
+)
 
 
 class FallTemplateBot2026(ForecastBot):
@@ -127,6 +185,38 @@ class FallTemplateBot2026(ForecastBot):
     _concurrency_limiter = asyncio.Semaphore(_max_concurrent_questions)
     _structure_output_validation_samples = 2
 
+    # The date the prompts call "today" (YYYY-MM-DD). None means the real date.
+    # compare_versions.py sets it to a past question's freeze date, so the bot
+    # reasons as of that day and not with hindsight.
+    today_override: str | None = None
+
+    # Set by make_bot for the v2 versions; None keeps the template's flow.
+    # json_forecaster answers yes/no questions in FORECAST_SCHEMA's JSON;
+    # query_writer writes the Exa search queries (QUERIES_SCHEMA).
+    json_forecaster: GeneralLlm | None = None
+    query_writer: GeneralLlm | None = None
+    # False for the _nosq versions: the yes/no prompt leaves out the
+    # template's "put extra weight on the status quo" instruction.
+    status_quo_weight: bool = True
+
+    # Opt-in "+market" (backtests only): the market price on the freeze date
+    # is added to the research. compare_versions.py fills market_prices,
+    # keyed by question text. Live, Metaculus hides the community forecast,
+    # so there is no price to give.
+    show_market_price: bool = False
+    market_prices: dict[str, float] = {}
+
+    # Opt-in "+frozen" (backtests only): skip the search and use the research
+    # stored by freeze_research.py, so versions differ only in their prompt.
+    # compare_versions.py fills frozen_research, keyed by question text.
+    use_frozen_research: bool = False
+    frozen_research: dict[str, str] = {}
+    # Opt-in "+baserate": the yes/no prompt asks for a base rate first.
+    ask_base_rate: bool = False
+
+    def _today(self) -> str:
+        return self.today_override or datetime.now().strftime("%Y-%m-%d")
+
     ##################################### RESEARCH #####################################
 
     async def run_research(self, question: MetaculusQuestion) -> str:
@@ -136,7 +226,10 @@ class FallTemplateBot2026(ForecastBot):
 
             prompt = self._get_research_prompt(question, researcher)
 
-            if isinstance(researcher, GeneralLlm):
+            if self.use_frozen_research:
+                # A missing entry raises, so a frozen run never searches by accident.
+                research = self.frozen_research[question.question_text]
+            elif isinstance(researcher, GeneralLlm):
                 research = await researcher.invoke(prompt)
             elif (
                 researcher == "asknews/news-summaries"
@@ -157,14 +250,63 @@ class FallTemplateBot2026(ForecastBot):
                     use_advanced_filters=False,
                 )
                 research = await searcher.invoke(prompt)
+            elif researcher == "exa_before_date":
+                # only pages published before "today" (the freeze date in backtests)
+                research = await search_before(question.question_text, self._today())
+            elif researcher == "exa_queries":
+                # v2: the model writes a few short queries; one Exa search
+                # each, same date checks, results merged.
+                queries = await self._write_queries(question)
+                research = f"Search queries used: {queries}\n\n" + await search_before_many(
+                    queries, self._today()
+                )
             elif researcher == "keenable":
                 research = await KeenableSearcher().invoke(question.question_text)
             elif not researcher or researcher == "None" or researcher == "no_research":
-                research = ""
+                # "model alone" version: no search. Say so plainly, so the
+                # forecaster does not read an empty report as missing news.
+                research = "No research was done for this question. Rely only on what you already know."
             else:
                 research = await self.get_llm("researcher", "llm").invoke(prompt)
+            if self.show_market_price and question.question_text in self.market_prices:
+                price = self.market_prices[question.question_text]
+                research += f"\n\nOn {self._today()}, a prediction market priced this question at {price:.0%} Yes."
             logger.info(f"Found Research for URL {question.page_url}:\n{research}")
             return research
+
+    async def _write_queries(self, question: MetaculusQuestion) -> list[str]:
+        """v2: ask the model for 3 short news search queries for the question.
+        Falls back to the question text if the answer is not usable."""
+        prompt = clean_indents(
+            f"""
+            You help a forecaster find news. Write 3 short web search queries
+            (a few words each, like a person would type into a news search)
+            that would find the most useful recent news for forecasting the
+            question below. Cover different angles, e.g. the latest status,
+            polls or data, and what experts expect. Do not answer the question.
+
+            Question:
+            {question.question_text}
+
+            Background:
+            {question.background_info}
+
+            Resolution criteria:
+            {question.resolution_criteria}
+
+            Today is {self._today()}.
+            """
+        )
+        assert self.query_writer is not None
+        raw = await self.query_writer.invoke(prompt)
+        try:
+            queries = [q.strip() for q in json.loads(raw)["queries"] if q.strip()][:3]
+        except (ValueError, KeyError, TypeError, AttributeError):
+            queries = []
+        if not queries:
+            logger.warning(f"Query writer gave no usable queries: {raw!r}")
+            queries = [question.question_text]
+        return queries
 
     @staticmethod
     def _get_research_prompt(
@@ -216,44 +358,87 @@ class FallTemplateBot2026(ForecastBot):
             Your research assistant says:
             {research}
 
-            Today is {datetime.now().strftime("%Y-%m-%d")}.
-
+            Today is {self._today()}.
+            {self._base_rate_instruction()}
             Before answering you write:
             (a) The time left until the outcome to the question is known.
             (b) The status quo outcome if nothing changed.
             (c) A brief description of a scenario that results in a No outcome.
             (d) A brief description of a scenario that results in a Yes outcome.
 
-            You write your rationale remembering that good forecasters put extra weight on the status quo outcome since the world changes slowly most of the time.
+            {self._status_quo_instruction()}
             {self._get_conditional_disclaimer_if_necessary(question)}
 
-            The last thing you write is your final answer as: "Probability: ZZ%", 0-100
+            {self._final_answer_instruction()}
             """
         )
 
         return await self._binary_prompt_to_forecast(question, prompt)
+
+    def _base_rate_instruction(self) -> str:
+        if not self.ask_base_rate:
+            return ""
+        return (
+            "\nFirst, before using the research, write the base rate: how often events "
+            "like this one happen in comparable past cases, and the starting "
+            "probability that suggests. Then adjust from that starting point using "
+            "the research, and say how far the news moves you and why.\n"
+        )
+
+    def _status_quo_instruction(self) -> str:
+        if not self.status_quo_weight:
+            return ""
+        return "You write your rationale remembering that good forecasters put extra weight on the status quo outcome since the world changes slowly most of the time."
+
+    def _final_answer_instruction(self) -> str:
+        if self.json_forecaster is not None:
+            return (
+                'Answer in JSON: your rationale as "reasoning", and your final '
+                'probability of Yes, in percent from 0 to 100, as "probability".'
+            )
+        return 'The last thing you write is your final answer as: "Probability: ZZ%", 0-100'
 
     async def _binary_prompt_to_forecast(
         self,
         question: BinaryQuestion,
         prompt: str,
     ) -> ReasonedPrediction[float]:
-        reasoning = await self.get_llm("default", "llm").invoke(prompt)
+        probability = None
+        if self.json_forecaster is not None:
+            # v2: structured output, so the number needs no parsing. The
+            # report keeps readable text, ending with the usual line.
+            raw = await self.json_forecaster.invoke(prompt)
+            try:
+                answer = json.loads(raw)
+                probability = float(answer["probability"]) / 100
+                reasoning = f"{answer['reasoning'].strip()}\n\nProbability: {float(answer['probability']):g}%"
+            except (ValueError, KeyError, TypeError, AttributeError):
+                logger.warning(f"Forecaster JSON not usable, falling back: {raw[:300]!r}")
+                reasoning = raw
+        else:
+            reasoning = await self.get_llm("default", "llm").invoke(prompt)
         logger.info(f"Reasoning for URL {question.page_url}: {reasoning}")
-        parsing_instructions = clean_indents(
-            f"""
-            The text given to you is trying to give a probability forecast for a binary question.
-            {self._create_resolved_question_parsing_message()}
-            """
-        )
-        binary_prediction: BinaryPrediction = await structure_output(
-            reasoning,
-            BinaryPrediction,
-            model=self.get_llm("parser", "llm"),
-            num_validation_samples=self._structure_output_validation_samples,
-            additional_instructions=parsing_instructions,
-        )
-        decimal_pred = max(0.01, min(0.99, binary_prediction.prediction_in_decimal))
+        # Read "Probability: NN%" directly; only if the forecaster did not
+        # write it, ask the parser LLM (once). The template always called the
+        # parser twice, which tripled the calls per question for nothing.
+        if probability is None:
+            probability = read_probability(reasoning)
+        if probability is None:
+            parsing_instructions = clean_indents(
+                f"""
+                The text given to you is trying to give a probability forecast for a binary question.
+                {self._create_resolved_question_parsing_message()}
+                """
+            )
+            binary_prediction: BinaryPrediction = await structure_output(
+                reasoning,
+                BinaryPrediction,
+                model=self.get_llm("parser", "llm"),
+                num_validation_samples=1,
+                additional_instructions=parsing_instructions,
+            )
+            probability = binary_prediction.prediction_in_decimal
+        decimal_pred = max(0.01, min(0.99, probability))
 
         logger.info(
             f"Forecasted URL {question.page_url} with prediction: {decimal_pred}."
@@ -286,7 +471,7 @@ class FallTemplateBot2026(ForecastBot):
             Your research assistant says:
             {research}
 
-            Today is {datetime.now().strftime("%Y-%m-%d")}.
+            Today is {self._today()}.
 
             Before answering you write:
             (a) The time left until the outcome to the question is known.
@@ -364,7 +549,7 @@ class FallTemplateBot2026(ForecastBot):
             Your research assistant says:
             {research}
 
-            Today is {datetime.now().strftime("%Y-%m-%d")}.
+            Today is {self._today()}.
 
             {lower_bound_message}
             {upper_bound_message}
@@ -458,7 +643,7 @@ class FallTemplateBot2026(ForecastBot):
             Your research assistant says:
             {research}
 
-            Today is {datetime.now().strftime("%Y-%m-%d")}.
+            Today is {self._today()}.
 
             {lower_bound_message}
             {upper_bound_message}
@@ -686,6 +871,154 @@ class FallTemplateBot2026(ForecastBot):
         )
 
 
+BotVersion = Literal[
+    "news", "news_exa", "model_alone", "claude_sub", "claude_sub_exa",
+    # v2: model-written search queries + structured (JSON) forecasts
+    "news_exa_v2", "claude_sub_exa_v2",
+    # claude_sub without the prompt's "extra weight on the status quo" line
+    "claude_sub_nosq",
+]
+BOT_VERSIONS: list[str] = list(get_args(BotVersion))
+# Opt-in additions to a version name as "+name" (e.g. "news_exa_v2+market"):
+# "market" adds the freeze-date market price to the research (backtests only).
+# "+market": show the market price; "+opus": Claude Opus 5.5 in place of Sonnet 5.5.
+# "+frozen": use the research stored by freeze_research.py instead of searching (backtests only).
+# "+nosq": drop the yes/no prompt's "extra weight on the status quo" line.
+# "+baserate": the yes/no prompt asks for a base rate before the news.
+VERSION_ADDONS = ["market", "opus", "frozen", "nosq", "baserate"]
+# Reasoning effort levels, added to a version name as "@level" (e.g. "news_exa@high").
+LUNA_EFFORTS = ["minimal", "low", "medium", "high"]  # OpenRouter reasoning_effort
+CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"]  # claude --effort
+
+
+def split_version(version: str) -> tuple[str, str | None]:
+    """"news_exa@high" -> ("news_exa", "high"); "news_exa" -> ("news_exa", None),
+    which means the model's default effort. Raises ValueError for unknown names.
+    A "#label" at the end only names a repeat run ("news_exa_v2#rerun1") and is ignored here."""
+    name, _, effort = version.split("#")[0].partition("@")
+    base, *addons = name.split("+")
+    for addon in addons:
+        if addon not in VERSION_ADDONS:
+            raise ValueError(f"unknown addition +{addon}; choose from {VERSION_ADDONS}")
+        if addon == "opus" and not base.startswith("claude_sub"):
+            raise ValueError("+opus only works with the claude_sub versions")
+    if base not in BOT_VERSIONS:
+        raise ValueError(f"unknown bot version {base!r}; choose from {BOT_VERSIONS}")
+    if effort:
+        allowed = CLAUDE_EFFORTS if base.startswith("claude_sub") else LUNA_EFFORTS
+        if effort not in allowed:
+            raise ValueError(f"effort {effort!r} not available for {base}; choose from {allowed}")
+    return base, effort or None
+
+
+def version_arg(version: str) -> str:
+    """argparse type for a bot version name: checks it, shows why if it is wrong."""
+    try:
+        split_version(version)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e))
+    return version
+
+
+def make_bot(
+    bot_version: str,
+    publish_to_metaculus: bool,
+    folder_to_save_reports_to: str | None,
+) -> FallTemplateBot2026:
+    """The bot's settings, in one place: main.py (live runs) and
+    compare_versions.py (scoring on resolved questions) both build it here.
+    bot_version is one of BOT_VERSIONS, optionally with "+addon" and "@effort"."""
+    addons = bot_version.partition("@")[0].split("+")[1:]
+    bot_version, effort = split_version(bot_version)
+    if bot_version in ("model_alone", "claude_sub", "claude_sub_nosq"):
+        researcher: str | GeneralLlm = "no_research"
+    elif bot_version in ("news_exa", "claude_sub_exa"):
+        # Exa search limited to pages published before the question date,
+        # so it can be backtested without leaking the answer.
+        researcher = "exa_before_date"
+    elif bot_version in ("news_exa_v2", "claude_sub_exa_v2"):
+        # The same search, but with queries the model writes.
+        researcher = "exa_queries"
+    else:
+        # gpt-6-luna has no web search of its own, so research (news search)
+        # uses perplexity/sonar. The package default researcher,
+        # openai/gpt-4o-search-preview, is no longer served by OpenRouter.
+        researcher = GeneralLlm(
+            model="openrouter/perplexity/sonar",
+            temperature=0.1,
+            timeout=120,
+            allowed_tries=2,
+        )
+    is_claude = bot_version.startswith("claude_sub")
+    if is_claude:
+        # Local testing only: Claude Sonnet 5.5 through your own Claude
+        # subscription (the `claude` CLI), in place of gpt-6-luna.
+        # Medium effort unless the version name says otherwise.
+        effort = effort or "medium"
+        cli_model = "claude-opus-5-5" if "opus" in addons else "claude-sonnet-5-5"
+        claude = ClaudeCodeLlm(effort=effort, cli_model=cli_model)
+        forecaster: str | GeneralLlm = claude
+        helper: str | GeneralLlm = claude
+    else:
+        forecaster = GeneralLlm(
+            model="openrouter/openai/gpt-6-luna",
+            # OpenRouter does not list temperature as supported for
+            # gpt-6-luna, so this is probably ignored.
+            temperature=0.3,
+            timeout=120,
+            allowed_tries=2,
+            **({"reasoning_effort": effort} if effort else {}),
+        )
+        helper = "openrouter/openai/gpt-6-luna"
+
+    def json_llm(schema: dict, name: str) -> GeneralLlm:
+        """The same model as the forecaster, answering in JSON for `schema`."""
+        if is_claude:
+            return ClaudeCodeLlm(effort=effort, json_schema=schema, cli_model=cli_model)
+        return GeneralLlm(
+            model="openrouter/openai/gpt-6-luna",
+            timeout=120,
+            allowed_tries=2,
+            response_format={
+                "type": "json_schema",
+                "json_schema": {"name": name, "strict": True, "schema": schema},
+            },
+            **({"reasoning_effort": effort} if effort else {}),
+        )
+
+    bot = FallTemplateBot2026(
+        research_reports_per_question=1,
+        # One forecast per question. On the stored backtests the median of 5
+        # scored within 0.007 Brier of a single forecast, for 5x the calls.
+        predictions_per_research_report=1,
+        use_research_summary_to_forecast=False,
+        publish_reports_to_metaculus=publish_to_metaculus,
+        folder_to_save_reports_to=folder_to_save_reports_to,
+        skip_previously_forecasted_questions=True,
+        extra_metadata_in_explanation=True,
+        # The summary is not used for forecasting (see above), only shown in
+        # the report, so it would be one wasted LLM call per question.
+        enable_summarize_research=False,
+        llms={
+            "researcher": researcher,
+            "default": forecaster,
+            "summarizer": helper,
+            "parser": helper,
+        },
+    )
+    if bot_version.endswith("_nosq"):
+        bot.status_quo_weight = False
+    if bot_version.endswith("_v2"):
+        bot.json_forecaster = json_llm(FORECAST_SCHEMA, "forecast")
+        bot.query_writer = json_llm(QUERIES_SCHEMA, "search_queries")
+    bot.show_market_price = "market" in addons
+    bot.use_frozen_research = "frozen" in addons
+    bot.ask_base_rate = "baserate" in addons
+    if "nosq" in addons:
+        bot.status_quo_weight = False
+    return bot
+
+
 if __name__ == "__main__":
     logging.basicConfig(
         level=logging.INFO,
@@ -700,35 +1033,33 @@ if __name__ == "__main__":
         default="tournament",
         help="What to forecast on (default: tournament)",
     )
+    parser.add_argument(
+        "--bot-version",
+        type=version_arg,
+        default="news",
+        help="news: perplexity/sonar searches the news first (default). "
+        "news_exa: Exa search, only pages published before today. "
+        "model_alone: no search, gpt-6-luna forecasts from what it already knows. "
+        "claude_sub: like model_alone, but Claude Sonnet 5.5 through your own "
+        "Claude subscription (local testing only, needs `claude auth login`). "
+        "claude_sub_exa: claude_sub with the news_exa search. "
+        "claude_sub_nosq: claude_sub without the prompt's status-quo instruction. "
+        f"Add @effort for a reasoning effort (luna: {', '.join(LUNA_EFFORTS)}; "
+        f"claude_sub: {', '.join(CLAUDE_EFFORTS)}), e.g. news_exa@high.",
+    )
     args = parser.parse_args()
     run_mode: Literal["tournament", "metaculus_cup", "test_questions"] = args.mode
+    bot_version: str = args.bot_version
 
     check_environment(strict=True)
     publish_to_metaculus = True
     print_startup_banner(run_mode, will_publish=publish_to_metaculus)
 
-    # Configure the bot. The `llms=` block below is commented out to use
-    # whichever default models forecasting-tools picks based on your env vars;
-    # uncomment and edit to pin specific models.
-    template_bot = FallTemplateBot2026(
-        research_reports_per_question=1,
-        predictions_per_research_report=5,
-        use_research_summary_to_forecast=False,
-        publish_reports_to_metaculus=publish_to_metaculus,
-        folder_to_save_reports_to=None,
-        skip_previously_forecasted_questions=True,
-        extra_metadata_in_explanation=True,
-        # llms={
-        #     "default": GeneralLlm(
-        #         model="openrouter/openai/gpt-4o",
-        #         temperature=0.3,
-        #         timeout=40,
-        #         allowed_tries=2,
-        #     ),
-        #     "summarizer": "openai/gpt-4o-mini",
-        #     "researcher": "asknews/news-summaries",
-        #     "parser": "openai/gpt-4o-mini",
-        # },
+    template_bot = make_bot(
+        bot_version,
+        publish_to_metaculus=publish_to_metaculus,
+        # one JSON file per run, in a folder per version; committed by the workflows
+        folder_to_save_reports_to=f"forecast_logs/{bot_version}/",
     )
 
     # Per-mode tournament URL shown in the summary banner footer. These

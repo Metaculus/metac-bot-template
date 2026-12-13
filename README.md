@@ -1,4 +1,32 @@
-# Simple Metaculus forecasting bot
+# Financial forecasting bot: Applied AI group project (Project 4)
+
+An LLM agent that answers forecasting questions with a probability and its reasons, entered in the Metaculus bot tournament. Built on the [Metaculus template bot](https://github.com/Metaculus/metac-bot-template); the template's original README follows below.
+
+## Team
+
+| Student | GitHub handle |
+|---|---|
+| Daniel Mezei | [@dani-mezei](https://github.com/dani-mezei) |
+| Resiga Sorana Ioana | [@sorana134](https://github.com/sorana134) |
+| Noje Raul-Andrei | [@NojeRaul](https://github.com/NojeRaul) |
+
+Decisions we took along the way are logged in [DECISIONS.md](DECISIONS.md).
+
+### Testing with your own Claude subscription (`claude_sub`)
+
+The `claude_sub` bot version forecasts with Claude Sonnet 5.5 through your own Claude Pro/Max subscription instead of OpenRouter, with no news search. It is for local testing only and does not work in GitHub Actions.
+
+- **One-time setup:** install [Claude Code](https://code.claude.com/docs/en/setup) and log in with your subscription by running `claude auth login`. The bot calls the `claude` CLI itself, so no API key is needed for it.
+- **Backtest on resolved questions** (no forecasts are posted to Metaculus; `--batch-size 1` keeps it within your plan's limits, about 25 seconds per question):
+  ```bash
+  uv run python compare_versions.py --versions model_alone claude_sub --batch-size 1
+  ```
+  Add `--n 5` for a quick check on 5 questions.
+- **Live run:** `uv run python main.py --mode test_questions --bot-version claude_sub` forecasts with Claude and posts the forecasts to Metaculus, so it needs `METACULUS_TOKEN` in `.env`. The startup check also wants an LLM key such as `OPENROUTER_API_KEY` there, even though `claude_sub` doesn't use it.
+
+---
+
+# Simple Metaculus forecasting bot (template README)
 This repository contains a simple bot meant to get you started with creating your own bot for the AI Forecasting Tournament. Go to https://www.metaculus.com/futureeval/participate/ for more info and tournament rules (and then go to the  "Getting Started" section of our [resources](https://www.metaculus.com/notebooks/38928/ai-benchmark-resources/#want-to-join-the-ai-forecasting-benchmark) page).
 
 **Brand new to this?** You can get a working bot running in about 5 minutes without writing a single line of code — just fork this repo, paste two API keys into GitHub, and click "Run workflow". See **[Quick start](#quick-start--fork-and-use-github-actions)** below.

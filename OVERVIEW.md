@@ -1,0 +1,110 @@
+# Project overview
+
+An LLM bot that answers yes/no forecasting questions ("Will X happen by date Y?") with a probability and its reasons. It is built on the [Metaculus template bot](https://github.com/Metaculus/metac-bot-template). This page sums up what we built, how we tested it, and what we found. Each choice and its reasons are in [DECISIONS.md](DECISIONS.md).
+
+## How the bot works
+
+1. **Write searches.** The model reads the question and writes 3 short news search queries.
+2. **Search the news.** [Exa](https://exa.ai) returns articles published *before* the question's date, from the year before it. Our own checks drop pages with no date, pages with impossible dates, and pages that show news from after the cutoff.
+3. **Forecast.** The model reads the question, its resolution criteria and the articles, reasons about them, and answers in JSON: its reasoning, then a probability.
+4. **Clamp.** The probability is kept between 1% and 99%.
+
+The forecaster is gpt-6-luna through OpenRouter. For local tests, the same pipeline can use Claude Sonnet 5.5 or Opus 5.5 through a Claude subscription.
+
+## Versions
+
+Each version adds one thing to the one before, so a backtest shows what each step is worth.
+
+| Version | What it adds |
+|---|---|
+| `model_alone` | The model on its own, with no search. |
+| `news` | News search through Perplexity. The template's default, but it can't be backtested: its date filter leaked results from after the cutoff. |
+| `news_exa` | News search through Exa, only articles from before the question's date, plus our own leak checks. |
+| `news_exa_v2` | The model writes its own search queries, and answers in JSON instead of free text. One forecast per question, no research summary. |
+| `claude_sub`, `claude_sub_exa`, `claude_sub_exa_v2` | The same as above with Claude Sonnet 5.5, for local tests only. |
+
+Options can be added to a version name: `+opus` (Claude Opus 5.5 in place of Sonnet), `+market` (show the bot the market price; backtests only), `@high` (reasoning effort), `+frozen` (read stored research instead of searching; see below), `+nosq` (drop the prompt's line about weighting the status quo), `+baserate` (ask for a base rate before the news), and `#rerun1` (a repeat run, stored apart).
+
+## How we tested
+
+- **Only questions that resolved after the model's training.** Questions come from [ForecastBench](https://www.forecastbench.org) sets frozen after 22 September 2026, the release date of gpt-6-luna. Claude's training data ends in June 2026. So no model can already know the answers.
+- **News only from before the question's date.** See step 2 above.
+- **A balanced question set.** Our first test set (50 questions from one October set) was mostly elections from one night that moved together. We built our own set ([`build_balanced_set.py`](build_balanced_set.py)): one question per event, questions the market already saw as settled left out, and a fixed number per topic. It is split into a **dev set of 40 questions** to try ideas on, and a **test set of 80** scored once at the end.
+- **Score.** The Brier score: the squared gap between the forecast and what happened, averaged over questions. 0 is perfect, always saying 50% scores 0.250, and lower is better. Differences come with a 95% confidence interval from a paired bootstrap (5,000 resamples).
+- **Baselines.** Always saying 50%, and the prediction market's price on the question's date. The market is a strong baseline: many people with money at stake.
+
+Run it yourself with `uv run python compare_versions.py --question-set balanced --split dev --n all --versions news_exa_v2`.
+
+## Results
+
+### Test set (80 questions, scored once)
+
+| Version | Brier |
+|---|---|
+| Market | 0.160 |
+| **`news_exa_v2` (luna)** | **0.170** |
+| Always 50% | 0.250 |
+
+- **Against always 50%: −0.080, CI [−0.121, −0.037].** A clear, significant gain.
+- **Against the market: +0.010, CI [−0.024, +0.046].** As good as the market within noise, not better.
+
+| Topic | Questions | Market | `news_exa_v2` |
+|---|---|---|---|
+| Other | 12 | 0.197 | **0.102** |
+| Sports | 12 | 0.138 | **0.122** |
+| World | 12 | 0.140 | 0.147 |
+| Politics | 20 | 0.169 | 0.205 |
+| Entertainment | 12 | 0.103 | 0.169 |
+| Economy | 12 | 0.202 | 0.251 |
+
+### Dev set (40 questions): what each step was worth
+
+| Version | Brier |
+|---|---|
+| `claude_sub_exa_v2+opus` (Opus 5.5) | 0.189 |
+| Market | 0.192 |
+| `news_exa_v2+market` | 0.198 |
+| `news_exa_v2`, run 1 | 0.204 |
+| `news_exa_v2`, run 2 (same version again) | 0.227 |
+| `claude_sub_exa_v2` (Sonnet 5.5) | 0.227 |
+| Always 50% | 0.250 |
+| `news_exa_v2@high` | 0.255 |
+| `model_alone` | 0.274 |
+
+What we learned:
+
+- **News search is the change that clearly works.** Without it, the model does worse than always saying 50%; with it, it comes close to the market.
+- **The same version can score 0.204 or 0.227.** Each run writes different search queries, so it reads different articles. On 40 questions, gaps under about 0.03 are noise, which covers most of the other changes. This is why we stopped tuning on dev and kept the test set for one final score.
+- **A stronger model helped the most of anything after news,** but not significantly: Opus 5.5 scored 0.189. It runs on a Claude subscription, which the live bot can't use.
+- **What didn't help:** pulling extreme forecasts toward 50%, higher reasoning effort, and showing the bot the market price (it mostly copied the price and added nothing).
+
+### Prompt tests with frozen research (dev set, 40 questions)
+
+Searching again on every run made scores move by up to 0.03, too much to compare prompts on 40 questions. [`freeze_research.py`](freeze_research.py) stores one research report per dev question, taken from an earlier `claude_sub_exa_v2` run, so every version reads exactly the same articles ($0 in search fees). Each version was run twice, with Sonnet 5.5 through a Claude subscription.
+
+| Version | Run 1 | Run 2 | Against baseline (both runs, ± standard error) |
+|---|---|---|---|
+| `claude_sub_exa_v2+frozen` (baseline) | 0.224 | 0.223 | |
+| `+nosq` (no status-quo line) | 0.204 | 0.203 | −0.020 ± 0.011 |
+| `+baserate` (base rate first) | 0.219 | 0.224 | −0.003 ± 0.007 |
+
+- **Freezing the research works.** The same version now scores within 0.005 from run to run, against 0.023 before, so prompt changes can be measured on the dev set.
+- **Dropping the status-quo line looks like the best prompt change so far,** better by the same amount in both runs. It is just under 2 standard errors, on the same 40 questions both times, so it is not adopted yet. Without search the line made no difference (October set, see DECISIONS.md), which suggests it mainly makes the bot discount news it has found.
+- **Asking for a base rate first did not help.**
+
+## Where the bot goes wrong
+
+The bot misjudges how much to trust the news, in both directions:
+
+- **It overreacts.** Iran–Oman Hormuz agreement: bot 72%, market 34%, resolved No.
+- **It doubts things that then happen.** Florida Amendment 3: bot 12%, market 40%, resolved Yes. Grammy nomination for Dandelion: bot 30%, market 63%, resolved Yes.
+
+## Live entry
+
+The GitHub Actions workflow runs `main.py` every 20 minutes with the default version, `news` (Perplexity search). That is not the version we backtested.
+
+## Next steps
+
+- **Prompt tuning.** The misses above point to the prompt more than the model. Dropping the status-quo line (`+nosq`) is promising and should be confirmed on questions outside the dev set; a base rate first didn't help. Still to try: a second pass that argues against the first forecast.
+- **Test changes fairly.** Try them on the dev set with frozen research (`+frozen`), and run each version at least twice (`#rerun1`). The test set has been scored once and shouldn't be tuned on.
+- **Other ideas:** filter search results for relevance; average several runs; use a stronger model through OpenRouter for the live bot.

@@ -15,6 +15,8 @@ concurrency:
 jobs:
   forecast_job:
     runs-on: ubuntu-latest # determines the machine that will run the job - keep as is
+    permissions:
+      contents: write # lets the job commit the forecast logs
     steps: # sets up the steps that will be run in order
       # setup repository with all necessary dependencies - keep as is
       - name: Check out repository
@@ -43,3 +45,17 @@ jobs:
           ASKNEWS_CLIENT_ID: ${{ secrets.ASKNEWS_CLIENT_ID }}
           ASKNEWS_SECRET: ${{ secrets.ASKNEWS_SECRET }}
           KEENABLE_API_KEY: ${{ secrets.KEENABLE_API_KEY }}
+
+      # Commit this run's forecast log (forecast_logs/*.json) back to the repo.
+      # Runs with no new questions write an empty "--0-questions" file: drop those.
+      - name: Commit forecast logs
+        if: always()
+        run: |
+          find forecast_logs -name '*--0-questions.json' -delete 2>/dev/null || true
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add forecast_logs
+          if git diff --cached --quiet; then echo "No new forecast logs"; exit 0; fi
+          git commit -m "Add forecast logs from ${{ github.workflow }} run ${{ github.run_id }}"
+          git pull --rebase origin "${{ github.ref_name }}"
+          git push origin "HEAD:${{ github.ref_name }}"
