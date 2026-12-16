@@ -49,8 +49,8 @@ ANSWER_TYPE = BinaryAnswerType()
 # Models are given context about the question from a news search up to the date of the article the question is generated from. 
 MODELS_TO_EVALUATE = [
     "openai/gpt-6-luna",
-    "anthropic/claude-sonnet-4",
-    "google/gemini-2.5-flash",
+    "anthropic/claude-sonnet-5.5",
+    "google/gemini-3.8-flash",
 ]
 
 def run_news_eval(lr: LightningRod, max_questions: int) -> list[Sample]:
