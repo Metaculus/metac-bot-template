@@ -251,8 +251,7 @@ async def call_llm(prompt: str, model: str = "gpt-6-sol", temperature: float | N
     Makes a streaming completion request to OpenAI's API with concurrent request limiting.
     """
 
-    # Remove the base_url parameter to call the OpenAI API directly
-    # Also checkout the package 'litellm' for one function that can call any model from any provider
+    # Check out the package 'litellm' for one function that can call any model from any provider
     # Also checkout OpenRouter for allowing one API key for many providers (especially powerful if combined with litellm)
     client = AsyncOpenAI()
     # gpt-6 models reject the temperature parameter, so only send it when set
@@ -298,7 +297,7 @@ def call_perplexity(question: str) -> str:
         "content-type": "application/json",
     }
     payload = {
-        "model": "llama-3.1-sonar-huge-128k-online",
+        "model": "sonar-pro",
         "messages": [
             {
                 "role": "system",  # this is a system prompt designed to guide the perplexity assistant
