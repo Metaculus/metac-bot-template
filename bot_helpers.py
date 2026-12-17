@@ -75,8 +75,8 @@ def check_environment(strict: bool = True) -> None:
     if not has_llm_key:
         problems.append(
             "No LLM key set. Set OPENROUTER_API_KEY, OPENAI_API_KEY or "
-            "ANTHROPIC_API_KEY (free OpenRouter credits: "
-            "https://forms.gle/aQdYMq9Pisrf1v7d8). The Metaculus LLM proxy that "
+            "ANTHROPIC_API_KEY (top-performing bots can apply for free OpenRouter "
+            "credits: https://forms.gle/aQdYMq9Pisrf1v7d8). The Metaculus LLM proxy that "
             "the bot used to fall back to is no longer available."
         )
 
