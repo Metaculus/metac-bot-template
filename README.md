@@ -17,7 +17,7 @@ This tutorial shows you how to set up our template bot so you can start forecast
 
 [![Watch the tutorial](https://cdn.loom.com/sessions/thumbnails/fc3c1a643b984a15b510647d8f760685-42b452e1ab7d2afa-full-play.gif)](https://www.loom.com/share/fc3c1a643b984a15b510647d8f760685?sid=29b502e0-cf64-421e-82c0-3a78451159ed)
 
-If you run into trouble, reach out to `ben [at] metaculus [.com]`
+If you run into trouble, reach out to `support [at] metaculus [.com]`
 
 
 ## Quick start -> Fork and use Github Actions
