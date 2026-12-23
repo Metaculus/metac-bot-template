@@ -74,7 +74,7 @@ FALL_2025_AI_BENCHMARKING_ID = "fall-aib-2025"
 SPRING_2026_AI_BENCHMARKING_ID = "spring-aib-2026"
 SUMMER_2026_AI_BENCHMARKING_ID = 33022  # https://www.metaculus.com/tournament/summer-futureeval-2026/
 FALL_2026_AI_BENCHMARKING_ID = 33121  # https://www.metaculus.com/tournament/fall-futureeval-2026/
-SPRING_2027_AI_BENCHMARKING_ID = "spring-futureeval-2027"  # https://www.metaculus.com/tournament/spring-futureeval-2027/
+SPRING_2027_AI_BENCHMARKING_ID = 33232  # https://www.metaculus.com/tournament/spring-futureeval-2027/
 
 CURRENT_MINIBENCH_ID = "minibench"
 
