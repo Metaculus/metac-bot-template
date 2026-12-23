@@ -242,3 +242,5 @@ See the [integrations README](integrations/README.md) for setup and how to add y
 
 ## Ideas for bot improvements
 You can find some ideas of what you can do to improve this template by taking a look at what other bots have done [here](https://www.metaculus.com/notebooks/43497/what-are-other-bots-doing/). You can also look at research done by Metaculus and the field in the [research section](https://www.metaculus.com/notebooks/38928/ai-benchmark-resources/#research-reports-and-overview-of-the-field) of the bot resources page. Asking an LLM to read through everything and give ideas may be a decent place to start. Please try to do something new, or something that is a spinoff (or better implementation) of what others have done. We don't want to test the same idea multiple times.
+
+If you want to build an agentic bot (one that gets tools and decides its own research), see [docs/agentic_bot_spec.md](docs/agentic_bot_spec.md) for a suggested spec based on the agentic bots Metaculus runs.
