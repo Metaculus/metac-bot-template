@@ -46,15 +46,15 @@ dotenv.load_dotenv()
 logger = logging.getLogger(__name__)
 
 
-class FallTemplateBot2026(ForecastBot):
+class SpringTemplateBot2027(ForecastBot):
     """
-    This is the template bot for the Fall 2026 FutureEval Bot Tournament.
+    This is the template bot for the Spring 2027 FutureEval Bot Tournament.
     This is a copy of what is used by Metaculus to run the Metac Bots in our benchmark, provided as a template for new bot makers.
     This template is given as-is, and is use-at-your-own-risk.
     We have covered most test cases in forecasting-tools it may be worth double checking key components locally.
     So far our track record has been 1 mentionable bug per season (affecting forecasts for 1-2% of total questions)
 
-    This bot is identical to SummerTemplateBot2026.
+    This bot is identical to FallTemplateBot2026.
 
     The main entry point of this bot is `bot.forecast_on_tournament(tournament_id)` in the parent class.
     See the script at the bottom of the file for more details on how to run the bot.
@@ -710,7 +710,7 @@ if __name__ == "__main__":
     # Configure the bot. The `llms=` block below is commented out to use
     # whichever default models forecasting-tools picks based on your env vars;
     # uncomment and edit to pin specific models.
-    template_bot = FallTemplateBot2026(
+    template_bot = SpringTemplateBot2027(
         research_reports_per_question=1,
         predictions_per_research_report=5,
         use_research_summary_to_forecast=False,
@@ -735,8 +735,8 @@ if __name__ == "__main__":
     # piggyback on the forecasting_tools SDK constants and need updating
     # whenever those rotate seasons.
     TOURNAMENT_URLS = {
-        "tournament": "https://www.metaculus.com/tournament/fall-futureeval-2026/",
-        "metaculus_cup": "https://www.metaculus.com/tournament/metaculus-cup-fall-2026/",
+        "tournament": "https://www.metaculus.com/tournament/spring-futureeval-2027/",
+        "metaculus_cup": "https://www.metaculus.com/tournament/metaculus-cup-spring-2027/",
         "test_questions": "https://www.metaculus.com/tournament/bot-testing-area/",
     }
 
