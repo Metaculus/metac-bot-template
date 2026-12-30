@@ -582,7 +582,7 @@ wheels = [
 
 [[package]]
 name = "forecasting-tools"
-version = "0.3.8"
+version = "0.3.9"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiofiles" },
@@ -606,9 +606,9 @@ dependencies = [
     { name = "typeguard" },
     { name = "unidecode" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/18/dc/8faad490c658092659d167044aad90bb7a9f14ffffa105693c9eebbd67cc/forecasting_tools-0.3.8.tar.gz", hash = "sha256:779d598bbfe2c926192a0c306a4ba6054dfabd864d59a1ad190596724b80c973", size = 1760991, upload-time = "2026-12-23T03:50:12.042Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/0e/3d/24b46a07c041735fd942fcee3ff308b0bbfa0eaeeed862ed0d951a4c5981/forecasting_tools-0.3.9.tar.gz", hash = "sha256:6de6ed9e71c12f81f247ae67da26a932092669748148d909d9638c1a17d263c7", size = 1761179, upload-time = "2026-12-30T17:29:26.178Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/05/e0/8f7e41c5e639d969646c8b1fa2db7365eef5326dd80bad03c19bcc2c276f/forecasting_tools-0.3.8-py3-none-any.whl", hash = "sha256:4531121f63562abfc9136d3e030fb967a75440090b9e181f3982912091ef9a4e", size = 1896814, upload-time = "2026-12-23T03:50:09.914Z" },
+    { url = "https://files.pythonhosted.org/packages/c1/af/def2138c4dcf3896ab2f8b724507baa98f2d6e29e51072799c4031329813/forecasting_tools-0.3.9-py3-none-any.whl", hash = "sha256:926234d5235f040380e90893bb690cf1253bcfaef0c4bff0e26f9e2f16d03b51", size = 1897010, upload-time = "2026-12-30T17:29:24.179Z" },
 ]
 
 [[package]]
@@ -1204,7 +1204,7 @@ integrations = [
 [package.metadata]
 requires-dist = [
     { name = "asknews", specifier = ">=0.13.11,<0.14" },
-    { name = "forecasting-tools", specifier = ">=0.2.90,<0.4.0" },
+    { name = "forecasting-tools", specifier = ">=0.3.9,<0.4.0" },
     { name = "numpy", specifier = ">=2.3.0,<3" },
     { name = "openai", specifier = ">=2.0.0,<3" },
     { name = "python-decouple", specifier = ">=3.8,<4" },
