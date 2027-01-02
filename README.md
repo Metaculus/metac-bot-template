@@ -33,6 +33,8 @@ The easiest way to use this repo is to fork it, paste in two API keys, and click
 
 To pause your bot, go to `Actions → Forecast on new AI tournament questions → ... (top right) → Disable workflow`.
 
+**Forked in an earlier season?** Forks don't update themselves, and an old fork keeps targeting the previous tournament without raising any error. Before each season, press **Sync fork** on your fork's GitHub page. To check which season you're on, open `uv.lock` and find `forecasting-tools`: Spring 2027 needs version 0.3.9 or higher. If you hardcoded a tournament ID in your code, update that too.
+
 ### Seeing your bot's forecasts
 Your bot's forecasts belong to the bot account, so they won't show up under your own predictions. To see them:
 1. Log in to Metaculus with your human account.
